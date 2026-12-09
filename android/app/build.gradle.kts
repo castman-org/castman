@@ -1,3 +1,5 @@
+import java.io.File
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -21,11 +23,21 @@ fun resolveConfig(name: String, defaultValue: String = ""): String {
 }
 
 val releaseStorePath = resolveConfig("ANDROID_KEYSTORE_PATH")
-val releaseStoreFile = if (releaseStorePath.isNotBlank()) {
-    val f = file(releaseStorePath)
-    if (f.isAbsolute) f else rootProject.file(releaseStorePath)
-} else {
-    rootProject.file("keystore/release.jks")
+val releaseStoreBase64 = resolveConfig("ANDROID_KEYSTORE_BASE64")
+val releaseStoreFile = when {
+    releaseStorePath.isNotBlank() -> {
+        val raw = File(releaseStorePath)
+        if (raw.isAbsolute) raw else rootProject.file(releaseStorePath)
+    }
+    releaseStoreBase64.isNotBlank() -> {
+        val decodedFile = layout.buildDirectory.file("tmp/signing/release.jks").get().asFile
+        decodedFile.parentFile.mkdirs()
+        decodedFile.writeBytes(
+            Base64.getDecoder().decode(releaseStoreBase64.replace(Regex("\\s+"), "")),
+        )
+        decodedFile
+    }
+    else -> rootProject.file("keystore/release.jks")
 }
 val releaseStorePassword = resolveConfig("ANDROID_KEYSTORE_PASSWORD")
 val releaseKeyAlias = resolveConfig("ANDROID_KEY_ALIAS")
@@ -34,6 +46,8 @@ val hasReleaseSigning = releaseStoreFile.exists() &&
     releaseStorePassword.isNotBlank() &&
     releaseKeyAlias.isNotBlank() &&
     releaseKeyPassword.isNotBlank()
+
+println("[NioCast] Release signing config: ${if (hasReleaseSigning) "RELEASE (${releaseStoreFile.name})" else "DEBUG FALLBACK"}")
 
 val defaultServerUrl = resolveConfig("DEFAULT_SERVER_URL").trim().trimEnd('/')
 val appVersionCode = resolveConfig("APP_VERSION_CODE", "1").toIntOrNull() ?: 1
