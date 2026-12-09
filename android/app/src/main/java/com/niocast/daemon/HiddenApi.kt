@@ -21,15 +21,17 @@ import android.view.Surface
 object HiddenApi {
     private const val TAG = "NioHiddenApi"
 
-    private const val VIRTUAL_DISPLAY_FLAG_PUBLIC = 1 shl 0
-    private const val VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY = 1 shl 3
-    private const val VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH = 1 shl 6
-    private const val VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT = 1 shl 7
-    private const val VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 shl 8
-    private const val VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS = 1 shl 9
-    private const val VIRTUAL_DISPLAY_FLAG_TRUSTED = 1 shl 10
-    private const val VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP = 1 shl 11
-    private const val VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED = 1 shl 12
+    internal const val VIRTUAL_DISPLAY_FLAG_PUBLIC = 1 shl 0
+    internal const val VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY = 1 shl 3
+    internal const val VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH = 1 shl 6
+    internal const val VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT = 1 shl 7
+    internal const val VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 shl 8
+    internal const val VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS = 1 shl 9
+    internal const val VIRTUAL_DISPLAY_FLAG_TRUSTED = 1 shl 10
+    internal const val VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP = 1 shl 11
+    internal const val VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED = 1 shl 12
+
+    internal const val DISPLAY_IME_POLICY_LOCAL = 0
 
     private const val POWER_MODE_OFF = 0
     private const val POWER_MODE_NORMAL = 2
@@ -121,7 +123,16 @@ object HiddenApi {
                         m2 != null -> m2.invoke(wm, displayId, 0)
                     }
                 }
-                Log.i(TAG, "setVirtualDisplayLogicalMetrics(d=$displayId) -> ${width}x${height} @ ${dpi}dpi (upright locked) via IWindowManager")
+                // Keep soft keyboard (IME) appearing locally on this trusted app virtual display
+                // even though system decorations (status bar / nav bar) are disabled.
+                runCatching {
+                    wmClass.getMethod(
+                        "setDisplayImePolicy",
+                        Int::class.javaPrimitiveType,
+                        Int::class.javaPrimitiveType,
+                    ).invoke(wm, displayId, DISPLAY_IME_POLICY_LOCAL)
+                }
+                Log.i(TAG, "setVirtualDisplayLogicalMetrics(d=$displayId) -> ${width}x${height} @ ${dpi}dpi (upright locked, no status bar) via IWindowManager")
                 return true
             }
         } catch (t: Throwable) {
@@ -206,12 +217,21 @@ object HiddenApi {
         }
 
         // Path 2: DisplayManagerGlobal + VirtualDisplayConfig (Android 14..17 fallback)
-        return createVirtualDisplayWithConfig(name, width, height, 280, surface, ownContentOnly = false)
+        return createVirtualDisplayWithConfig(
+            name = name,
+            width = width,
+            height = height,
+            dpi = 280,
+            surface = surface,
+            ownContentOnly = false,
+            showSystemDecorations = true,
+        )
     }
 
     /**
-     * Creates an independent privileged VirtualDisplay (for slot 1 / slot 2) that can host
-     * separate Android apps with independent touch injection and rotation.
+     * Creates an independent privileged VirtualDisplay (for app cast slots) that can host
+     * separate Android apps with independent touch injection, without rendering a redundant
+     * top status bar / system decoration bar (only the main screen window shows the status bar).
      */
     fun createIndependentVirtualDisplay(
         name: String,
@@ -220,23 +240,58 @@ object HiddenApi {
         dpi: Int,
         surface: Surface,
     ): VirtualDisplay? {
-        val vd = createVirtualDisplayWithConfig(name, width, height, dpi, surface, ownContentOnly = true)
+        val vd = createVirtualDisplayWithConfig(
+            name = name,
+            width = width,
+            height = height,
+            dpi = dpi,
+            surface = surface,
+            ownContentOnly = true,
+            showSystemDecorations = false,
+        )
         if (vd != null) return vd
 
         // Legacy DisplayManager.createVirtualDisplay(name, w, h, dpi, surface, flags)
         return try {
             val appCtx = getSystemContext()
             val dm = appCtx?.getSystemService(DisplayManager::class.java)
-            val flags = VIRTUAL_DISPLAY_FLAG_PUBLIC or
-                VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
-                VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH or
-                VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL or
-                VIRTUAL_DISPLAY_FLAG_TRUSTED
+            val flags = buildLegacyIndependentVirtualDisplayFlags()
             dm?.createVirtualDisplay(name, width, height, dpi, surface, flags)
         } catch (t: Throwable) {
             Log.e(TAG, "createIndependentVirtualDisplay failed: ${t.cause?.message ?: t.message}")
             null
         }
+    }
+
+    internal fun buildVirtualDisplayFlags(
+        ownContentOnly: Boolean,
+        showSystemDecorations: Boolean = !ownContentOnly,
+    ): Int {
+        // Intentionally omit VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT so portrait-locked apps
+        // never rotate a landscape fullscreen virtual display 90° sideways on the car browser.
+        // Independent app cast displays (ownContentOnly = true) also omit
+        // VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS so Android does not draw a
+        // redundant top status bar inside app cast windows (only the main screen mirror keeps it).
+        var flags = VIRTUAL_DISPLAY_FLAG_PUBLIC or
+            VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH or
+            VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL or
+            VIRTUAL_DISPLAY_FLAG_TRUSTED or
+            VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED
+        if (showSystemDecorations) {
+            flags = flags or VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS
+        }
+        if (ownContentOnly) {
+            flags = flags or VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP
+        }
+        return flags
+    }
+
+    internal fun buildLegacyIndependentVirtualDisplayFlags(): Int {
+        return VIRTUAL_DISPLAY_FLAG_PUBLIC or
+            VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+            VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH or
+            VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL or
+            VIRTUAL_DISPLAY_FLAG_TRUSTED
     }
 
     private fun createVirtualDisplayWithConfig(
@@ -246,20 +301,14 @@ object HiddenApi {
         dpi: Int,
         surface: Surface,
         ownContentOnly: Boolean,
+        showSystemDecorations: Boolean = !ownContentOnly,
     ): VirtualDisplay? {
         if (Build.VERSION.SDK_INT < 30) return null
         return try {
-            // Intentionally omit VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT so portrait-locked apps
-            // never rotate a landscape fullscreen virtual display 90° sideways on the car browser.
-            var flags = VIRTUAL_DISPLAY_FLAG_PUBLIC or
-                VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH or
-                VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL or
-                VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS or
-                VIRTUAL_DISPLAY_FLAG_TRUSTED or
-                VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED
-            if (ownContentOnly) {
-                flags = flags or VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP
-            }
+            val flags = buildVirtualDisplayFlags(
+                ownContentOnly = ownContentOnly,
+                showSystemDecorations = showSystemDecorations,
+            )
 
             val builder = VirtualDisplayConfig.Builder(name, width, height, dpi)
                 .setSurface(surface)

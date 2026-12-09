@@ -51,6 +51,15 @@ class PrivilegeManager(private val context: Context) {
         private const val KEY_WIRELESS_PAIRED = "wireless_paired"
         private const val KEY_DAEMON_BOOT_COUNT = "daemon_boot_count"
         private const val KEY_LAST_CONNECT_PORT = "last_connect_port"
+
+        internal fun buildDaemonLaunchCommandForApk(apkPath: String): String {
+            // Split class name so `pkill -f` never matches the launching shell's own command line,
+            // allowing re-activation after an APK update to cleanly replace any stale CastDaemon.
+            return "P=com.niocast.daemon; S=CastDaemon; " +
+                "pkill -f \"app_process.*\${P}\\.\${S}\" 2>/dev/null; " +
+                "(sleep 0.3 2>/dev/null || sleep 1); " +
+                "CLASSPATH=\"$apkPath\" exec app_process / \"\${P}.\${S}\""
+        }
     }
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -145,7 +154,8 @@ class PrivilegeManager(private val context: Context) {
             return Pair(false, "无线调试 TLS 握手失败（端口 $port），请先使用 6 位配对码完成一次配对")
         }
 
-        // Wait briefly for CastDaemon to bind 127.0.0.1:27183
+        // Wait briefly for any previous CastDaemon to exit and the new one to bind 127.0.0.1:27183
+        Thread.sleep(450)
         val ready = waitForDaemonPortListening()
         if (!ready) {
             return Pair(false, "ADB 命令已发送，但后台服务启动超时，请重试")
@@ -189,8 +199,7 @@ class PrivilegeManager(private val context: Context) {
     }
 
     private fun buildDaemonLaunchCommand(): String {
-        val apkPath = context.applicationInfo.sourceDir
-        return "CLASSPATH=$apkPath app_process / com.niocast.daemon.CastDaemon"
+        return buildDaemonLaunchCommandForApk(context.applicationInfo.sourceDir)
     }
 
     private fun waitForDaemonPortListening(): Boolean {
