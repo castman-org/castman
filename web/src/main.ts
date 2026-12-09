@@ -3,6 +3,7 @@ import QRCode from "qrcode";
 import {
   CTRL_CMD,
   DISPLAY_NAMES,
+  isValidRoomId,
   LAUNCHER_PKG,
   type ActivationStatusPayload,
   type AppInfo,
@@ -18,9 +19,23 @@ import { DisplaySlot } from "./core/displaySlot.ts";
 import { AppIconCache } from "./core/iconCache.ts";
 import { SteeringWheelMediaController } from "./core/mediaKey.ts";
 import {
+  canReuseCachedPairingGrant,
+  evaluatePairingStartError,
+  evaluateRoomHealthProbeResult,
+  evaluateSignalingCloseRecovery,
+  isFatalRoomErrorCode,
+  MAX_AUTO_ROOM_REGENERATIONS,
+  PAIRING_GRANT_STORAGE_KEY,
+  resolveInitialRoom,
+  ROOM_STORAGE_KEY,
+  type CachedPairingGrant,
+} from "./core/roomPolicy.ts";
+import {
+  ApiError,
   EdgeApiClient,
   SignalingClient,
   type LatestApkInfo,
+  type PairingStartResponse,
 } from "./core/signaling.ts";
 import {
   getDeviceLabel,
@@ -72,11 +87,101 @@ const toastContainer = $<HTMLElement>("toast-container");
 // Application state
 let currentRoomId = "";
 let pairingPollTimer: number | null = null;
+let pairingFlowSeq = 0;
+let pairingRequestInFlight = false;
+let pairingNeedsOnlineRetry = false;
+let probingRoomHealth = false;
+let lastRoomProbeAt = 0;
+let lastRoomProbedId = "";
+let regeneratingRoom = false;
+let autoRegenerateCount = 0;
 let phoneOnline = false;
 let phoneScreenOn = true;
 let audioRouteTarget: "web" | "phone" = "web";
 let phoneActivation: ActivationStatusPayload | null = null;
 let allApps: AppInfo[] = [];
+
+function readStoredRoomId(): string | null {
+  try {
+    return localStorage.getItem(ROOM_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredRoomId(roomId: string): void {
+  try {
+    localStorage.setItem(ROOM_STORAGE_KEY, roomId);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readCachedPairingGrant(): CachedPairingGrant | null {
+  try {
+    const raw = localStorage.getItem(PAIRING_GRANT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedPairingGrant>;
+    if (
+      typeof parsed.code === "string" &&
+      typeof parsed.roomId === "string" &&
+      (parsed.status === "pending" ||
+        parsed.status === "approved" ||
+        parsed.status === "expired") &&
+      typeof parsed.expiresAt === "number"
+    ) {
+      return {
+        code: parsed.code,
+        roomId: parsed.roomId,
+        status: parsed.status,
+        expiresAt: parsed.expiresAt,
+      };
+    }
+  } catch {
+    // ignore malformed cache
+  }
+  return null;
+}
+
+function saveCachedPairingGrant(grant: CachedPairingGrant): void {
+  try {
+    localStorage.setItem(PAIRING_GRANT_STORAGE_KEY, JSON.stringify(grant));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearCachedPairingGrant(): void {
+  try {
+    localStorage.removeItem(PAIRING_GRANT_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearStoredRoomState(): void {
+  try {
+    localStorage.removeItem(ROOM_STORAGE_KEY);
+    localStorage.removeItem(PAIRING_GRANT_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function syncUrlRoomParam(nextRoomId: string | null): void {
+  try {
+    const url = new URL(location.href);
+    if (!url.searchParams.has("room")) return;
+    if (nextRoomId) {
+      url.searchParams.set("room", nextRoomId);
+    } else {
+      url.searchParams.delete("room");
+    }
+    history.replaceState(null, "", url.toString());
+  } catch {
+    // ignore history errors in restricted WebViews
+  }
+}
 const PINNED_STORAGE_KEY = "niocast_pinned_apps";
 const RECENT_STORAGE_KEY = "niocast_recent_apps";
 const MAX_RECENT_APPS = 5;
@@ -180,10 +285,27 @@ const signaling = new SignalingClient({
       refreshActiveCastIndicator();
     } else {
       setConnectionIndicator("connecting", `信令已连接 · 房间 ${currentRoomId}`);
+      if (pairingNeedsOnlineRetry && !pairingRequestInFlight && currentRoomId) {
+        void ensurePairingForRoom(currentRoomId, {
+          forceNewCode: false,
+          showErrorToast: false,
+        });
+      }
     }
   },
-  onClose: (code) => {
-    if (code === 4001) {
+  onClose: (code, reason, meta) => {
+    const action = evaluateSignalingCloseRecovery({
+      code,
+      openedBeforeClose: meta.openedBeforeClose,
+      consecutiveFailedOpens: meta.consecutiveFailedOpens,
+      inActiveCast: isInActiveCast(),
+    });
+
+    if (action === "ignore") {
+      return;
+    }
+
+    if (action === "occupied") {
       if (isInActiveCast()) {
         refreshActiveCastIndicator();
         return;
@@ -191,13 +313,39 @@ const signaling = new SignalingClient({
       setConnectionIndicator("error", "房间已被另一个网页占用");
       phoneStatusBox.style.display = "block";
       phoneStatusTitle.textContent = "已有其他车机/电脑在投屏";
-      phoneStatusDesc.textContent = "点击「接管当前投屏」可强制切换到当前屏幕。";
+      phoneStatusDesc.textContent =
+        "点击「接管当前投屏」可强制切换到当前屏幕，或点击左侧「更换房间」创建新房间。";
+      btnStartCast.style.display = "none";
       btnTakeover.style.display = "inline-block";
-    } else if (code === 4002) {
+      return;
+    }
+
+    if (action === "superseded") {
       exitCastView();
       setConnectionIndicator("idle", "投屏已被另一台设备接管");
+      phoneStatusBox.style.display = "block";
+      phoneStatusTitle.textContent = "投屏已被另一台设备接管";
+      phoneStatusDesc.textContent =
+        "点击「接管当前投屏」可切回当前屏幕，或点击左侧「更换房间」创建新房间。";
+      btnStartCast.style.display = "none";
+      btnTakeover.style.display = "inline-block";
       showToast("当前投屏已被另一台设备接管", "warn");
-    } else if (isInActiveCast()) {
+      return;
+    }
+
+    if (action === "regenerate_room") {
+      const detail = reason ? `${code}: ${reason}` : String(code);
+      void handleUnrecoverableRoomError(`信令房间发生不可恢复错误 (${detail})`);
+      return;
+    }
+
+    if (action === "probe_room_health") {
+      setConnectionIndicator("connecting", "信令重连中…");
+      void probeAndRecoverRoomIfUnrecoverable(currentRoomId);
+      return;
+    }
+
+    if (isInActiveCast()) {
       // Public signaling dropped while WebRTC data plane is still alive (e.g. LAN direct):
       // keep casting uninterrupted while SignalingClient reconnects in background.
       refreshActiveCastIndicator();
@@ -385,9 +533,11 @@ function exitCastView(): void {
 async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
   switch (msg.type) {
     case "roomJoined": {
+      autoRegenerateCount = 0;
       const hasPhone = msg.peers.some((p) => p.role === "phone");
       phoneOnline = hasPhone;
       btnTakeover.style.display = "none";
+      btnStartCast.style.display = "inline-block";
       if (isInActiveCast()) {
         refreshActiveCastIndicator();
         if (hasPhone) {
@@ -460,6 +610,12 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
       break;
     }
     case "error": {
+      if (!isInActiveCast() && isFatalRoomErrorCode(msg.code)) {
+        void handleUnrecoverableRoomError(
+          msg.message || `房间发生不可恢复错误 (${msg.code})`,
+        );
+        break;
+      }
       showToast(msg.message, "error");
       break;
     }
@@ -538,6 +694,7 @@ function updatePhoneStatusCard(): void {
   }
 
   phoneStatusBox.style.display = "block";
+  btnStartCast.style.display = "inline-block";
   const act = phoneActivation;
   const model = act?.model ? `${act.brand ?? ""} ${act.model}`.trim() : "Android 手机";
   phoneStatusTitle.textContent = `${model} 已就绪`;
@@ -600,63 +757,313 @@ function updateDiagnosticsUI(diag: TransportDiagnostics): void {
   refreshActiveCastIndicator();
 }
 
-async function startPairingFlow(): Promise<void> {
+function stopPairingPoll(): void {
   if (pairingPollTimer !== null) {
     clearInterval(pairingPollTimer);
     pairingPollTimer = null;
   }
-  qrBox.innerHTML = `<div class="qr-loading">正在生成公网配对码…</div>`;
-  try {
-    const grant = await api.startPairing();
-    pairCodeEl.textContent = grant.code;
-    const qrPayload = JSON.stringify({
-      v: 1,
-      server: location.origin,
-      code: grant.code,
-      roomId: grant.roomId,
-    });
-    qrBox.innerHTML = await QRCode.toString(qrPayload, {
-      type: "svg",
-      margin: 1,
-      width: 204,
-      color: { dark: "#0f172a", light: "#ffffff" },
-    });
+}
 
-    // Connect immediately to the freshly generated roomId so phone can join straight away
-    connectToRoom(grant.roomId, false);
+async function renderPairingQr(roomId: string, code?: string): Promise<void> {
+  const payload: Record<string, unknown> = {
+    v: 1,
+    server: location.origin,
+    roomId,
+  };
+  if (code) {
+    payload.code = code;
+  }
+  qrBox.innerHTML = await QRCode.toString(JSON.stringify(payload), {
+    type: "svg",
+    margin: 1,
+    width: 204,
+    color: { dark: "#0f172a", light: "#ffffff" },
+  });
+}
 
-    pairingPollTimer = window.setInterval(async () => {
-      try {
-        const st = await api.pollPairing(grant.code);
-        if (st.status === "approved") {
-          if (pairingPollTimer !== null) clearInterval(pairingPollTimer);
-          pairingPollTimer = null;
-          showToast(`已与 ${st.deviceName ?? "手机"} 配对成功`, "success");
-        } else if (st.status === "expired") {
-          if (pairingPollTimer !== null) clearInterval(pairingPollTimer);
-          pairingPollTimer = null;
+function startPairingPoll(
+  grant: CachedPairingGrant,
+  seq: number,
+  fromCache: boolean,
+): void {
+  stopPairingPoll();
+  let firstPoll = true;
+
+  pairingPollTimer = window.setInterval(async () => {
+    if (seq !== pairingFlowSeq) {
+      stopPairingPoll();
+      return;
+    }
+    const isInitialCachedPoll = fromCache && firstPoll;
+    firstPoll = false;
+    try {
+      const st = await api.pollPairing(grant.code);
+      if (seq !== pairingFlowSeq) return;
+      if (st.status === "approved") {
+        stopPairingPoll();
+        saveCachedPairingGrant({ ...grant, status: "approved" });
+        showToast(`已与 ${st.deviceName ?? "手机"} 配对成功`, "success");
+      } else if (st.status === "expired") {
+        stopPairingPoll();
+        clearCachedPairingGrant();
+        if (isInitialCachedPoll && currentRoomId === grant.roomId) {
+          void ensurePairingForRoom(grant.roomId, { forceNewCode: true });
+        } else {
           pairCodeEl.textContent = "已过期";
         }
-      } catch {
-        // ignore transient poll failure
       }
-    }, 2500);
+    } catch {
+      // ignore transient poll failure
+    }
+  }, 2500);
+}
+
+async function applyPairingGrant(
+  grant: PairingStartResponse | CachedPairingGrant,
+  seq: number,
+  fromCache: boolean,
+): Promise<void> {
+  if (seq !== pairingFlowSeq) return;
+  const cached: CachedPairingGrant = {
+    code: grant.code,
+    roomId: grant.roomId,
+    status: grant.status,
+    expiresAt: grant.expiresAt,
+  };
+  if (!fromCache) {
+    saveCachedPairingGrant(cached);
+  }
+  pairCodeEl.textContent = cached.code;
+  pairingNeedsOnlineRetry = false;
+  await renderPairingQr(cached.roomId, cached.code);
+  if (seq !== pairingFlowSeq) return;
+  startPairingPoll(cached, seq, fromCache);
+}
+
+/**
+ * Generates or reuses a 6-digit pairing code & QR code bound to an EXISTING roomId
+ * without changing or regenerating the room itself.
+ */
+async function ensurePairingForRoom(
+  roomId: string,
+  options: { forceNewCode: boolean; showErrorToast?: boolean },
+): Promise<void> {
+  const clean = roomId.trim();
+  if (!isValidRoomId(clean)) {
+    await handleUnrecoverableRoomError("当前房间号格式无效");
+    return;
+  }
+
+  const seq = ++pairingFlowSeq;
+  pairingRequestInFlight = false;
+  stopPairingPoll();
+
+  if (!options.forceNewCode) {
+    const cached = readCachedPairingGrant();
+    if (canReuseCachedPairingGrant(cached, clean, Date.now())) {
+      await applyPairingGrant(cached, seq, true);
+      return;
+    }
+  }
+
+  pairingNeedsOnlineRetry = false;
+  pairingRequestInFlight = true;
+  qrBox.innerHTML = `<div class="qr-loading">正在生成公网配对码…</div>`;
+  try {
+    const grant = await api.startPairing(clean);
+    if (seq !== pairingFlowSeq) return;
+    pairingRequestInFlight = false;
+    await applyPairingGrant(grant, seq, false);
   } catch (err) {
-    qrBox.innerHTML = `<div class="qr-loading">无法连接信令服务</div>`;
-    showToast(`生成配对码失败：${String(err)}`, "error");
+    if (seq !== pairingFlowSeq) return;
+    pairingRequestInFlight = false;
+    const apiErr = err instanceof ApiError ? err : null;
+    const decision = evaluatePairingStartError({
+      status: apiErr?.status,
+      code: apiErr?.code,
+    });
+
+    if (decision === "regenerate_room") {
+      await handleUnrecoverableRoomError("服务端拒绝当前房间号");
+      return;
+    }
+
+    if (decision === "require_passcode") {
+      passcodeRow.style.display = "block";
+      pairCodeEl.textContent = "需口令";
+      qrBox.innerHTML = `<div class="qr-loading">请输入访问口令后重试</div>`;
+      signaling.disconnect();
+      setConnectionIndicator("error", "访问口令错误或缺失");
+      showToast("访问口令错误或缺失，请输入口令后点击「刷新配对码」或「进入房间」", "error");
+      return;
+    }
+
+    // Transient network / server failure: preserve the existing roomId and render a room-only QR fallback
+    pairingNeedsOnlineRetry = true;
+    pairCodeEl.textContent = "------";
+    try {
+      await renderPairingQr(clean);
+    } catch {
+      qrBox.innerHTML = `<div class="qr-loading">无法连接信令服务</div>`;
+    }
+    if (options.showErrorToast !== false) {
+      showToast(`获取配对码失败，已保留原房间 ${clean}：${String(err)}`, "warn");
+    }
   }
 }
 
-function connectToRoom(roomId: string, takeover: boolean): void {
-  const clean = roomId.trim();
-  if (clean.length < 4) {
-    showToast("房间号至少需要 4 位字母或数字", "warn");
+/**
+ * Creates a brand new random roomId on the server and connects to it.
+ * Only called on first open (no valid persisted room), unrecoverable room error,
+ * or explicit user click on "更换房间".
+ */
+async function createAndConnectNewRoom(options: {
+  reason: "initial" | "unrecoverable" | "manual";
+  notifyMessage?: string;
+}): Promise<boolean> {
+  const seq = ++pairingFlowSeq;
+  pairingRequestInFlight = false;
+  stopPairingPoll();
+  pairingNeedsOnlineRetry = false;
+  pairingRequestInFlight = true;
+  qrBox.innerHTML = `<div class="qr-loading">正在生成新房间与配对码…</div>`;
+  pairCodeEl.textContent = "------";
+
+  try {
+    const grant = await api.startPairing();
+    if (seq !== pairingFlowSeq) return false;
+    pairingRequestInFlight = false;
+    if (options.reason !== "initial") {
+      syncUrlRoomParam(null);
+    }
+    connectToRoom(grant.roomId, false);
+    await applyPairingGrant(grant, seq, false);
+    if (options.notifyMessage) {
+      showToast(options.notifyMessage, options.reason === "unrecoverable" ? "warn" : "info");
+    }
+    return true;
+  } catch (err) {
+    if (seq !== pairingFlowSeq) return false;
+    pairingRequestInFlight = false;
+    const apiErr = err instanceof ApiError ? err : null;
+    const decision = evaluatePairingStartError({
+      status: apiErr?.status,
+      code: apiErr?.code,
+    });
+    if (decision === "require_passcode") {
+      passcodeRow.style.display = "block";
+      pairCodeEl.textContent = "需口令";
+      qrBox.innerHTML = `<div class="qr-loading">请输入访问口令后点击「刷新配对码」</div>`;
+      setConnectionIndicator("error", "访问口令错误或缺失");
+      showToast("访问口令错误或缺失，请输入口令后重试", "error");
+    } else {
+      pairingNeedsOnlineRetry = true;
+      qrBox.innerHTML = `<div class="qr-loading">无法连接信令服务</div>`;
+      showToast(`生成新房间失败：${String(err)}`, "error");
+    }
+    return false;
+  }
+}
+
+async function handleUnrecoverableRoomError(reason: string): Promise<void> {
+  if (isInActiveCast() || regeneratingRoom) return;
+  if (autoRegenerateCount >= MAX_AUTO_ROOM_REGENERATIONS) {
+    setConnectionIndicator("error", "信令房间连接异常，请点击「更换房间」重试");
+    showToast(`${reason}，自动重建次数已达上限，请手动点击「更换房间」`, "error");
     return;
   }
+
+  regeneratingRoom = true;
+  autoRegenerateCount++;
+  try {
+    signaling.disconnect();
+    clearStoredRoomState();
+    currentRoomId = "";
+    phoneOnline = false;
+    phoneActivation = null;
+    updatePhoneStatusCard();
+    await createAndConnectNewRoom({
+      reason: "unrecoverable",
+      notifyMessage: `${reason}，已自动重新生成新房间`,
+    });
+  } finally {
+    regeneratingRoom = false;
+  }
+}
+
+async function probeAndRecoverRoomIfUnrecoverable(
+  targetRoomId: string,
+): Promise<void> {
+  if (
+    !targetRoomId ||
+    probingRoomHealth ||
+    regeneratingRoom ||
+    isInActiveCast()
+  ) {
+    return;
+  }
+  const now = Date.now();
+  if (lastRoomProbedId === targetRoomId && now - lastRoomProbeAt < 30_000) {
+    return;
+  }
+  lastRoomProbedId = targetRoomId;
+  lastRoomProbeAt = now;
+  probingRoomHealth = true;
+  try {
+    const roomProbeStatus = await api.checkRoomHealth(targetRoomId);
+    if (
+      targetRoomId !== currentRoomId ||
+      signaling.isConnected() ||
+      isInActiveCast()
+    ) {
+      return;
+    }
+
+    let serviceHealthy = false;
+    if (roomProbeStatus === "room_unrecoverable") {
+      try {
+        const health = await api.health();
+        serviceHealthy = health.ok === true && health.service === "niocast-edge";
+      } catch {
+        serviceHealthy = false;
+      }
+    }
+
+    const decision = evaluateRoomHealthProbeResult({
+      roomProbeStatus,
+      serviceHealthy,
+    });
+    if (decision === "regenerate_room") {
+      await handleUnrecoverableRoomError("当前房间服务发生不可恢复错误");
+    } else if (decision === "require_passcode") {
+      passcodeRow.style.display = "block";
+      signaling.disconnect();
+      setConnectionIndicator("error", "访问口令错误或缺失");
+      showToast("访问口令错误或缺失，请输入正确口令", "error");
+    }
+  } finally {
+    probingRoomHealth = false;
+  }
+}
+
+function connectToRoom(roomId: string, takeover: boolean): boolean {
+  const clean = roomId.trim();
+  if (!isValidRoomId(clean)) {
+    showToast("房间号需为 4–64 位字母、数字、下划线或短横线", "warn");
+    return false;
+  }
+  const switchedRoom = clean !== currentRoomId;
   currentRoomId = clean;
-  localStorage.setItem("cast_last_room", clean);
+  saveStoredRoomId(clean);
   manualRoomInput.value = clean;
+  if (switchedRoom) {
+    phoneOnline = false;
+    phoneActivation = null;
+    btnTakeover.style.display = "none";
+    updatePhoneStatusCard();
+  }
   signaling.connect(clean, getDeviceLabel(), api.getPasscode(), takeover);
+  return true;
 }
 
 function createDockAppButton(app: AppInfo, isPinned: boolean): HTMLButtonElement {
@@ -1172,12 +1579,39 @@ function bindUI(): void {
   );
 
   $<HTMLButtonElement>("btn-refresh-pair").addEventListener("click", () => {
-    void startPairingFlow();
+    if (passcodeRow.style.display !== "none") {
+      api.setPasscode(passcodeInput.value);
+    }
+    if (currentRoomId && isValidRoomId(currentRoomId)) {
+      if (!signaling.isActive()) {
+        connectToRoom(currentRoomId, false);
+      }
+      void ensurePairingForRoom(currentRoomId, { forceNewCode: true });
+    } else {
+      autoRegenerateCount = 0;
+      void createAndConnectNewRoom({ reason: "initial" });
+    }
+  });
+
+  $<HTMLButtonElement>("btn-new-room").addEventListener("click", () => {
+    if (passcodeRow.style.display !== "none") {
+      api.setPasscode(passcodeInput.value);
+    }
+    autoRegenerateCount = 0;
+    clearCachedPairingGrant();
+    void createAndConnectNewRoom({
+      reason: "manual",
+      notifyMessage: "已更换为新房间，请用手机重新扫码或输入新配对码",
+    });
   });
 
   $<HTMLButtonElement>("btn-join-room").addEventListener("click", () => {
     api.setPasscode(passcodeInput.value);
-    connectToRoom(manualRoomInput.value, false);
+    const clean = manualRoomInput.value.trim();
+    if (!connectToRoom(clean, false)) return;
+    autoRegenerateCount = 0;
+    syncUrlRoomParam(clean);
+    void ensurePairingForRoom(clean, { forceNewCode: false });
   });
 
   btnStartCast.addEventListener("click", async () => {
@@ -1311,6 +1745,20 @@ function bindUI(): void {
   });
 
   window.addEventListener("resize", () => relayoutSlots());
+  window.addEventListener("online", () => {
+    if (
+      !currentRoomId &&
+      pairingNeedsOnlineRetry &&
+      !pairingRequestInFlight &&
+      !regeneratingRoom
+    ) {
+      void createAndConnectNewRoom({ reason: "initial" });
+    }
+  });
+  window.addEventListener("pagehide", () => {
+    stopPairingPoll();
+    signaling.disconnect();
+  });
 }
 
 async function bootstrap(): Promise<void> {
@@ -1337,11 +1785,28 @@ async function bootstrap(): Promise<void> {
     // dev server offline or standalone preview
   }
 
-  const urlRoom = new URLSearchParams(location.search).get("room");
-  if (urlRoom) {
-    connectToRoom(urlRoom, false);
+  const initial = resolveInitialRoom({
+    urlRoom: new URLSearchParams(location.search).get("room"),
+    storedRoom: readStoredRoomId(),
+  });
+
+  if (initial.invalidUrlRoom) {
+    syncUrlRoomParam(null);
+    showToast("链接中的房间号格式无效，已忽略", "warn");
+  }
+
+  if (initial.roomId) {
+    connectToRoom(initial.roomId, false);
+    void ensurePairingForRoom(initial.roomId, {
+      forceNewCode: false,
+      showErrorToast: false,
+    });
   } else {
-    void startPairingFlow();
+    if (initial.corruptedStoredRoom) {
+      clearStoredRoomState();
+      showToast("本地保存的房间号无效，正在重新生成新房间…", "warn");
+    }
+    void createAndConnectNewRoom({ reason: "initial" });
   }
 }
 

@@ -280,3 +280,24 @@ export type SignalingMessage =
       payload?: Record<string, unknown>;
     }
   | { type: "error"; code: string; message: string };
+
+export const ROOM_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
+export const PAIR_CODE_RE = /^[A-Z0-9]{6}$/;
+
+export function isValidRoomId(roomId: string): boolean {
+  return ROOM_ID_RE.test(roomId);
+}
+
+export const WS_CLOSE_CODE = {
+  OCCUPIED: 4001,
+  SUPERSEDED: 4002,
+  REPLACED_BY_SELF: 4003,
+  ROOM_UNRECOVERABLE: 4004,
+} as const;
+
+export interface RoomHealthResponse {
+  ok: boolean;
+  roomId?: string;
+  error?: string;
+  message?: string;
+}

@@ -296,6 +296,26 @@ body {
   font-size: 13px;
 }
 
+.link-btn-muted {
+  color: var(--text-muted);
+}
+
+.link-btn-muted:hover {
+  color: var(--text);
+}
+
+.pair-code-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pair-action-sep {
+  color: var(--text-muted);
+  opacity: 0.55;
+  font-size: 12px;
+}
+
 /* Pairing View */
 .pairing-view {
   flex: 1;

@@ -1,12 +1,11 @@
+import { isValidRoomId, PAIR_CODE_RE } from "@niocast/shared";
 import type { Env } from "./env.ts";
+import { resolvePairingRoomId } from "./pairing-policy.ts";
 import { handleApkDownload, handleLatestApkMetadata } from "./releases.ts";
 import { resolveIceServers, verifyPasscode } from "./turn.ts";
 
 export { SignalingRoom } from "./signaling-room.ts";
 export { PairingGrant } from "./pairing-grant.ts";
-
-const ROOM_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
-const PAIR_CODE_RE = /^[A-Z0-9]{6}$/;
 
 function generatePairingCode(): string {
   const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"; // Omit ambiguous 0/O/1/I
@@ -116,13 +115,103 @@ export default {
       return jsonResponse(request, result);
     }
 
-    // 3. Pairing flow: start -> QR / 6-digit code
+    // 3. Pairing flow: start -> QR / 6-digit code (reuses valid requested roomId when provided)
     if (url.pathname === "/api/pairing/start" && request.method === "POST") {
+      let requestedRoomId: unknown = undefined;
+      const rawBody = (await request.text()).trim();
+      if (rawBody.length > 0) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(rawBody);
+        } catch {
+          return jsonResponse(
+            request,
+            { error: "INVALID_JSON", message: "Malformed JSON body" },
+            400,
+          );
+        }
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          requestedRoomId = (parsed as { roomId?: unknown }).roomId;
+        }
+      }
+      const resolved = resolvePairingRoomId(requestedRoomId, generateRoomId);
+      if (!resolved.ok) {
+        return jsonResponse(
+          request,
+          { error: resolved.error, message: resolved.message },
+          400,
+        );
+      }
       const code = generatePairingCode();
-      const roomId = generateRoomId();
       const stub = env.PAIRING_GRANT.getByName(code);
-      const state = await stub.start(code, roomId);
+      const state = await stub.start(code, resolved.roomId);
       return jsonResponse(request, state);
+    }
+
+    // 3b. Room Durable Object health check (used by web client to distinguish unrecoverable room DO errors from network issues)
+    if (
+      url.pathname.startsWith("/api/room/") &&
+      url.pathname.endsWith("/health") &&
+      request.method === "GET"
+    ) {
+      const encodedRoomId = url.pathname.slice(
+        "/api/room/".length,
+        -"/health".length,
+      );
+      let roomId = "";
+      try {
+        roomId = decodeURIComponent(encodedRoomId).trim();
+      } catch {
+        return jsonResponse(
+          request,
+          {
+            ok: false,
+            error: "INVALID_ROOM_ID",
+            message: "Invalid roomId encoding",
+          },
+          400,
+        );
+      }
+      if (!isValidRoomId(roomId)) {
+        return jsonResponse(
+          request,
+          {
+            ok: false,
+            error: "INVALID_ROOM_ID",
+            message: "Invalid roomId format",
+          },
+          400,
+        );
+      }
+      try {
+        const stub = env.SIGNALING_ROOM.getByName(roomId);
+        const probeRes = await stub.probe();
+        if (!probeRes.ok) {
+          return jsonResponse(
+            request,
+            {
+              ok: false,
+              roomId,
+              error: probeRes.error ?? "ROOM_UNRECOVERABLE",
+              message: probeRes.message ?? "Signaling room unavailable",
+            },
+            500,
+          );
+        }
+        return jsonResponse(request, { ok: true, roomId });
+      } catch (err) {
+        return jsonResponse(
+          request,
+          {
+            ok: false,
+            roomId,
+            error: "ROOM_UNRECOVERABLE",
+            message:
+              err instanceof Error ? err.message : "Signaling room unavailable",
+          },
+          500,
+        );
+      }
     }
 
     // 4. Pairing flow: phone scans QR / enters 6-digit code to approve
@@ -165,10 +254,19 @@ export default {
 
     // 6. WebSocket Signaling Room (Durable Object per roomId)
     if (url.pathname.startsWith("/ws/room/")) {
-      const roomId = decodeURIComponent(
-        url.pathname.slice("/ws/room/".length),
-      ).trim();
-      if (!ROOM_ID_RE.test(roomId)) {
+      let roomId = "";
+      try {
+        roomId = decodeURIComponent(
+          url.pathname.slice("/ws/room/".length),
+        ).trim();
+      } catch {
+        return jsonResponse(
+          request,
+          { error: "INVALID_ROOM_ID", message: "Invalid roomId encoding" },
+          400,
+        );
+      }
+      if (!isValidRoomId(roomId)) {
         return jsonResponse(
           request,
           { error: "INVALID_ROOM_ID", message: "Invalid roomId format" },

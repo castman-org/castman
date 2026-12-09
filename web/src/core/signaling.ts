@@ -1,4 +1,26 @@
-import type { IceServersResponse, SignalingMessage } from "@niocast/shared";
+import {
+  WS_CLOSE_CODE,
+  type IceServersResponse,
+  type RoomHealthResponse,
+  type SignalingMessage,
+} from "@niocast/shared";
+import {
+  getOrCreateTabClientId,
+  isFatalRoomCloseCode,
+  type RoomHealthProbeStatus,
+} from "./roomPolicy.ts";
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(status: number, code: string | undefined, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
 
 export interface PairingStartResponse {
   code: string;
@@ -12,6 +34,7 @@ export interface PairingStartResponse {
 
 export interface HealthResponse {
   ok: boolean;
+  service?: string;
   turnConfigured: boolean;
   passcodeRequired: boolean;
 }
@@ -32,11 +55,21 @@ export interface LatestApkInfo {
 }
 
 export class EdgeApiClient {
-  private passcode: string = localStorage.getItem("cast_passcode") || "";
+  private passcode: string = (() => {
+    try {
+      return localStorage.getItem("cast_passcode") || "";
+    } catch {
+      return "";
+    }
+  })();
 
   setPasscode(code: string): void {
     this.passcode = code.trim();
-    localStorage.setItem("cast_passcode", this.passcode);
+    try {
+      localStorage.setItem("cast_passcode", this.passcode);
+    } catch {
+      // ignore storage errors
+    }
   }
 
   getPasscode(): string {
@@ -49,8 +82,28 @@ export class EdgeApiClient {
     return h;
   }
 
+  private async toApiError(res: Response, fallback: string): Promise<ApiError> {
+    let code: string | undefined;
+    let message = `${fallback} (${res.status})`;
+    try {
+      const body = (await res.json()) as { error?: string; message?: string };
+      if (typeof body.error === "string" && body.error.length > 0) {
+        code = body.error;
+      }
+      if (typeof body.message === "string" && body.message.length > 0) {
+        message = body.message;
+      }
+    } catch {
+      // non-JSON response body
+    }
+    return new ApiError(res.status, code, message);
+  }
+
   async health(): Promise<HealthResponse> {
-    const res = await fetch("/api/health");
+    const res = await fetch("/api/health", { cache: "no-store" });
+    if (!res.ok) {
+      throw await this.toApiError(res, "Health check failed");
+    }
     return (await res.json()) as HealthResponse;
   }
 
@@ -62,22 +115,71 @@ export class EdgeApiClient {
     return (await res.json()) as LatestApkInfo;
   }
 
-  async startPairing(): Promise<PairingStartResponse> {
+  async startPairing(roomId?: string): Promise<PairingStartResponse> {
+    const cleanRoomId = roomId?.trim();
     const res = await fetch("/api/pairing/start", {
       method: "POST",
       headers: this.headers(),
+      body: cleanRoomId ? JSON.stringify({ roomId: cleanRoomId }) : undefined,
     });
-    if (!res.ok) throw new Error(`Pairing start failed (${res.status})`);
+    if (!res.ok) {
+      throw await this.toApiError(res, "Pairing start failed");
+    }
     return (await res.json()) as PairingStartResponse;
   }
 
   async pollPairing(code: string): Promise<PairingStartResponse> {
     const res = await fetch(
       `/api/pairing/poll?code=${encodeURIComponent(code)}`,
-      { headers: this.headers() },
+      { headers: this.headers(), cache: "no-store" },
     );
-    if (!res.ok) throw new Error(`Pairing poll failed (${res.status})`);
+    if (res.status === 404) {
+      return {
+        code,
+        status: "expired",
+        roomId: "",
+        createdAt: 0,
+        expiresAt: 0,
+      };
+    }
+    if (!res.ok) {
+      throw await this.toApiError(res, "Pairing poll failed");
+    }
     return (await res.json()) as PairingStartResponse;
+  }
+
+  async checkRoomHealth(roomId: string): Promise<RoomHealthProbeStatus> {
+    let res: Response;
+    try {
+      res = await fetch(
+        `/api/room/${encodeURIComponent(roomId)}/health`,
+        { headers: this.headers(), cache: "no-store" },
+      );
+    } catch {
+      return "network_error";
+    }
+
+    if (res.status === 401) {
+      return "unauthorized";
+    }
+
+    let body: RoomHealthResponse | null = null;
+    try {
+      body = (await res.json()) as RoomHealthResponse;
+    } catch {
+      body = null;
+    }
+
+    if (res.status === 400 && body?.error === "INVALID_ROOM_ID") {
+      return "invalid_room";
+    }
+    if (res.ok && body?.ok === true) {
+      return "healthy";
+    }
+    if (res.status >= 500 && body?.error === "ROOM_UNRECOVERABLE") {
+      return "room_unrecoverable";
+    }
+    return "network_error";
   }
 
   async fetchIceServers(roomId: string): Promise<IceServersResponse> {
@@ -85,14 +187,21 @@ export class EdgeApiClient {
       `/api/ice-servers?roomId=${encodeURIComponent(roomId)}`,
       { method: "POST", headers: this.headers() },
     );
-    if (!res.ok) throw new Error(`ICE server fetch failed (${res.status})`);
+    if (!res.ok) {
+      throw await this.toApiError(res, "ICE server fetch failed");
+    }
     return (await res.json()) as IceServersResponse;
   }
 }
 
+export interface SignalingCloseMeta {
+  openedBeforeClose: boolean;
+  consecutiveFailedOpens: number;
+}
+
 export interface SignalingEvents {
   onOpen?: () => void;
-  onClose?: (code: number, reason: string) => void;
+  onClose?: (code: number, reason: string, meta: SignalingCloseMeta) => void;
   onMessage: (msg: SignalingMessage) => void;
 }
 
@@ -105,6 +214,7 @@ export class SignalingClient {
   private heartbeatTimer: number | null = null;
   private reconnectTimer: number | null = null;
   private reconnectAttempt = 0;
+  private consecutiveFailedOpens = 0;
   private roomId = "";
   private deviceName = "Web";
   private passcode = "";
@@ -127,10 +237,13 @@ export class SignalingClient {
 
   constructor(events: SignalingEvents) {
     this.events = events;
-    this.clientId =
+    const storage =
+      typeof sessionStorage !== "undefined" ? sessionStorage : null;
+    this.clientId = getOrCreateTabClientId(storage, () =>
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
         ? crypto.randomUUID()
-        : `web_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`;
+        : `web_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`,
+    );
   }
 
   connect(
@@ -145,6 +258,7 @@ export class SignalingClient {
     this.passcode = passcode;
     this.shouldReconnect = true;
     this.reconnectAttempt = 0;
+    this.consecutiveFailedOpens = 0;
     if (typeof window !== "undefined") {
       window.addEventListener("online", this.onBrowserOnline);
     }
@@ -154,6 +268,7 @@ export class SignalingClient {
   disconnect(): void {
     this.shouldReconnect = false;
     this.reconnectAttempt = 0;
+    this.consecutiveFailedOpens = 0;
     this.stopTimers();
     if (typeof window !== "undefined") {
       window.removeEventListener("online", this.onBrowserOnline);
@@ -182,6 +297,10 @@ export class SignalingClient {
     return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
   }
 
+  isActive(): boolean {
+    return this.shouldReconnect && this.roomId.length > 0;
+  }
+
   getRoomId(): string {
     return this.roomId;
   }
@@ -202,10 +321,13 @@ export class SignalingClient {
 
     const ws = new WebSocket(wsUrl);
     this.ws = ws;
+    let openedBeforeClose = false;
 
     ws.onopen = () => {
       if (this.ws !== ws) return;
+      openedBeforeClose = true;
       this.reconnectAttempt = 0;
+      this.consecutiveFailedOpens = 0;
       this.startHeartbeat();
       this.events.onOpen?.();
     };
@@ -224,12 +346,26 @@ export class SignalingClient {
       if (this.ws !== ws) return;
       this.ws = null;
       this.stopTimers();
-      if (ev.code === 4003) {
+      if (ev.code === WS_CLOSE_CODE.REPLACED_BY_SELF) {
         return;
       }
-      this.events.onClose?.(ev.code, ev.reason);
-      // Do not auto-reconnect when occupied (4001) or superseded (4002)
-      if (this.shouldReconnect && ev.code !== 4001 && ev.code !== 4002) {
+      if (!openedBeforeClose || ev.code === 1011) {
+        this.consecutiveFailedOpens++;
+      } else {
+        this.consecutiveFailedOpens = 0;
+      }
+      const meta: SignalingCloseMeta = {
+        openedBeforeClose,
+        consecutiveFailedOpens: this.consecutiveFailedOpens,
+      };
+      this.events.onClose?.(ev.code, ev.reason, meta);
+      // Do not auto-reconnect when occupied (4001), superseded (4002), or room is fatally broken
+      if (
+        this.shouldReconnect &&
+        ev.code !== WS_CLOSE_CODE.OCCUPIED &&
+        ev.code !== WS_CLOSE_CODE.SUPERSEDED &&
+        !isFatalRoomCloseCode(ev.code)
+      ) {
         const delays = [2500, 5000, 8000, 10000];
         const delayMs =
           delays[Math.min(this.reconnectAttempt, delays.length - 1)];

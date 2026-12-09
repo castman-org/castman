@@ -1,5 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
-import type { PeerRole, SignalingMessage } from "@niocast/shared";
+import {
+  WS_CLOSE_CODE,
+  type PeerRole,
+  type RoomHealthResponse,
+  type SignalingMessage,
+} from "@niocast/shared";
 import type { Env } from "./env.ts";
 import {
   isSameClientReconnect,
@@ -35,6 +40,22 @@ export class SignalingRoom extends DurableObject<Env> {
     });
   }
 
+  async probe(): Promise<RoomHealthResponse> {
+    try {
+      this.ctx.storage.sql.exec("SELECT 1").toArray();
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: "ROOM_UNRECOVERABLE",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Signaling room storage unavailable",
+      };
+    }
+  }
+
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return Response.json(
@@ -51,11 +72,24 @@ export class SignalingRoom extends DurableObject<Env> {
     const clientId = (url.searchParams.get("clientId") || "").trim().slice(0, 64);
     const forceTakeover = url.searchParams.get("takeover") === "1";
 
-    this.ctx.storage.sql.exec(
-      `INSERT OR REPLACE INTO room_meta (id, room_id, last_active_at) VALUES (1, ?, ?)`,
-      roomId,
-      Date.now(),
-    );
+    try {
+      this.ctx.storage.sql.exec(
+        `INSERT OR REPLACE INTO room_meta (id, room_id, last_active_at) VALUES (1, ?, ?)`,
+        roomId,
+        Date.now(),
+      );
+    } catch {
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      server.accept();
+      this.sendJson(server, {
+        type: "error",
+        code: "ROOM_UNRECOVERABLE",
+        message: "当前房间存储发生不可恢复错误",
+      });
+      server.close(WS_CLOSE_CODE.ROOM_UNRECOVERABLE, "room_unrecoverable");
+      return new Response(null, { status: 101, webSocket: client });
+    }
 
     const existingSameRole = this.ctx.getWebSockets(role);
     const existingMetas = existingSameRole.map((ws) => this.getAttachment(ws));
@@ -80,7 +114,7 @@ export class SignalingRoom extends DurableObject<Env> {
         type: "web:occupied",
         activeName: activeAttachment?.name ?? "另一个网页端",
       });
-      server.close(4001, "web_occupied");
+      server.close(WS_CLOSE_CODE.OCCUPIED, "web_occupied");
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -91,9 +125,9 @@ export class SignalingRoom extends DurableObject<Env> {
       }
       try {
         if (sameClientReconnect) {
-          oldWs.close(4003, "replaced_by_self");
+          oldWs.close(WS_CLOSE_CODE.REPLACED_BY_SELF, "replaced_by_self");
         } else {
-          oldWs.close(4002, "superseded");
+          oldWs.close(WS_CLOSE_CODE.SUPERSEDED, "superseded");
         }
       } catch {
         // ignore already-closed socket
