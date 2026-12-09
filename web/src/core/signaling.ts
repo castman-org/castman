@@ -54,6 +54,58 @@ export interface LatestApkInfo {
   versionedDownloadUrl?: string;
 }
 
+const DEFAULT_API_TIMEOUT_MS = 7_000;
+const WS_CONNECT_TIMEOUT_MS = 10_000;
+const WS_HEARTBEAT_INTERVAL_MS = 15_000;
+const WS_PONG_TIMEOUT_MS = 12_000;
+
+function isRetryableStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504;
+}
+
+async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  timeoutMs = DEFAULT_API_TIMEOUT_MS,
+): Promise<Response> {
+  if (typeof AbortController === "undefined" || timeoutMs <= 0) {
+    return fetch(input, init);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchWithRetry(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  timeoutMs = DEFAULT_API_TIMEOUT_MS,
+  retries = 1,
+): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetchWithTimeout(input, init, timeoutMs);
+      if (attempt < retries && isRetryableStatus(res.status)) {
+        await new Promise((r) => setTimeout(r, 350));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastError = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 350));
+        continue;
+      }
+    }
+  }
+  throw lastError;
+}
+
 export class EdgeApiClient {
   private passcode: string = (() => {
     try {
@@ -100,7 +152,7 @@ export class EdgeApiClient {
   }
 
   async health(): Promise<HealthResponse> {
-    const res = await fetch("/api/health", { cache: "no-store" });
+    const res = await fetchWithTimeout("/api/health", { cache: "no-store" }, 6_000);
     if (!res.ok) {
       throw await this.toApiError(res, "Health check failed");
     }
@@ -108,7 +160,7 @@ export class EdgeApiClient {
   }
 
   async fetchLatestApk(): Promise<LatestApkInfo> {
-    const res = await fetch("/api/app/latest", { cache: "no-store" });
+    const res = await fetchWithTimeout("/api/app/latest", { cache: "no-store" }, 8_000);
     if (!res.ok) {
       return { available: false, downloadUrl: "/download/niocast-latest.apk" };
     }
@@ -117,11 +169,16 @@ export class EdgeApiClient {
 
   async startPairing(roomId?: string): Promise<PairingStartResponse> {
     const cleanRoomId = roomId?.trim();
-    const res = await fetch("/api/pairing/start", {
-      method: "POST",
-      headers: this.headers(),
-      body: cleanRoomId ? JSON.stringify({ roomId: cleanRoomId }) : undefined,
-    });
+    const res = await fetchWithRetry(
+      "/api/pairing/start",
+      {
+        method: "POST",
+        headers: this.headers(),
+        body: cleanRoomId ? JSON.stringify({ roomId: cleanRoomId }) : undefined,
+      },
+      8_000,
+      1,
+    );
     if (!res.ok) {
       throw await this.toApiError(res, "Pairing start failed");
     }
@@ -129,9 +186,10 @@ export class EdgeApiClient {
   }
 
   async pollPairing(code: string): Promise<PairingStartResponse> {
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `/api/pairing/poll?code=${encodeURIComponent(code)}`,
       { headers: this.headers(), cache: "no-store" },
+      6_000,
     );
     if (res.status === 404) {
       return {
@@ -151,9 +209,10 @@ export class EdgeApiClient {
   async checkRoomHealth(roomId: string): Promise<RoomHealthProbeStatus> {
     let res: Response;
     try {
-      res = await fetch(
+      res = await fetchWithTimeout(
         `/api/room/${encodeURIComponent(roomId)}/health`,
         { headers: this.headers(), cache: "no-store" },
+        6_000,
       );
     } catch {
       return "network_error";
@@ -183,9 +242,11 @@ export class EdgeApiClient {
   }
 
   async fetchIceServers(roomId: string): Promise<IceServersResponse> {
-    const res = await fetch(
+    const res = await fetchWithRetry(
       `/api/ice-servers?roomId=${encodeURIComponent(roomId)}`,
       { method: "POST", headers: this.headers() },
+      6_000,
+      1,
     );
     if (!res.ok) {
       throw await this.toApiError(res, "ICE server fetch failed");
@@ -212,6 +273,8 @@ export interface SignalingEvents {
 export class SignalingClient {
   private ws: WebSocket | null = null;
   private heartbeatTimer: number | null = null;
+  private pongTimeoutTimer: number | null = null;
+  private connectTimeoutTimer: number | null = null;
   private reconnectTimer: number | null = null;
   private reconnectAttempt = 0;
   private consecutiveFailedOpens = 0;
@@ -323,8 +386,20 @@ export class SignalingClient {
     this.ws = ws;
     let openedBeforeClose = false;
 
+    this.connectTimeoutTimer = window.setTimeout(() => {
+      this.connectTimeoutTimer = null;
+      if (this.ws === ws && ws.readyState === WebSocket.CONNECTING) {
+        try {
+          ws.close(4000, "connect_timeout");
+        } catch {
+          // ignore
+        }
+      }
+    }, WS_CONNECT_TIMEOUT_MS);
+
     ws.onopen = () => {
       if (this.ws !== ws) return;
+      this.clearConnectTimeout();
       openedBeforeClose = true;
       this.reconnectAttempt = 0;
       this.consecutiveFailedOpens = 0;
@@ -334,6 +409,8 @@ export class SignalingClient {
 
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
+      // Any server message (including pong) proves the WebSocket is alive
+      this.clearPongTimeout();
       try {
         const msg = JSON.parse(String(ev.data)) as SignalingMessage;
         this.events.onMessage(msg);
@@ -366,7 +443,7 @@ export class SignalingClient {
         ev.code !== WS_CLOSE_CODE.SUPERSEDED &&
         !isFatalRoomCloseCode(ev.code)
       ) {
-        const delays = [2500, 5000, 8000, 10000];
+        const delays = [1000, 2500, 5000, 8000];
         const delayMs =
           delays[Math.min(this.reconnectAttempt, delays.length - 1)];
         this.reconnectAttempt++;
@@ -380,11 +457,41 @@ export class SignalingClient {
   private startHeartbeat(): void {
     this.stopTimers();
     this.heartbeatTimer = window.setInterval(() => {
-      this.send({ type: "ping", ts: Date.now() });
-    }, 20_000);
+      const activeWs = this.ws;
+      if (!activeWs || activeWs.readyState !== WebSocket.OPEN) return;
+      if (this.send({ type: "ping", ts: Date.now() })) {
+        this.clearPongTimeout();
+        this.pongTimeoutTimer = window.setTimeout(() => {
+          this.pongTimeoutTimer = null;
+          if (this.ws === activeWs && activeWs.readyState === WebSocket.OPEN) {
+            try {
+              activeWs.close(4000, "heartbeat_timeout");
+            } catch {
+              // ignore
+            }
+          }
+        }, WS_PONG_TIMEOUT_MS);
+      }
+    }, WS_HEARTBEAT_INTERVAL_MS);
+  }
+
+  private clearConnectTimeout(): void {
+    if (this.connectTimeoutTimer !== null) {
+      clearTimeout(this.connectTimeoutTimer);
+      this.connectTimeoutTimer = null;
+    }
+  }
+
+  private clearPongTimeout(): void {
+    if (this.pongTimeoutTimer !== null) {
+      clearTimeout(this.pongTimeoutTimer);
+      this.pongTimeoutTimer = null;
+    }
   }
 
   private stopTimers(): void {
+    this.clearConnectTimeout();
+    this.clearPongTimeout();
     if (this.heartbeatTimer !== null) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;

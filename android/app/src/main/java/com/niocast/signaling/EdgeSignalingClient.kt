@@ -1,6 +1,7 @@
 package com.niocast.signaling
 
 import android.os.Build
+import com.niocast.webrtc.WebRtcSessionPolicy
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -12,6 +13,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.PeerConnection
 import java.net.URLEncoder
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -19,6 +24,7 @@ data class IceConfigResult(
     val iceServers: List<PeerConnection.IceServer>,
     val hasTurn: Boolean,
     val provider: String,
+    val ttlSeconds: Long? = null,
 )
 
 interface SignalingListener {
@@ -32,14 +38,29 @@ interface SignalingListener {
 
 /**
  * Connects to the Cloudflare Worker Durable Object SignalingRoom over WSS
- * and fetches short-lived Cloudflare Realtime TURN ICE credentials.
+ * and prefetches/caches short-lived TURN + Mainland China STUN ICE credentials.
  */
 class EdgeSignalingClient(private val listener: SignalingListener) {
 
-    private val http = OkHttpClient.Builder()
-        .pingInterval(20, TimeUnit.SECONDS)
-        .connectTimeout(12, TimeUnit.SECONDS)
+    private data class CachedIceEntry(
+        val key: String,
+        val result: IceConfigResult,
+        val window: WebRtcSessionPolicy.IceCacheWindow,
+    )
+
+    // Dedicated WebSocket client: RFC 6455 ping every 15s detects half-open car NAT links quickly.
+    private val wsHttp = OkHttpClient.Builder()
+        .pingInterval(15, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+
+    // Dedicated bounded-timeout REST client so cross-border packet drops NEVER hang HTTP calls.
+    private val restHttp = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(10, TimeUnit.SECONDS)
         .build()
 
     @Volatile
@@ -63,8 +84,20 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
     private val wsGen = AtomicLong(0)
     private var reconnectAttempt: Int = 0
 
-    private val reconnectExecutor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
-    private var reconnectTask: java.util.concurrent.ScheduledFuture<*>? = null
+    private val reconnectExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "signaling-reconnect").apply { isDaemon = true }
+    }
+    private var reconnectTask: ScheduledFuture<*>? = null
+
+    private val icePrefetchExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "ice-prefetch").apply { isDaemon = true }
+    }
+    private val iceCacheLock = Any()
+    private val iceFetchGen = AtomicLong(0)
+    private var cachedIce: CachedIceEntry? = null
+    private var inflightIceGen: Long = 0L
+    private var inflightIceKey: String? = null
+    private var inflightIceFuture: Future<IceConfigResult>? = null
 
     fun isConnected(): Boolean = connected
 
@@ -86,31 +119,164 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
             .post(body)
             .build()
 
-        http.newCall(req).execute().use { resp ->
+        restHttp.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return null
             val json = JSONObject(resp.body?.string() ?: return null)
             return if (json.optBoolean("ok")) json.optString("roomId") else null
         }
     }
 
-    fun fetchIceServers(): IceConfigResult {
-        val fallback = listOf(
-            PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-        )
+    /**
+     * Triggers non-blocking background prefetch of ICE/TURN credentials so `startOffer`
+     * can start ICE gathering immediately without waiting for a cross-border HTTP round trip.
+     */
+    fun prefetchIceServers() {
         val cleanBase = serverBaseUrl.trimEnd('/')
-        if (cleanBase.isBlank()) return IceConfigResult(fallback, false, "stun-only")
+        val roomId = currentRoomId.trim()
+        val pass = passcode.trim()
+        if (cleanBase.isBlank() || roomId.isBlank()) return
+
+        val key = buildIceCacheKey(cleanBase, roomId, pass)
+        val now = System.currentTimeMillis()
+        synchronized(iceCacheLock) {
+            val cached = cachedIce
+            if (cached != null && cached.key == key && cached.result.hasTurn && now < cached.window.softRefreshAtMs) {
+                return
+            }
+            if (inflightIceKey == key && inflightIceFuture?.isDone == false) {
+                return
+            }
+            submitIceFetchLocked(key, cleanBase, roomId, pass)
+        }
+    }
+
+    /**
+     * Returns cached ICE/TURN credentials immediately when warm (0ms), or awaits
+     * the single-flight bounded-timeout fetch with graceful fallback to domestic STUN.
+     */
+    fun fetchIceServers(
+        forceRefresh: Boolean = false,
+        waitTimeoutMs: Long = 6_000L,
+    ): IceConfigResult {
+        val cleanBase = serverBaseUrl.trimEnd('/')
+        val roomId = currentRoomId.trim()
+        val pass = passcode.trim()
+        if (cleanBase.isBlank()) return defaultStunFallback()
+
+        val key = buildIceCacheKey(cleanBase, roomId, pass)
+        val now = System.currentTimeMillis()
+        var graceFallback: IceConfigResult? = null
+        val future: Future<IceConfigResult>?
+
+        synchronized(iceCacheLock) {
+            val cached = cachedIce
+            if (cached != null && cached.key == key) {
+                if (!forceRefresh && now < cached.window.expiresAtMs) {
+                    if (now >= cached.window.softRefreshAtMs) {
+                        if (!(inflightIceKey == key && inflightIceFuture?.isDone == false)) {
+                            submitIceFetchLocked(key, cleanBase, roomId, pass)
+                        }
+                    }
+                    return cached.result
+                }
+                if (cached.result.hasTurn && now < cached.window.hardExpiresAtMs) {
+                    graceFallback = cached.result
+                }
+            }
+
+            future = if (!forceRefresh && inflightIceKey == key && inflightIceFuture?.isDone == false) {
+                inflightIceFuture
+            } else {
+                submitIceFetchLocked(key, cleanBase, roomId, pass)
+            }
+        }
+
+        val fallback = graceFallback
+        if (future == null) {
+            return fallback ?: defaultStunFallback()
+        }
 
         return try {
+            val result = future.get(waitTimeoutMs, TimeUnit.MILLISECONDS)
+            if (!result.hasTurn && fallback != null) {
+                fallback
+            } else {
+                result
+            }
+        } catch (_: Throwable) {
+            fallback ?: defaultStunFallback()
+        }
+    }
+
+    private fun buildIceCacheKey(baseUrl: String, roomId: String, passcode: String): String {
+        return "$baseUrl|$roomId|$passcode"
+    }
+
+    private fun defaultStunFallback(): IceConfigResult {
+        val servers = listOf(
+            PeerConnection.IceServer.builder(WebRtcSessionPolicy.DEFAULT_STUN_URLS).createIceServer(),
+        )
+        return IceConfigResult(servers, false, "stun-only", null)
+    }
+
+    private fun submitIceFetchLocked(
+        key: String,
+        baseUrl: String,
+        roomId: String,
+        passcode: String,
+    ): Future<IceConfigResult>? {
+        val gen = iceFetchGen.incrementAndGet()
+        val fut = try {
+            icePrefetchExecutor.submit(Callable {
+                val fetched = fetchIceServersRemote(baseUrl, roomId, passcode)
+                val fetchedAt = System.currentTimeMillis()
+                synchronized(iceCacheLock) {
+                    val prev = cachedIce
+                    val preserveValidTurn = !fetched.hasTurn &&
+                        prev != null &&
+                        prev.key == key &&
+                        prev.result.hasTurn &&
+                        fetchedAt < prev.window.hardExpiresAtMs
+                    if (!preserveValidTurn) {
+                        val window = WebRtcSessionPolicy.computeIceCacheWindow(
+                            fetchedAtMs = fetchedAt,
+                            hasTurn = fetched.hasTurn,
+                            serverTtlSeconds = fetched.ttlSeconds,
+                        )
+                        cachedIce = CachedIceEntry(key, fetched, window)
+                    }
+                    if (inflightIceGen == gen) {
+                        inflightIceKey = null
+                        inflightIceFuture = null
+                    }
+                }
+                fetched
+            })
+        } catch (_: Throwable) {
+            return null
+        }
+        inflightIceGen = gen
+        inflightIceKey = key
+        inflightIceFuture = fut
+        return fut
+    }
+
+    private fun fetchIceServersRemote(
+        cleanBase: String,
+        roomId: String,
+        pass: String,
+    ): IceConfigResult {
+        val fallback = defaultStunFallback()
+        return try {
             val req = Request.Builder()
-                .url("$cleanBase/api/ice-servers?roomId=${URLEncoder.encode(currentRoomId, "UTF-8")}")
-                .apply { if (passcode.isNotBlank()) header("X-Access-Passcode", passcode) }
+                .url("$cleanBase/api/ice-servers?roomId=${URLEncoder.encode(roomId, "UTF-8")}")
+                .apply { if (pass.isNotBlank()) header("X-Access-Passcode", pass) }
                 .post("{}".toRequestBody("application/json".toMediaType()))
                 .build()
 
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return IceConfigResult(fallback, false, "stun-only")
-                val json = JSONObject(resp.body?.string() ?: return IceConfigResult(fallback, false, "stun-only"))
+            restHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return fallback
+                val json = JSONObject(resp.body?.string() ?: return fallback)
                 val arr = json.optJSONArray("iceServers") ?: JSONArray()
                 val parsed = mutableListOf<PeerConnection.IceServer>()
                 for (i in 0 until arr.length()) {
@@ -132,14 +298,16 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
                     if (cred.isNotBlank()) builder.setPassword(cred)
                     parsed.add(builder.createIceServer())
                 }
+                val ttl = if (json.has("ttl")) json.optLong("ttl", -1L).takeIf { it > 0L } else null
                 IceConfigResult(
-                    iceServers = if (parsed.isNotEmpty()) parsed else fallback,
+                    iceServers = if (parsed.isNotEmpty()) parsed else fallback.iceServers,
                     hasTurn = json.optBoolean("hasTurn", false),
                     provider = json.optString("provider", "stun-only"),
+                    ttlSeconds = ttl,
                 )
             }
         } catch (_: Throwable) {
-            IceConfigResult(fallback, false, "stun-only")
+            fallback
         }
     }
 
@@ -150,6 +318,7 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         this.passcode = passcode.trim()
         this.shouldReconnect = true
         this.reconnectAttempt = 0
+        prefetchIceServers()
         openWebSocket()
     }
 
@@ -163,11 +332,12 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         val gen = wsGen.incrementAndGet()
         connected = false
         val req = Request.Builder().url(wsUrl).build()
-        webSocket = http.newWebSocket(req, object : WebSocketListener() {
+        webSocket = wsHttp.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
                 if (wsGen.get() != gen) return
                 connected = true
                 reconnectAttempt = 0
+                prefetchIceServers()
                 listener.onSignalingConnected(currentRoomId)
             }
 
@@ -221,7 +391,7 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
 
     private fun scheduleReconnect() {
         reconnectTask?.cancel(false)
-        val delaysSec = longArrayOf(2L, 4L, 8L, 10L)
+        val delaysSec = longArrayOf(1L, 2L, 4L, 8L)
         val delaySec = delaysSec[minOf(reconnectAttempt, delaysSec.lastIndex)]
         reconnectAttempt++
         reconnectTask = reconnectExecutor.schedule({
@@ -273,5 +443,6 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
     fun shutdown() {
         disconnect()
         reconnectExecutor.shutdownNow()
+        icePrefetchExecutor.shutdownNow()
     }
 }

@@ -71,4 +71,34 @@ class WebRtcSessionPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun defaultStunUrlsPrioritizeChinaStunAndExcludeGoogleStun() {
+        val urls = WebRtcSessionPolicy.DEFAULT_STUN_URLS
+        assertTrue(urls.contains("stun:stun.miwifi.com:3478"))
+        assertTrue(urls.contains("stun:stun.cloudflare.com:3478"))
+        assertFalse(urls.any { it.contains("google.com") })
+        assertTrue(urls.indexOf("stun:stun.miwifi.com:3478") < urls.indexOf("stun:stun.cloudflare.com:3478"))
+    }
+
+    @Test
+    fun computeIceCacheWindowCapsTurnTtlAndUsesShortWindowForStunFallback() {
+        val now = 1_000_000L
+        val turnWin = WebRtcSessionPolicy.computeIceCacheWindow(
+            fetchedAtMs = now,
+            hasTurn = true,
+            serverTtlSeconds = 21_600L,
+        )
+        assertEquals(now + WebRtcSessionPolicy.MAX_ICE_CACHE_TTL_MS, turnWin.expiresAtMs)
+        assertTrue(turnWin.softRefreshAtMs > now && turnWin.softRefreshAtMs < turnWin.expiresAtMs)
+        assertTrue(turnWin.hardExpiresAtMs > turnWin.expiresAtMs)
+
+        val stunWin = WebRtcSessionPolicy.computeIceCacheWindow(
+            fetchedAtMs = now,
+            hasTurn = false,
+            serverTtlSeconds = null,
+        )
+        assertEquals(now + WebRtcSessionPolicy.STUN_FALLBACK_CACHE_TTL_MS, stunWin.expiresAtMs)
+        assertEquals(stunWin.expiresAtMs, stunWin.hardExpiresAtMs)
+    }
 }

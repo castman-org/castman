@@ -7,6 +7,12 @@ import { resolveIceServers, verifyPasscode } from "./turn.ts";
 export { SignalingRoom } from "./signaling-room.ts";
 export { PairingGrant } from "./pairing-grant.ts";
 
+/**
+ * Hint Cloudflare to place newly created Durable Objects in Asia-Pacific
+ * to minimize signaling & pairing latency for Mainland China users.
+ */
+const DO_LOCATION_HINT = { locationHint: "apac" } as const;
+
 function generatePairingCode(): string {
   const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"; // Omit ambiguous 0/O/1/I
   const bytes = new Uint8Array(6);
@@ -143,7 +149,7 @@ export default {
         );
       }
       const code = generatePairingCode();
-      const stub = env.PAIRING_GRANT.getByName(code);
+      const stub = env.PAIRING_GRANT.getByName(code, DO_LOCATION_HINT);
       const state = await stub.start(code, resolved.roomId);
       return jsonResponse(request, state);
     }
@@ -184,7 +190,7 @@ export default {
         );
       }
       try {
-        const stub = env.SIGNALING_ROOM.getByName(roomId);
+        const stub = env.SIGNALING_ROOM.getByName(roomId, DO_LOCATION_HINT);
         const probeRes = await stub.probe();
         if (!probeRes.ok) {
           return jsonResponse(
@@ -230,7 +236,7 @@ export default {
       if (!PAIR_CODE_RE.test(code)) {
         return jsonResponse(request, { ok: false, reason: "invalid_code" }, 400);
       }
-      const stub = env.PAIRING_GRANT.getByName(code);
+      const stub = env.PAIRING_GRANT.getByName(code, DO_LOCATION_HINT);
       const res = await stub.approve(
         (body.deviceName ?? "Android").slice(0, 64),
         (body.deviceModel ?? "").slice(0, 64),
@@ -244,7 +250,7 @@ export default {
       if (!PAIR_CODE_RE.test(code)) {
         return jsonResponse(request, { status: "invalid" }, 400);
       }
-      const stub = env.PAIRING_GRANT.getByName(code);
+      const stub = env.PAIRING_GRANT.getByName(code, DO_LOCATION_HINT);
       const state = await stub.poll();
       if (!state) {
         return jsonResponse(request, { status: "expired" }, 404);
@@ -273,7 +279,7 @@ export default {
           400,
         );
       }
-      const stub = env.SIGNALING_ROOM.getByName(roomId);
+      const stub = env.SIGNALING_ROOM.getByName(roomId, DO_LOCATION_HINT);
       const forwardUrl = new URL(request.url);
       forwardUrl.searchParams.set("roomId", roomId);
       return stub.fetch(new Request(forwardUrl.toString(), request));

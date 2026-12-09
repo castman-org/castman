@@ -1,12 +1,12 @@
 import type { TransportPath } from "@niocast/shared";
 
 export const LAN_DISCONNECTED_REBUILD_DELAY_MS = 12_000;
-export const PUBLIC_DISCONNECTED_REBUILD_DELAY_MS = 5_000;
+export const PUBLIC_DISCONNECTED_REBUILD_DELAY_MS = 6_000;
 export const FAILED_REBUILD_DELAY_MS = 2_000;
 export const UNRECOVERABLE_DISCONNECTED_MS = 30_000;
 export const UNRECOVERABLE_FAILED_OFFLINE_MS = 5_000;
 export const MAX_CONSECUTIVE_REBUILDS = 3;
-export const REBUILD_TIMEOUT_MS = 12_000;
+export const REBUILD_TIMEOUT_MS = 18_000;
 
 export type DataPlaneIssueSeverity =
   | "disconnected"

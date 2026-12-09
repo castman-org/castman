@@ -281,6 +281,9 @@ function refreshActiveCastIndicator(): void {
 const signaling = new SignalingClient({
   onOpen: () => {
     $<HTMLElement>("diag-room").textContent = currentRoomId;
+    if (currentRoomId) {
+      webrtc.prefetchIceServers(currentRoomId);
+    }
     if (isInActiveCast()) {
       refreshActiveCastIndicator();
     } else {
@@ -1063,6 +1066,7 @@ function connectToRoom(roomId: string, takeover: boolean): boolean {
     updatePhoneStatusCard();
   }
   signaling.connect(clean, getDeviceLabel(), api.getPasscode(), takeover);
+  webrtc.prefetchIceServers(clean);
   return true;
 }
 
@@ -1581,6 +1585,7 @@ function bindUI(): void {
   $<HTMLButtonElement>("btn-refresh-pair").addEventListener("click", () => {
     if (passcodeRow.style.display !== "none") {
       api.setPasscode(passcodeInput.value);
+      webrtc.invalidateIceCache();
     }
     if (currentRoomId && isValidRoomId(currentRoomId)) {
       if (!signaling.isActive()) {
@@ -1596,6 +1601,7 @@ function bindUI(): void {
   $<HTMLButtonElement>("btn-new-room").addEventListener("click", () => {
     if (passcodeRow.style.display !== "none") {
       api.setPasscode(passcodeInput.value);
+      webrtc.invalidateIceCache();
     }
     autoRegenerateCount = 0;
     clearCachedPairingGrant();
@@ -1607,6 +1613,7 @@ function bindUI(): void {
 
   $<HTMLButtonElement>("btn-join-room").addEventListener("click", () => {
     api.setPasscode(passcodeInput.value);
+    webrtc.invalidateIceCache();
     const clean = manualRoomInput.value.trim();
     if (!connectToRoom(clean, false)) return;
     autoRegenerateCount = 0;
@@ -1619,9 +1626,16 @@ function bindUI(): void {
       showToast("信令尚未连接", "warn");
       return;
     }
+    if (currentRoomId) {
+      webrtc.prefetchIceServers(currentRoomId);
+    }
     // Must request getUserMedia inside direct click gesture so Chrome/Safari prompts
     // and exposes real LAN host IP candidates instead of *.local mDNS masks.
-    const unmask = await webrtc.unmaskLocalIpCandidates();
+    // Bounded timeout ensures car browsers that ignore mic prompts never block casting.
+    const unmask = await webrtc.unmaskLocalIpCandidates({
+      force: false,
+      timeoutMs: 2_500,
+    });
     if (!unmask.ok) {
       showToast(
         `未获取局域网 IP 权限（${unmask.error ?? "已拒绝"}），将尝试公网 STUN/TURN 连接`,
@@ -1693,7 +1707,10 @@ function bindUI(): void {
   appsSearchInput.addEventListener("input", () => renderAppsGrid());
 
   $<HTMLButtonElement>("btn-unmask-lan").addEventListener("click", async () => {
-    const res = await webrtc.unmaskLocalIpCandidates();
+    const res = await webrtc.unmaskLocalIpCandidates({
+      force: true,
+      timeoutMs: 8_000,
+    });
     if (res.ok) {
       showToast("已解除 mDNS 隐藏，正在重建连接以切换 LAN 直连…", "success");
       webrtc.close();
@@ -1761,15 +1778,26 @@ function bindUI(): void {
   });
 }
 
-async function bootstrap(): Promise<void> {
-  initDisplaySlots();
-  bindUI();
-  initAlphaIndexInteraction();
-  setupCarFullscreenBanner();
-  renderSidebarPinned();
-  void refreshApkDownloadUI();
+function registerAppShellServiceWorker(): void {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
+    return;
+  }
+  if (location.protocol !== "https:" && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
+    return;
+  }
+  const register = () => {
+    navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {
+      // Ignore registration failures in restricted car WebViews
+    });
+  };
+  if (document.readyState === "complete") {
+    register();
+  } else {
+    window.addEventListener("load", register, { once: true });
+  }
+}
 
-  passcodeInput.value = api.getPasscode();
+async function checkServiceHealthInBackground(): Promise<void> {
   try {
     const health = await api.health();
     if (health.passcodeRequired) {
@@ -1782,8 +1810,23 @@ async function bootstrap(): Promise<void> {
       );
     }
   } catch {
-    // dev server offline or standalone preview
+    // dev server offline or transient cross-border timeout
   }
+}
+
+async function bootstrap(): Promise<void> {
+  initDisplaySlots();
+  bindUI();
+  initAlphaIndexInteraction();
+  setupCarFullscreenBanner();
+  renderSidebarPinned();
+  registerAppShellServiceWorker();
+
+  passcodeInput.value = api.getPasscode();
+
+  // Parallel startup: NEVER block signaling WebSocket or pairing on /api/health
+  // or /api/app/latest, saving 1–2 cross-border RTTs on every page load.
+  void checkServiceHealthInBackground();
 
   const initial = resolveInitialRoom({
     urlRoom: new URLSearchParams(location.search).get("room"),
@@ -1808,6 +1851,14 @@ async function bootstrap(): Promise<void> {
     }
     void createAndConnectNewRoom({ reason: "initial" });
   }
+
+  // Defer non-critical APK release metadata fetch so critical-path signaling &
+  // ICE prefetch get full connection priority on slow car networks.
+  window.setTimeout(() => {
+    if (!cachedApkInfo) {
+      void refreshApkDownloadUI();
+    }
+  }, 1_500);
 }
 
 void bootstrap();

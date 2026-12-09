@@ -11,6 +11,61 @@ object WebRtcSessionPolicy {
     const val HARD_FAILURE_GRACE_SIGNALING_ONLINE_MS = 6_000L
     const val HARD_FAILURE_GRACE_SIGNALING_OFFLINE_MS = 3_000L
 
+    /** Maximum client cache duration for TURN credentials (4h out of 6h default TTL). */
+    const val MAX_ICE_CACHE_TTL_MS = 4 * 60 * 60 * 1000L
+    /** Brief cache duration for STUN-only fallback so TURN is retried soon after recovery. */
+    const val STUN_FALLBACK_CACHE_TTL_MS = 20_000L
+    const val SERVER_TTL_SAFETY_RATIO = 0.75
+    const val ICE_SOFT_REFRESH_RATIO = 0.6
+
+    /**
+     * Mainland China reachable STUN servers prioritized ahead of Cloudflare STUN fallback.
+     * Omits Google STUN which is unreachable in Mainland China.
+     */
+    val DEFAULT_STUN_URLS: List<String> = listOf(
+        "stun:stun.miwifi.com:3478",
+        "stun:stun.chat.bilibili.com:3478",
+        "stun:stun.qq.com:3478",
+        "stun:stun.cloudflare.com:3478",
+    )
+
+    data class IceCacheWindow(
+        val fetchedAtMs: Long,
+        val softRefreshAtMs: Long,
+        val expiresAtMs: Long,
+        val hardExpiresAtMs: Long,
+    )
+
+    fun computeIceCacheWindow(
+        fetchedAtMs: Long,
+        hasTurn: Boolean,
+        serverTtlSeconds: Long?,
+    ): IceCacheWindow {
+        if (!hasTurn) {
+            val exp = fetchedAtMs + STUN_FALLBACK_CACHE_TTL_MS
+            return IceCacheWindow(
+                fetchedAtMs = fetchedAtMs,
+                softRefreshAtMs = exp,
+                expiresAtMs = exp,
+                hardExpiresAtMs = exp,
+            )
+        }
+        val serverTtlMs = if (serverTtlSeconds != null && serverTtlSeconds > 0L) {
+            serverTtlSeconds * 1000L
+        } else {
+            6 * 60 * 60 * 1000L
+        }
+        val usableTtlMs = minOf((serverTtlMs * SERVER_TTL_SAFETY_RATIO).toLong(), MAX_ICE_CACHE_TTL_MS)
+        val softTtlMs = (usableTtlMs * ICE_SOFT_REFRESH_RATIO).toLong()
+        val hardTtlMs = maxOf(usableTtlMs, (serverTtlMs * 0.95).toLong())
+        return IceCacheWindow(
+            fetchedAtMs = fetchedAtMs,
+            softRefreshAtMs = fetchedAtMs + softTtlMs,
+            expiresAtMs = fetchedAtMs + usableTtlMs,
+            hardExpiresAtMs = fetchedAtMs + hardTtlMs,
+        )
+    }
+
     enum class DataPlaneSeverity {
         DISCONNECTED,
         FAILED,

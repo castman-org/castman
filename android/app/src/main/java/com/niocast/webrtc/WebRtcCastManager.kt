@@ -93,6 +93,12 @@ class WebRtcCastManager(
     @Volatile
     private var transportPath: String = "unknown"
 
+    @Volatile
+    private var lastTurnHasRelay: Boolean = false
+
+    @Volatile
+    private var lastTurnProvider: String = ""
+
     fun hasPeerConnection(): Boolean = peerConnection != null
 
     fun getTransportPath(): String = transportPath
@@ -161,8 +167,11 @@ class WebRtcCastManager(
         transportPath = "unknown"
         listener.onTransportPathChanged("unknown")
 
-        val iceResult = signaling.fetchIceServers()
+        val forceIceRefresh = !lastTurnHasRelay && lastTurnProvider == "stun-only"
+        val iceResult = signaling.fetchIceServers(forceRefresh = forceIceRefresh)
         if (sessionGen.get() != gen) return
+        lastTurnHasRelay = iceResult.hasTurn
+        lastTurnProvider = iceResult.provider
         listener.onTurnProviderResolved(iceResult.provider, iceResult.hasTurn)
 
         val rtcConfig = PeerConnection.RTCConfiguration(iceResult.iceServers).apply {
@@ -171,6 +180,7 @@ class WebRtcCastManager(
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
             iceTransportsType = PeerConnection.IceTransportsType.ALL
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            iceCandidatePoolSize = 4
         }
 
         val pc = factory!!.createPeerConnection(rtcConfig, object : PeerConnection.Observer {

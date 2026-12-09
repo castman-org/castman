@@ -13,6 +13,7 @@ import {
 } from "@niocast/shared";
 import type { EdgeApiClient, SignalingClient } from "./signaling.ts";
 import { OpusAudioPlayer } from "./audioPlayer.ts";
+import { IceServerCache } from "./iceCache.ts";
 import {
   evaluateDataPlaneRecovery,
   FAILED_REBUILD_DELAY_MS,
@@ -102,11 +103,14 @@ export class WebRtcManager {
   private lastIceInfo: IceServersResponse | null = null;
   private audioGestureHooked = false;
   private localIpUnmasked = false;
+  private localIpUnmaskAttempted = false;
+  private lastUnmaskResult: { ok: boolean; error?: string } | null = null;
   private localHostCandidates = new Set<string>();
   private lastBitrateSentBps = 0;
   private lastFpsSent = 0;
 
   private readonly api: EdgeApiClient;
+  private readonly iceCache: IceServerCache;
   private readonly signaling: SignalingClient;
   private readonly callbacks: WebRtcCallbacks;
 
@@ -116,8 +120,19 @@ export class WebRtcManager {
     callbacks: WebRtcCallbacks,
   ) {
     this.api = api;
+    this.iceCache = new IceServerCache((roomId) =>
+      this.api.fetchIceServers(roomId),
+    );
     this.signaling = signaling;
     this.callbacks = callbacks;
+  }
+
+  prefetchIceServers(roomId: string): void {
+    this.iceCache.prefetch(roomId);
+  }
+
+  invalidateIceCache(roomId?: string): void {
+    this.iceCache.invalidate(roomId);
   }
 
   setQualityPreset(preset: QualityPreset): void {
@@ -544,25 +559,20 @@ export class WebRtcManager {
     this.activeTransportPath = "unknown";
     this.lastEffectiveState = "connecting";
 
-    // Unmask browser mDNS (*.local) host candidates so Android native WebRTC can
-    // connect directly over LAN (<5ms) whenever on the same Wi-Fi/hotspot, while
-    // still keeping public STUN + Cloudflare TURN relay candidates for isolated networks.
-    await this.unmaskLocalIpCandidates();
-
-    // Fetch fresh Cloudflare TURN + STUN credentials before creating PeerConnection
-    const roomId = this.signaling.getRoomId() || "default";
-    let iceInfo: IceServersResponse;
-    try {
-      iceInfo = await this.api.fetchIceServers(roomId);
-    } catch {
-      iceInfo = {
-        iceServers: [
-          { urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] },
-        ],
-        hasTurn: false,
-        provider: "stun-only",
-      };
+    // Unmask browser mDNS (*.local) host candidates ONCE with a short timeout
+    // so Android native WebRTC can connect directly over LAN (<5ms) whenever possible,
+    // without blocking offer handling if the car browser denies or ignores getUserMedia.
+    if (!this.localIpUnmaskAttempted) {
+      await this.unmaskLocalIpCandidates({ force: false, timeoutMs: 2_500 });
     }
+
+    // Reuse prefetched ICE/TURN credentials immediately (0ms), or bound fetch wait
+    // so cross-border HTTP slowness never stalls WebRTC answer generation.
+    const roomId = this.signaling.getRoomId() || "default";
+    const iceInfo = await this.iceCache.getOrFetch(roomId, {
+      forceRefresh: this.lastIceInfo?.provider === "stun-only",
+      waitTimeoutMs: 5_000,
+    });
     this.lastIceInfo = iceInfo;
 
     const pc = new RTCPeerConnection({
@@ -654,20 +664,70 @@ export class WebRtcManager {
     }
   }
 
-  async unmaskLocalIpCandidates(): Promise<{ ok: boolean; error?: string }> {
+  async unmaskLocalIpCandidates(options?: {
+    force?: boolean;
+    timeoutMs?: number;
+  }): Promise<{ ok: boolean; error?: string }> {
+    const force = options?.force ?? false;
+    const timeoutMs = options?.timeoutMs ?? (force ? 8_000 : 2_500);
+
     if (this.localIpUnmasked) return { ok: true };
-    if (!navigator.mediaDevices?.getUserMedia) {
-      return { ok: false, error: "当前浏览器不支持 getUserMedia（可能非 HTTPS 环境）" };
+    if (!force && this.localIpUnmaskAttempted && this.lastUnmaskResult) {
+      return this.lastUnmaskResult;
     }
+
+    this.localIpUnmaskAttempted = true;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      this.lastUnmaskResult = {
+        ok: false,
+        error: "当前浏览器不支持 getUserMedia（可能非 HTTPS 环境）",
+      };
+      return this.lastUnmaskResult;
+    }
+
+    let timedOut = false;
+    let timer: number | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      stream.getTracks().forEach((t) => t.stop());
-      this.localIpUnmasked = true;
-      return { ok: true };
-    } catch (err) {
-      const name = (err as Error)?.name || "";
-      const msg = (err as Error)?.message || String(err);
-      return { ok: false, error: `${name}: ${msg}` };
+      const mediaPromise = navigator.mediaDevices
+        .getUserMedia({ audio: true })
+        .then(
+          (stream) => {
+            stream.getTracks().forEach((t) => t.stop());
+            if (timedOut) {
+              this.localIpUnmasked = true;
+              this.lastUnmaskResult = { ok: true };
+            }
+            return { ok: true as const };
+          },
+          (err) => {
+            const name = (err as Error)?.name || "";
+            const msg = (err as Error)?.message || String(err);
+            return {
+              ok: false as const,
+              error: name && name !== "Error" ? `${name}: ${msg}` : msg,
+            };
+          },
+        );
+
+      const timeoutPromise = new Promise<{ ok: false; error: string }>(
+        (resolve) => {
+          timer = window.setTimeout(() => {
+            timedOut = true;
+            resolve({ ok: false, error: "请求麦克风权限超时" });
+          }, timeoutMs);
+        },
+      );
+
+      const result = await Promise.race([mediaPromise, timeoutPromise]);
+      if (result.ok) {
+        this.localIpUnmasked = true;
+      }
+      this.lastUnmaskResult = result;
+      return result;
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
     }
   }
 

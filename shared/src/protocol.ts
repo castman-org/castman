@@ -60,6 +60,18 @@ export interface ActivationStatusPayload {
   xiaomiSecurityAdbInputEnabled?: boolean | null;
 }
 
+/**
+ * Default STUN servers prioritized for Mainland China reachability,
+ * with Cloudflare global STUN as fallback (omits Google STUN which is
+ * unreachable in Mainland China).
+ */
+export const DEFAULT_STUN_URLS = [
+  "stun:stun.miwifi.com:3478",
+  "stun:stun.chat.bilibili.com:3478",
+  "stun:stun.qq.com:3478",
+  "stun:stun.cloudflare.com:3478",
+] as const;
+
 export interface IceServerEntry {
   urls: string | string[];
   username?: string;
@@ -69,7 +81,7 @@ export interface IceServerEntry {
 export interface IceServersResponse {
   iceServers: IceServerEntry[];
   hasTurn: boolean;
-  provider: "cloudflare-turn" | "custom-turn" | "stun-only";
+  provider: "cloudflare-turn" | "custom-turn" | "hybrid-turn" | "stun-only";
   ttl?: number;
 }
 

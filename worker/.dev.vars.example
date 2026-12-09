@@ -5,10 +5,16 @@
 TURN_KEY_ID=
 TURN_KEY_API_TOKEN=
 
-# Optional fallback custom TURN (e.g. self-hosted Coturn)
+# Optional extra/override STUN URLs (comma-separated, e.g. stun:stun.miwifi.com:3478)
+CUSTOM_STUN_URLS=
+
+# Optional custom TURN (e.g. Mainland China Coturn; prioritized ahead of Cloudflare TURN when set)
+# Supports either static CUSTOM_TURN_USERNAME + CUSTOM_TURN_CREDENTIAL
+# or dynamic HMAC-SHA1 ephemeral credentials via CUSTOM_TURN_SECRET (coturn use-auth-secret).
 CUSTOM_TURN_URL=
 CUSTOM_TURN_USERNAME=
 CUSTOM_TURN_CREDENTIAL=
+CUSTOM_TURN_SECRET=
 
 # Optional shared access passcode to protect public TURN quota
 ACCESS_PASSCODE=
