@@ -122,6 +122,7 @@ export async function handleLatestApkMetadata(
 export async function handleApkDownload(
   request: Request,
   env: Pick<Env, "APK_RELEASES">,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response("Method Not Allowed", {
@@ -176,53 +177,37 @@ export async function handleApkDownload(
     return new Response(firstChunk, { status: 200, headers });
   }
 
-  let currentChunkIdx = 0;
-  let currentReader: ReadableStreamDefaultReader<Uint8Array> | null =
-    firstChunk.getReader();
+  // Use Cloudflare's native FixedLengthStream + pipeTo so multi-chunk KV blobs stream
+  // in native C++ (near-zero JS CPU time) while preserving exact Content-Length.
+  const { readable, writable } =
+    typeof FixedLengthStream === "function"
+      ? new FixedLengthStream(manifest.size)
+      : new TransformStream<Uint8Array, Uint8Array>();
 
-  const bodyStream = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      while (true) {
-        if (!currentReader) {
-          currentChunkIdx += 1;
-          if (currentChunkIdx >= manifest.chunkCount) {
-            controller.close();
-            return;
-          }
-          const nextStream = await kv.get(
-            `${manifest.chunkPrefix}${currentChunkIdx}`,
-            "stream",
-          );
-          if (!nextStream) {
-            controller.error(
-              new Error(`Missing APK chunk ${currentChunkIdx}`),
-            );
-            return;
-          }
-          currentReader = nextStream.getReader();
+  const pipePromise = (async () => {
+    try {
+      await firstChunk.pipeTo(writable, { preventClose: true });
+      for (let idx = 1; idx < manifest.chunkCount; idx++) {
+        const nextStream = await kv.get(
+          `${manifest.chunkPrefix}${idx}`,
+          "stream",
+        );
+        if (!nextStream) {
+          throw new Error(`Missing APK chunk ${idx}`);
         }
-
-        const { done, value } = await currentReader.read();
-        if (done) {
-          currentReader.releaseLock();
-          currentReader = null;
-          continue;
-        }
-        if (value && value.byteLength > 0) {
-          controller.enqueue(value);
-          return;
-        }
+        await nextStream.pipeTo(writable, {
+          preventClose: idx < manifest.chunkCount - 1,
+        });
       }
-    },
-    async cancel() {
+    } catch (err) {
       try {
-        await currentReader?.cancel();
+        await writable.abort(err);
       } catch {
-        // ignore cancel errors
+        // ignore abort failures on already-errored stream
       }
-      currentReader = null;
-    },
-  });
+    }
+  })();
 
-  return new Response(bodyStream, { status: 200, headers });
+  ctx?.waitUntil(pipePromise);
+  return new Response(readable, { status: 200, headers });
 }

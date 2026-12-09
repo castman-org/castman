@@ -52,7 +52,11 @@ function extractPasscode(request: Request, url: URL): string | null {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: Env,
+    ctx: ExecutionContext,
+  ): Promise<Response> {
     const url = new URL(request.url);
 
     if (request.method === "OPTIONS") {
@@ -81,7 +85,7 @@ export default {
       url.pathname === "/download/niocast-latest.apk" ||
       (url.pathname.startsWith("/download/") && url.pathname.endsWith(".apk"))
     ) {
-      return handleApkDownload(request, env);
+      return handleApkDownload(request, env, ctx);
     }
 
     // Optional passcode check for API and WS routes
