@@ -16,7 +16,11 @@ on:
         required: false
         default: ""
       release_notes:
-        description: "更新说明（将显示在网页下载弹窗中）"
+        description: "更新说明（将显示在网页下载弹窗和 App 内更新提示中）"
+        required: false
+        default: ""
+      min_version_code:
+        description: "最低兼容 versionCode（可选，低于此版本的旧 App 将提示必须更新）"
         required: false
         default: ""
       publish_github_release:
@@ -147,6 +151,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           VERSION_NAME: ${{ steps.meta.outputs.version_name }}
           VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          MIN_VERSION_CODE: ${{ inputs.min_version_code }}
           RELEASE_NOTES: ${{ steps.meta.outputs.release_notes }}
           APK_PATH: ${{ steps.pkg.outputs.apk_path }}
           APK_NAME: ${{ steps.pkg.outputs.apk_name }}
@@ -155,13 +160,18 @@ jobs:
             echo "::error::Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID in GitHub Repository Secrets."
             exit 1
           fi
+          EXTRA_ARGS=()
+          if [ -n "$MIN_VERSION_CODE" ]; then
+            EXTRA_ARGS+=(--min-version-code "$MIN_VERSION_CODE")
+          fi
           node scripts/upload-apk-to-kv.mjs \
             --apk "$APK_PATH" \
             --file-name "$APK_NAME" \
             --version-name "$VERSION_NAME" \
             --version-code "$VERSION_CODE" \
             --abi "arm64-v8a / armeabi-v7a" \
-            --notes "$RELEASE_NOTES"
+            --notes "$RELEASE_NOTES" \
+            "${EXTRA_ARGS[@]}"
 
       - name: Create or update GitHub Release
         if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish_github_release)

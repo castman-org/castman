@@ -89,6 +89,7 @@ function main() {
 
   const versionName = (args["version-name"] || "1.0.0").trim();
   const versionCode = Number.parseInt(args["version-code"] || "1", 10) || 1;
+  const minVersionCode = Number.parseInt(args["min-version-code"] || "0", 10) || 0;
   const abi = (args.abi || "arm64-v8a / armeabi-v7a").trim();
   const releaseNotes = (args.notes || "").trim();
   const chunkSize =
@@ -170,6 +171,7 @@ function main() {
     const manifest = {
       versionName,
       versionCode,
+      ...(minVersionCode > 0 ? { minVersionCode } : {}),
       fileName,
       abi,
       size: totalSize,

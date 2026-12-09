@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -20,19 +21,24 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -44,6 +50,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -60,6 +67,11 @@ import com.niocast.service.CastForegroundService
 import com.niocast.service.WirelessPairingService
 import com.niocast.signaling.EdgeSignalingClient
 import com.niocast.signaling.SignalingListener
+import com.niocast.update.AppReleaseInfo
+import com.niocast.update.AppUpdateManager
+import com.niocast.update.AppUpdatePolicy
+import com.niocast.update.InstallLaunchResult
+import com.niocast.update.UpdateState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -84,10 +96,13 @@ private fun CastHomeScreen() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("cast_prefs", Context.MODE_PRIVATE) }
     val privilege = remember { PrivilegeManager(context) }
+    val updateManager = remember { AppUpdateManager.getInstance(context) }
     val scope = rememberCoroutineScope()
 
     val serviceState by CastForegroundService.state.collectAsState()
     val pairingState by WirelessPairingService.state.collectAsState()
+    val updateState by updateManager.state.collectAsState()
+    val autoCheckEnabled by updateManager.autoCheckEnabled.collectAsState()
 
     var serverUrl by remember {
         mutableStateOf(
@@ -114,10 +129,60 @@ private fun CastHomeScreen() {
         }
     }
 
-    LaunchedEffect(Unit) { refreshActivation() }
+    val installPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { _ ->
+        when (val res = updateManager.onReturnFromInstallPermissionSettings(context)) {
+            InstallLaunchResult.Launched -> statusTip = "已拉起系统安装器，请按提示完成更新"
+            InstallLaunchResult.NeedUnknownSourcesPermission ->
+                statusTip = "尚未授予「安装未知应用」权限，开启后返回即可自动安装"
+            is InstallLaunchResult.Failed -> statusTip = res.message
+        }
+    }
+
+    fun triggerInstallOrRequestPermission() {
+        when (val res = updateManager.launchInstaller(context)) {
+            InstallLaunchResult.Launched -> {
+                statusTip = "已拉起系统安装器，请按提示完成更新"
+            }
+            InstallLaunchResult.NeedUnknownSourcesPermission -> {
+                statusTip = "请开启「允许来自此来源的应用」，返回后将自动拉起安装器"
+                val permIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                }
+                runCatching {
+                    installPermLauncher.launch(permIntent)
+                }.onFailure {
+                    runCatching {
+                        installPermLauncher.launch(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.parse("package:${context.packageName}")
+                            },
+                        )
+                    }
+                }
+            }
+            is InstallLaunchResult.Failed -> {
+                statusTip = res.message
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        refreshActivation()
+        updateManager.cleanupObsoleteApksAsync()
+        updateManager.autoCheckIfNeeded(serverUrl, isCasting = serviceState.running)
+    }
     LaunchedEffect(pairingState.succeeded) {
         if (pairingState.succeeded) {
             refreshActivation()
+        }
+    }
+    LaunchedEffect(updateState) {
+        val ready = updateState as? UpdateState.ReadyToInstall
+        if (ready != null && ready.autoTriggerInstall) {
+            updateManager.consumeAutoTriggerInstall()
+            triggerInstallOrRequestPermission()
         }
     }
 
@@ -201,9 +266,19 @@ private fun CastHomeScreen() {
     ) {
         Text("NIO Cast", style = MaterialTheme.typography.headlineMedium)
         Text(
-            "公网车机投屏（Cloudflare Workers + TURN 穿透）",
+            "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) · 公网车机投屏（Cloudflare Workers + TURN 穿透）",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        // Prominent top banner when an update is available, downloading, or ready to install
+        UpdateBannerSection(
+            updateState = updateState,
+            isCasting = serviceState.running,
+            onStartDownload = { release -> updateManager.startDownload(serverUrl, release) },
+            onCancelDownload = { updateManager.cancelDownload() },
+            onOpenDetails = { updateManager.reopenDialog() },
+            onInstallNow = { triggerInstallOrRequestPermission() },
         )
 
         // Activation Card
@@ -540,7 +615,460 @@ private fun CastHomeScreen() {
                 }
             }
         }
+
+        // App Version & Auto-Update Card
+        AppUpdateCard(
+            updateState = updateState,
+            autoCheckEnabled = autoCheckEnabled,
+            isCasting = serviceState.running,
+            onToggleAutoCheck = { updateManager.setAutoCheckEnabled(it) },
+            onCheckNow = {
+                prefs.edit().putString("server_url", serverUrl.trim()).apply()
+                updateManager.checkForUpdates(serverUrl, manual = true, isCasting = serviceState.running)
+            },
+            onStartDownload = { release -> updateManager.startDownload(serverUrl, release) },
+            onCancelDownload = { updateManager.cancelDownload() },
+            onOpenDetails = { updateManager.reopenDialog() },
+            onInstallNow = { triggerInstallOrRequestPermission() },
+        )
     }
+
+    val dialogState = updateState as? UpdateState.UpdateAvailable
+    if (dialogState != null && dialogState.showDialog) {
+        UpdatePromptDialog(
+            state = dialogState,
+            isCasting = serviceState.running,
+            onUpdateNow = {
+                updateManager.dismissDialog()
+                updateManager.startDownload(serverUrl, dialogState.release)
+            },
+            onSkipVersion = { updateManager.skipVersion(dialogState.release.versionCode) },
+            onDismiss = { updateManager.dismissDialog() },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UpdateBannerSection(
+    updateState: UpdateState,
+    isCasting: Boolean,
+    onStartDownload: (AppReleaseInfo) -> Unit,
+    onCancelDownload: () -> Unit,
+    onOpenDetails: () -> Unit,
+    onInstallNow: () -> Unit,
+) {
+    when (updateState) {
+        is UpdateState.UpdateAvailable -> {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val tag = if (updateState.mandatory) "重要更新" else "发现新版本"
+                    val sizePart = if (updateState.release.size > 0L) {
+                        " · ${AppUpdatePolicy.formatBytes(updateState.release.size)}"
+                    } else {
+                        ""
+                    }
+                    Text(
+                        "$tag：v${updateState.release.versionName} (Build ${updateState.release.versionCode})$sizePart",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    if (updateState.release.releaseNotes.isNotBlank()) {
+                        Text(
+                            updateState.release.releaseNotes,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    if (isCasting) {
+                        Text(
+                            "当前正在投屏，安装更新将暂时中断连接",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(onClick = { onStartDownload(updateState.release) }) {
+                            Text(if (updateState.cachedApkReady) "立即安装" else "立即更新")
+                        }
+                        OutlinedButton(onClick = onOpenDetails) {
+                            Text("查看详情")
+                        }
+                    }
+                }
+            }
+        }
+
+        is UpdateState.Downloading -> {
+            val fraction = AppUpdatePolicy.computeProgressFraction(
+                updateState.downloadedBytes,
+                updateState.totalBytes,
+            )
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                ),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "正在下载新版本 v${updateState.release.versionName}…",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    if (fraction != null) {
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    val pctText = fraction?.let { " (${(it * 100).toInt()}%)" }.orEmpty()
+                    val totalText = if (updateState.totalBytes > 0L) {
+                        " / ${AppUpdatePolicy.formatBytes(updateState.totalBytes)}"
+                    } else {
+                        ""
+                    }
+                    val speedText = AppUpdatePolicy.formatSpeed(updateState.speedBytesPerSec)
+                        .takeIf { it.isNotBlank() }
+                        ?.let { " · $it" }
+                        .orEmpty()
+                    Text(
+                        "${AppUpdatePolicy.formatBytes(updateState.downloadedBytes)}$totalText$pctText$speedText",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedButton(onClick = onCancelDownload) {
+                        Text("取消下载")
+                    }
+                }
+            }
+        }
+
+        is UpdateState.Verifying -> {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                ),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "正在校验 v${updateState.release.versionName} 安装包 SHA-256 与签名…",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+
+        is UpdateState.ReadyToInstall -> {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (updateState.needsPermission) {
+                            "v${updateState.release.versionName} 已就绪，需授予「安装未知应用」权限"
+                        } else {
+                            "✅ v${updateState.release.versionName} 安装包已校验就绪"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Button(onClick = onInstallNow) {
+                        Text(if (updateState.needsPermission) "去授权并安装" else "立即安装")
+                    }
+                }
+            }
+        }
+
+        else -> Unit
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AppUpdateCard(
+    updateState: UpdateState,
+    autoCheckEnabled: Boolean,
+    isCasting: Boolean,
+    onToggleAutoCheck: (Boolean) -> Unit,
+    onCheckNow: () -> Unit,
+    onStartDownload: (AppReleaseInfo) -> Unit,
+    onCancelDownload: () -> Unit,
+    onOpenDetails: () -> Unit,
+    onInstallNow: () -> Unit,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("4. 应用版本与自动更新", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "当前版本：v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    "启动时自动检查更新",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Switch(
+                    checked = autoCheckEnabled,
+                    onCheckedChange = onToggleAutoCheck,
+                )
+            }
+
+            when (updateState) {
+                UpdateState.Idle -> {
+                    Text(
+                        "将通过 Cloudflare 边缘节点自动检测新版本并校验 SHA-256",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                is UpdateState.Checking -> {
+                    Text("正在检查最新版本…", style = MaterialTheme.typography.bodySmall)
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+
+                is UpdateState.UpToDate -> {
+                    Text(
+                        if (updateState.serverHasRelease) {
+                            "✅ 当前已是最新版本（v${updateState.currentVersionName}）"
+                        } else {
+                            "服务端暂未发布新版 APK（请等待 GitHub Actions 构建发布）"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                is UpdateState.UpdateAvailable -> {
+                    val sizeText = if (updateState.release.size > 0L) {
+                        " · ${AppUpdatePolicy.formatBytes(updateState.release.size)}"
+                    } else {
+                        ""
+                    }
+                    Text(
+                        "发现新版本：v${updateState.release.versionName} (Build ${updateState.release.versionCode})$sizeText",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    if (updateState.release.releaseNotes.isNotBlank()) {
+                        Text(
+                            "更新说明：${updateState.release.releaseNotes}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (isCasting) {
+                        Text(
+                            "提示：当前正在投屏，安装更新将暂时中断投屏连接",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+
+                is UpdateState.Downloading -> {
+                    val fraction = AppUpdatePolicy.computeProgressFraction(
+                        updateState.downloadedBytes,
+                        updateState.totalBytes,
+                    )
+                    val pctText = fraction?.let { " (${(it * 100).toInt()}%)" }.orEmpty()
+                    val speedText = AppUpdatePolicy.formatSpeed(updateState.speedBytesPerSec)
+                        .takeIf { it.isNotBlank() }
+                        ?.let { " · $it" }
+                        .orEmpty()
+                    Text(
+                        "正在下载 v${updateState.release.versionName}：${AppUpdatePolicy.formatBytes(updateState.downloadedBytes)}$pctText$speedText",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (fraction != null) {
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+
+                is UpdateState.Verifying -> {
+                    Text(
+                        "正在校验 v${updateState.release.versionName} SHA-256 与签名一致性…",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+
+                is UpdateState.ReadyToInstall -> {
+                    Text(
+                        if (updateState.needsPermission) {
+                            "v${updateState.release.versionName} 安装包已就绪，请先授予「安装未知应用」权限"
+                        } else {
+                            "✅ v${updateState.release.versionName} 安装包已通过校验，可随时安装"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                is UpdateState.Error -> {
+                    Text(
+                        updateState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val busy = updateState is UpdateState.Checking ||
+                    updateState is UpdateState.Downloading ||
+                    updateState is UpdateState.Verifying
+
+                OutlinedButton(
+                    enabled = !busy,
+                    onClick = onCheckNow,
+                ) {
+                    Text(if (updateState is UpdateState.Checking) "检查中…" else "检查更新")
+                }
+
+                when (updateState) {
+                    is UpdateState.UpdateAvailable -> {
+                        Button(onClick = { onStartDownload(updateState.release) }) {
+                            Text(if (updateState.cachedApkReady) "立即安装" else "下载并更新")
+                        }
+                        TextButton(onClick = onOpenDetails) {
+                            Text("更新说明")
+                        }
+                    }
+
+                    is UpdateState.Downloading -> {
+                        OutlinedButton(onClick = onCancelDownload) {
+                            Text("取消下载")
+                        }
+                    }
+
+                    is UpdateState.ReadyToInstall -> {
+                        Button(onClick = onInstallNow) {
+                            Text(if (updateState.needsPermission) "去授权并安装" else "立即安装")
+                        }
+                    }
+
+                    is UpdateState.Error -> {
+                        val rel = updateState.release
+                        if (updateState.canRetryDownload && rel != null) {
+                            Button(onClick = { onStartDownload(rel) }) {
+                                Text("重试下载")
+                            }
+                        }
+                    }
+
+                    else -> Unit
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdatePromptDialog(
+    state: UpdateState.UpdateAvailable,
+    isCasting: Boolean,
+    onUpdateNow: () -> Unit,
+    onSkipVersion: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val rel = state.release
+    val title = if (state.mandatory) {
+        "重要版本更新 v${rel.versionName}"
+    } else {
+        "发现新版本 v${rel.versionName}"
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "当前版本：v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})\n" +
+                        "最新版本：v${rel.versionName} (Build ${rel.versionCode})",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (rel.size > 0L || rel.abi.isNotBlank()) {
+                    val sizeStr = if (rel.size > 0L) AppUpdatePolicy.formatBytes(rel.size) else "未知大小"
+                    val abiStr = if (rel.abi.isNotBlank()) " · ${rel.abi}" else ""
+                    Text(
+                        "安装包：$sizeStr$abiStr",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (rel.releaseNotes.isNotBlank()) {
+                    HorizontalDivider()
+                    Text("更新内容：", style = MaterialTheme.typography.labelLarge)
+                    Text(rel.releaseNotes, style = MaterialTheme.typography.bodySmall)
+                }
+                HorizontalDivider()
+                Text(
+                    "下载支持断点续传，安装前将自动核验 SHA-256 与应用签名。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (isCasting) {
+                    Text(
+                        "提示：当前正在投屏，安装更新将暂时中断投屏连接。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onUpdateNow) {
+                Text(if (state.cachedApkReady) "立即安装" else "立即更新")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (!state.mandatory && rel.versionCode > 0) {
+                    TextButton(onClick = onSkipVersion) {
+                        Text("跳过此版本")
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(if (state.mandatory) "暂不" else "稍后")
+                }
+            }
+        },
+    )
 }
 
 private object NoopSignalingListener : SignalingListener {

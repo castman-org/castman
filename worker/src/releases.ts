@@ -6,6 +6,7 @@ export const APK_LATEST_DOWNLOAD_PATH = "/download/niocast-latest.apk";
 export interface ApkReleaseManifest {
   versionName: string;
   versionCode: number;
+  minVersionCode?: number;
   fileName: string;
   abi?: string;
   size: number;
@@ -21,6 +22,7 @@ export interface ApkLatestApiResponse {
   available: boolean;
   versionName?: string;
   versionCode?: number;
+  minVersionCode?: number;
   fileName?: string;
   abi?: string;
   size?: number;
@@ -82,6 +84,7 @@ export async function readLatestApkManifest(
 export async function handleLatestApkMetadata(
   env: Pick<Env, "APK_RELEASES">,
   corsHeaders: Record<string, string>,
+  options?: { fresh?: boolean },
 ): Promise<Response> {
   const manifest = await readLatestApkManifest(env.APK_RELEASES);
   if (!manifest) {
@@ -97,6 +100,9 @@ export async function handleLatestApkMetadata(
     available: true,
     versionName: manifest.versionName,
     versionCode: manifest.versionCode,
+    ...(typeof manifest.minVersionCode === "number" && manifest.minVersionCode > 0
+      ? { minVersionCode: manifest.minVersionCode }
+      : {}),
     fileName: safeName,
     abi: manifest.abi,
     size: manifest.size,
@@ -110,7 +116,9 @@ export async function handleLatestApkMetadata(
     status: 200,
     headers: {
       ...corsHeaders,
-      "Cache-Control": "public, max-age=60, s-maxage=120, stale-while-revalidate=300",
+      "Cache-Control": options?.fresh
+        ? "no-store"
+        : "public, max-age=60, s-maxage=120, stale-while-revalidate=300",
     },
   });
 }

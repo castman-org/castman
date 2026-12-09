@@ -20,6 +20,7 @@ export interface LatestApkInfo {
   available: boolean;
   versionName?: string;
   versionCode?: number;
+  minVersionCode?: number;
   fileName?: string;
   abi?: string;
   size?: number;

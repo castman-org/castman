@@ -28,7 +28,7 @@ function corsHeaders(request: Request): Record<string, string> {
   return {
     "Access-Control-Allow-Origin": origin ?? "*",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, X-Access-Passcode",
+    "Access-Control-Allow-Headers": "Content-Type, X-Access-Passcode, Cache-Control",
     "Cache-Control": "no-store",
   };
 }
@@ -78,7 +78,10 @@ export default {
 
     // 1b. Android APK release metadata & direct Cloudflare KV download (public)
     if (url.pathname === "/api/app/latest" && request.method === "GET") {
-      return handleLatestApkMetadata(env, corsHeaders(request));
+      const fresh =
+        url.searchParams.get("fresh") === "1" ||
+        (request.headers.get("Cache-Control") ?? "").toLowerCase().includes("no-cache");
+      return handleLatestApkMetadata(env, corsHeaders(request), { fresh });
     }
 
     if (

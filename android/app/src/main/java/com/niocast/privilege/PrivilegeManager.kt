@@ -3,6 +3,7 @@ package com.niocast.privilege
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
+import com.niocast.BuildConfig
 import com.niocast.daemon.CastDaemon
 import org.json.JSONObject
 import java.net.InetSocketAddress
@@ -20,6 +21,8 @@ data class ActivationSnapshot(
     val wirelessPaired: Boolean = false,
     val brand: String = Build.BRAND ?: "",
     val model: String = Build.MODEL ?: "",
+    val appVersionName: String = BuildConfig.VERSION_NAME,
+    val appVersionCode: Int = BuildConfig.VERSION_CODE,
     val xiaomiSecurityAdbInputEnabled: Boolean? = null,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
@@ -28,6 +31,8 @@ data class ActivationSnapshot(
         put("wirelessPaired", wirelessPaired)
         put("brand", brand)
         put("model", model)
+        put("appVersionName", appVersionName)
+        put("appVersionCode", appVersionCode)
         if (xiaomiSecurityAdbInputEnabled != null) {
             put("xiaomiSecurityAdbInputEnabled", xiaomiSecurityAdbInputEnabled)
         }

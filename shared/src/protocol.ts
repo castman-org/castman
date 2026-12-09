@@ -54,6 +54,8 @@ export interface ActivationStatusPayload {
   deviceId?: string;
   brand?: string;
   model?: string;
+  appVersionName?: string;
+  appVersionCode?: number;
   appForeground?: boolean;
   xiaomiSecurityAdbInputEnabled?: boolean | null;
 }

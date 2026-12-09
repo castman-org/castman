@@ -114,3 +114,42 @@ test("handleApkDownload streams multi-chunk APK byte-for-byte with ETag and HEAD
     [0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4, 5, 6, 7, 8],
   );
 });
+
+test("handleLatestApkMetadata exposes minVersionCode and honors fresh no-store checks", async () => {
+  const manifest: ApkReleaseManifest = {
+    versionName: "2.0.0",
+    versionCode: 200,
+    minVersionCode: 150,
+    fileName: "niocast-v2.0.0.apk",
+    size: 1024,
+    sha256: "abcdef0123456789",
+    chunkSize: 1024,
+    chunkCount: 1,
+    chunkPrefix: "apk:blob:abcdef01:",
+    releaseNotes: "Mandatory upgrade",
+    updatedAt: "2026-12-09T12:00:00.000Z",
+  };
+  const kv = createMockKv(
+    new Map<string, Uint8Array | string>([
+      [APK_LATEST_KEY, JSON.stringify(manifest)],
+    ]),
+  );
+
+  const cachedRes = await handleLatestApkMetadata({ APK_RELEASES: kv }, {});
+  assert.match(cachedRes.headers.get("Cache-Control") ?? "", /max-age=60/);
+
+  const freshRes = await handleLatestApkMetadata(
+    { APK_RELEASES: kv },
+    {},
+    { fresh: true },
+  );
+  assert.equal(freshRes.headers.get("Cache-Control"), "no-store");
+  const body = (await freshRes.json()) as {
+    available: boolean;
+    versionCode: number;
+    minVersionCode?: number;
+  };
+  assert.equal(body.available, true);
+  assert.equal(body.versionCode, 200);
+  assert.equal(body.minVersionCode, 150);
+});

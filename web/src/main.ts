@@ -542,6 +542,14 @@ function updatePhoneStatusCard(): void {
   const model = act?.model ? `${act.brand ?? ""} ${act.model}`.trim() : "Android 手机";
   phoneStatusTitle.textContent = `${model} 已就绪`;
 
+  const updateHint =
+    act?.appVersionCode &&
+    cachedApkInfo?.available &&
+    cachedApkInfo.versionCode &&
+    cachedApkInfo.versionCode > act.appVersionCode
+      ? ` · 手机端 v${act.appVersionName ?? "?"} 可升级至 v${cachedApkInfo.versionName ?? "最新版"}`
+      : "";
+
   if (!act || act.activeStatus === 3) {
     const modeLabel =
       act?.method === "wireless_adb"
@@ -549,11 +557,11 @@ function updatePhoneStatusCard(): void {
         : act?.method === "adb_tcpip"
           ? "ADB 5555 已激活"
           : "已连接";
-    phoneStatusDesc.textContent = `${modeLabel} · 支持公网穿透与最多 3 路独立虚拟屏`;
+    phoneStatusDesc.textContent = `${modeLabel} · 支持公网穿透与最多 3 路独立虚拟屏${updateHint}`;
     btnStartCast.disabled = false;
   } else {
     phoneStatusDesc.textContent =
-      "手机尚未激活权限（请在手机 App 内点击「无线调试配对」纯本地激活，或使用 WebUSB / ADB 5555，详见左侧「手册」）。";
+      `手机尚未激活权限（请在手机 App 内点击「无线调试配对」纯本地激活，或使用 WebUSB / ADB 5555，详见左侧「手册」）。${updateHint}`;
     btnStartCast.disabled = false; // Allow click so phone can prompt/fallback
   }
   setConnectionIndicator("online", `${model} 在线`);
@@ -1041,6 +1049,10 @@ async function refreshApkDownloadUI(): Promise<void> {
     });
   } catch {
     apkQrBox.textContent = "二维码生成失败";
+  }
+
+  if (phoneOnline && !isInActiveCast()) {
+    updatePhoneStatusCard();
   }
 }
 
