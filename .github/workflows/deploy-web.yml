@@ -35,7 +35,7 @@ jobs:
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
             echo "::error::Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID in GitHub Repository Secrets."
-            echo "Create a Cloudflare API Token with permissions: Workers Scripts (Edit), Workers KV Storage (Edit), Account Settings (Read)."
+            echo "Create a Cloudflare API Token with permissions: Account -> Workers Scripts (Edit), Workers KV Storage (Edit), Account Settings (Read), and Zone -> Workers Routes (Edit) for your custom domain zone."
             exit 1
           fi
 

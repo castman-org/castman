@@ -102,6 +102,13 @@ android {
         compose = true
         buildConfig = true
     }
+
+    packaging {
+        jniLibs {
+            // Compress native .so libraries inside sideloaded APKs (~50% smaller download)
+            useLegacyPackaging = true
+        }
+    }
 }
 
 dependencies {

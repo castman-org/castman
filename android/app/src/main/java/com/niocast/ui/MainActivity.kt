@@ -426,9 +426,26 @@ private fun CastHomeScreen() {
                     value = serverUrl,
                     onValueChange = { serverUrl = it },
                     label = { Text("Cloudflare Worker 服务地址") },
+                    placeholder = {
+                        if (BuildConfig.DEFAULT_SERVER_URL.isNotBlank()) {
+                            Text(BuildConfig.DEFAULT_SERVER_URL)
+                        }
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (BuildConfig.DEFAULT_SERVER_URL.isNotBlank() &&
+                    serverUrl.trim().trimEnd('/') != BuildConfig.DEFAULT_SERVER_URL
+                ) {
+                    TextButton(
+                        onClick = {
+                            serverUrl = BuildConfig.DEFAULT_SERVER_URL
+                            prefs.edit().putString("server_url", BuildConfig.DEFAULT_SERVER_URL).apply()
+                        },
+                    ) {
+                        Text("切换回默认域名：${BuildConfig.DEFAULT_SERVER_URL}")
+                    }
+                }
                 OutlinedTextField(
                     value = passcode,
                     onValueChange = { passcode = it },

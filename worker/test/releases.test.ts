@@ -106,6 +106,8 @@ test("handleApkDownload streams multi-chunk APK byte-for-byte with ETag and HEAD
     getRes.headers.get("Content-Type"),
     "application/vnd.android.package-archive",
   );
+  assert.equal(getRes.headers.get("Accept-Ranges"), "bytes");
+  assert.equal(getRes.headers.get("X-APK-Cache"), "MISS");
   const downloaded = new Uint8Array(await getRes.arrayBuffer());
   assert.deepEqual(
     Array.from(downloaded),

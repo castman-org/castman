@@ -1,0 +1,15 @@
+# Cloudflare Global CDN cache policy for Workers Static Assets
+
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/
+  Cache-Control: public, max-age=60, stale-while-revalidate=300
+
+/index.html
+  Cache-Control: public, max-age=60, stale-while-revalidate=300
+
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: usb=(self), microphone=(self), fullscreen=(self)

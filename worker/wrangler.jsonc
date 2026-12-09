@@ -3,6 +3,12 @@
   "name": "niocast-edge",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-09",
+  "routes": [
+    {
+      "pattern": "nio-cast.wnli.cc",
+      "custom_domain": true
+    }
+  ],
   "observability": {
     "enabled": true,
     "traces": {

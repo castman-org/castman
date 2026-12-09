@@ -110,14 +110,26 @@ export async function handleLatestApkMetadata(
     status: 200,
     headers: {
       ...corsHeaders,
-      "Cache-Control": "public, max-age=60",
+      "Cache-Control": "public, max-age=60, s-maxage=120, stale-while-revalidate=300",
     },
   });
 }
 
+function getEdgeCache(): Cache | null {
+  try {
+    const cacheStorage = (globalThis as { caches?: CacheStorage & { default?: Cache } })
+      .caches;
+    return cacheStorage?.default ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Streams a chunked APK directly from Cloudflare Workers KV without buffering
- * the entire archive in Worker memory (respecting the 128 MB RAM and 25 MiB KV value limits).
+ * Streams a chunked APK directly from Cloudflare Workers KV and populates Cloudflare's
+ * Edge CDN Cache (`caches.default`) keyed by `manifest.sha256` on custom domains.
+ * Subsequent downloads in the same POP are served directly from Cloudflare Edge Cache
+ * with automatic HTTP Range (`206 Partial Content`) resumable download support.
  */
 export async function handleApkDownload(
   request: Request,
@@ -143,22 +155,74 @@ export async function handleApkDownload(
     );
   }
 
+  const url = new URL(request.url);
   const safeName = sanitizeDownloadFilename(manifest.fileName);
   const etag = `"${manifest.sha256}"`;
+  const isVersionedUrl = url.pathname !== APK_LATEST_DOWNLOAD_PATH;
+  const clientCacheControl = isVersionedUrl
+    ? "public, max-age=86400, s-maxage=604800"
+    : "public, max-age=300, s-maxage=3600";
+
+  if (request.headers.get("If-None-Match") === etag) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        ETag: etag,
+        "Cache-Control": clientCacheControl,
+        "X-APK-Version": manifest.versionName,
+      },
+    });
+  }
+
+  // Content-addressed CDN cache key: auto-invalidates immediately when a new APK SHA-256 is published
+  const edgeCache = url.protocol === "https:" ? getEdgeCache() : null;
+  const cacheKeyUrl = new URL(
+    `/__apk_cache/${encodeURIComponent(manifest.sha256)}/${encodeURIComponent(safeName)}`,
+    url.origin,
+  ).toString();
+  const cacheKeyReq = new Request(cacheKeyUrl, { method: "GET" });
+
+  // Serve directly from Cloudflare Edge CDN cache when warm (supports Range / 206 Partial Content!)
+  if (edgeCache && request.method === "GET") {
+    try {
+      const rangeHeader = request.headers.get("Range");
+      const lookupReq = rangeHeader
+        ? new Request(cacheKeyUrl, {
+            method: "GET",
+            headers: { Range: rangeHeader },
+          })
+        : cacheKeyReq;
+      const cached = await edgeCache.match(lookupReq);
+      if (cached) {
+        const hitHeaders = new Headers(cached.headers);
+        hitHeaders.set("Cache-Control", clientCacheControl);
+        hitHeaders.set(
+          "Content-Disposition",
+          `attachment; filename="${safeName}"`,
+        );
+        hitHeaders.set("X-APK-Cache", "HIT");
+        return new Response(cached.body, {
+          status: cached.status,
+          statusText: cached.statusText,
+          headers: hitHeaders,
+        });
+      }
+    } catch {
+      // Fall through to KV origin on cache lookup error
+    }
+  }
+
   const headers = new Headers({
     "Content-Type": "application/vnd.android.package-archive",
     "Content-Length": String(manifest.size),
     "Content-Disposition": `attachment; filename="${safeName}"`,
-    "Accept-Ranges": "none",
+    "Accept-Ranges": "bytes",
     ETag: etag,
-    "Cache-Control": "public, max-age=300, s-maxage=3600",
+    "Cache-Control": clientCacheControl,
     "X-APK-Version": manifest.versionName,
     "X-APK-SHA256": manifest.sha256,
+    "X-APK-Cache": "MISS",
   });
-
-  if (request.headers.get("If-None-Match") === etag) {
-    return new Response(null, { status: 304, headers });
-  }
 
   if (request.method === "HEAD") {
     return new Response(null, { status: 200, headers });
@@ -173,41 +237,68 @@ export async function handleApkDownload(
     );
   }
 
+  let body: ReadableStream<Uint8Array>;
   if (manifest.chunkCount === 1) {
-    return new Response(firstChunk, { status: 200, headers });
+    body = firstChunk;
+  } else {
+    // Use Cloudflare's native FixedLengthStream + pipeTo so multi-chunk KV blobs stream
+    // in native C++ (near-zero JS CPU time) while preserving exact Content-Length.
+    const { readable, writable } =
+      typeof FixedLengthStream === "function"
+        ? new FixedLengthStream(manifest.size)
+        : new TransformStream<Uint8Array, Uint8Array>();
+
+    const pipePromise = (async () => {
+      try {
+        await firstChunk.pipeTo(writable, { preventClose: true });
+        for (let idx = 1; idx < manifest.chunkCount; idx++) {
+          const nextStream = await kv.get(
+            `${manifest.chunkPrefix}${idx}`,
+            "stream",
+          );
+          if (!nextStream) {
+            throw new Error(`Missing APK chunk ${idx}`);
+          }
+          await nextStream.pipeTo(writable, {
+            preventClose: idx < manifest.chunkCount - 1,
+          });
+        }
+      } catch (err) {
+        try {
+          await writable.abort(err);
+        } catch {
+          // ignore abort failures on already-errored stream
+        }
+      }
+    })();
+
+    ctx?.waitUntil(pipePromise);
+    body = readable;
   }
 
-  // Use Cloudflare's native FixedLengthStream + pipeTo so multi-chunk KV blobs stream
-  // in native C++ (near-zero JS CPU time) while preserving exact Content-Length.
-  const { readable, writable } =
-    typeof FixedLengthStream === "function"
-      ? new FixedLengthStream(manifest.size)
-      : new TransformStream<Uint8Array, Uint8Array>();
+  const response = new Response(body, { status: 200, headers });
 
-  const pipePromise = (async () => {
-    try {
-      await firstChunk.pipeTo(writable, { preventClose: true });
-      for (let idx = 1; idx < manifest.chunkCount; idx++) {
-        const nextStream = await kv.get(
-          `${manifest.chunkPrefix}${idx}`,
-          "stream",
+  // Populate Cloudflare Edge CDN cache asynchronously (7-day immutable TTL on SHA-keyed entry)
+  if (edgeCache && ctx) {
+    const cacheHeaders = new Headers(headers);
+    cacheHeaders.set("Cache-Control", "public, max-age=604800, immutable");
+    cacheHeaders.delete("X-APK-Cache");
+    const cacheable = new Response(response.clone().body, {
+      status: 200,
+      headers: cacheHeaders,
+    });
+    ctx.waitUntil(
+      edgeCache.put(cacheKeyReq, cacheable).catch((err) => {
+        console.error(
+          JSON.stringify({
+            level: "warn",
+            event: "apk_edge_cache_put_failed",
+            error: String(err),
+          }),
         );
-        if (!nextStream) {
-          throw new Error(`Missing APK chunk ${idx}`);
-        }
-        await nextStream.pipeTo(writable, {
-          preventClose: idx < manifest.chunkCount - 1,
-        });
-      }
-    } catch (err) {
-      try {
-        await writable.abort(err);
-      } catch {
-        // ignore abort failures on already-errored stream
-      }
-    }
-  })();
+      }),
+    );
+  }
 
-  ctx?.waitUntil(pipePromise);
-  return new Response(readable, { status: 200, headers });
+  return response;
 }

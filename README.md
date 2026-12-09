@@ -118,12 +118,12 @@ cd android
 ### 需在 GitHub 仓库配置的 Secrets / Variables
 
 * **Repository Secrets**：
-  * `CLOUDFLARE_API_TOKEN`：Cloudflare API Token（权限需包含 `Workers Scripts: Edit`、`Workers KV Storage: Edit`、`Account Settings: Read`）
+  * `CLOUDFLARE_API_TOKEN`：Cloudflare API Token（权限需包含 `Account: Workers Scripts (Edit)`、`Account: Workers KV Storage (Edit)`、`Account: Account Settings (Read)`，以及自定义域名所在 Zone 的 `Zone: Workers Routes (Edit)`）
   * `CLOUDFLARE_ACCOUNT_ID`：Cloudflare Account ID
   * `ANDROID_KEYSTORE_BASE64`：Release 签名 `.jks` 文件的 Base64 编码
   * `ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`：签名证书密码与别名
 * **Repository Variables**：
-  * `DEFAULT_SERVER_URL`：可选，构建 APK 时注入的默认 Cloudflare Worker 地址（例如 `https://niocast-edge.<your-subdomain>.workers.dev`）
+  * `DEFAULT_SERVER_URL`：可选，构建 APK 时注入的默认服务地址（例如 `https://nio-cast.your-domain.com`）
 
 ---
 

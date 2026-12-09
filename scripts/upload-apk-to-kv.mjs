@@ -19,7 +19,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 
 const APK_LATEST_KEY = "apk:latest";
-const DEFAULT_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MiB (safely below KV 25 MiB limit)
+const DEFAULT_CHUNK_MB = 20; // 20 MiB (safely below KV 25 MiB limit; keeps <=20 MiB APKs single-chunk)
 
 function parseArgs(argv) {
   const out = {};
@@ -92,7 +92,10 @@ function main() {
   const abi = (args.abi || "arm64-v8a / armeabi-v7a").trim();
   const releaseNotes = (args.notes || "").trim();
   const chunkSize =
-    (Number.parseInt(args["chunk-mb"] || "16", 10) || 16) * 1024 * 1024;
+    (Number.parseInt(args["chunk-mb"] || String(DEFAULT_CHUNK_MB), 10) ||
+      DEFAULT_CHUNK_MB) *
+    1024 *
+    1024;
   if (chunkSize <= 0 || chunkSize > 24 * 1024 * 1024) {
     console.error("Error: --chunk-mb must be between 1 and 24");
     process.exit(1);
