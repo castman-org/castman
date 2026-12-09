@@ -125,6 +125,79 @@ function getEdgeCache(): Cache | null {
   }
 }
 
+function buildKvApkBody(
+  kv: KVNamespace,
+  manifest: ApkReleaseManifest,
+  firstChunk: ReadableStream<Uint8Array>,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): ReadableStream<Uint8Array> {
+  if (manifest.chunkCount === 1) {
+    return firstChunk;
+  }
+
+  // Use Cloudflare's native FixedLengthStream + pipeTo so multi-chunk KV blobs stream
+  // in native C++ (near-zero JS CPU time) while preserving exact Content-Length.
+  const { readable, writable } =
+    typeof FixedLengthStream === "function"
+      ? new FixedLengthStream(manifest.size)
+      : new TransformStream<Uint8Array, Uint8Array>();
+
+  const pipePromise = (async () => {
+    try {
+      await firstChunk.pipeTo(writable, { preventClose: true });
+      for (let idx = 1; idx < manifest.chunkCount; idx++) {
+        const nextStream = await kv.get(
+          `${manifest.chunkPrefix}${idx}`,
+          "stream",
+        );
+        if (!nextStream) {
+          throw new Error(`Missing APK chunk ${idx}`);
+        }
+        await nextStream.pipeTo(writable, {
+          preventClose: idx < manifest.chunkCount - 1,
+        });
+      }
+    } catch (err) {
+      try {
+        await writable.abort(err);
+      } catch {
+        // ignore abort failures on already-errored stream
+      }
+    }
+  })();
+
+  ctx?.waitUntil(pipePromise);
+  return readable;
+}
+
+async function populateEdgeCache(
+  edgeCache: Cache,
+  cacheKeyReq: Request,
+  kv: KVNamespace,
+  manifest: ApkReleaseManifest,
+  baseHeaders: Headers,
+  ctx: Pick<ExecutionContext, "waitUntil">,
+): Promise<void> {
+  try {
+    const firstChunk = await kv.get(`${manifest.chunkPrefix}0`, "stream");
+    if (!firstChunk) return;
+    const body = buildKvApkBody(kv, manifest, firstChunk, ctx);
+    const cacheHeaders = new Headers(baseHeaders);
+    cacheHeaders.set("Cache-Control", "public, max-age=604800, immutable");
+    cacheHeaders.delete("X-APK-Cache");
+    const cacheable = new Response(body, { status: 200, headers: cacheHeaders });
+    await edgeCache.put(cacheKeyReq, cacheable);
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        level: "warn",
+        event: "apk_edge_cache_put_failed",
+        error: String(err),
+      }),
+    );
+  }
+}
+
 /**
  * Streams a chunked APK directly from Cloudflare Workers KV and populates Cloudflare's
  * Edge CDN Cache (`caches.default`) keyed by `manifest.sha256` on custom domains.
@@ -225,6 +298,16 @@ export async function handleApkDownload(
   });
 
   if (request.method === "HEAD") {
+    // Warm the edge cache in the background on HEAD miss so subsequent GET/Range requests hit CDN
+    if (edgeCache && ctx) {
+      ctx.waitUntil(
+        edgeCache.match(cacheKeyReq).then((hit) => {
+          if (!hit) {
+            return populateEdgeCache(edgeCache, cacheKeyReq, kv, manifest, headers, ctx);
+          }
+        }).catch(() => {}),
+      );
+    }
     return new Response(null, { status: 200, headers });
   }
 
@@ -237,68 +320,14 @@ export async function handleApkDownload(
     );
   }
 
-  let body: ReadableStream<Uint8Array>;
-  if (manifest.chunkCount === 1) {
-    body = firstChunk;
-  } else {
-    // Use Cloudflare's native FixedLengthStream + pipeTo so multi-chunk KV blobs stream
-    // in native C++ (near-zero JS CPU time) while preserving exact Content-Length.
-    const { readable, writable } =
-      typeof FixedLengthStream === "function"
-        ? new FixedLengthStream(manifest.size)
-        : new TransformStream<Uint8Array, Uint8Array>();
+  const body = buildKvApkBody(kv, manifest, firstChunk, ctx);
 
-    const pipePromise = (async () => {
-      try {
-        await firstChunk.pipeTo(writable, { preventClose: true });
-        for (let idx = 1; idx < manifest.chunkCount; idx++) {
-          const nextStream = await kv.get(
-            `${manifest.chunkPrefix}${idx}`,
-            "stream",
-          );
-          if (!nextStream) {
-            throw new Error(`Missing APK chunk ${idx}`);
-          }
-          await nextStream.pipeTo(writable, {
-            preventClose: idx < manifest.chunkCount - 1,
-          });
-        }
-      } catch (err) {
-        try {
-          await writable.abort(err);
-        } catch {
-          // ignore abort failures on already-errored stream
-        }
-      }
-    })();
-
-    ctx?.waitUntil(pipePromise);
-    body = readable;
-  }
-
-  const response = new Response(body, { status: 200, headers });
-
-  // Populate Cloudflare Edge CDN cache asynchronously (7-day immutable TTL on SHA-keyed entry)
+  // Populate Cloudflare Edge CDN cache via an independent KV stream (never backpressured by client)
   if (edgeCache && ctx) {
-    const cacheHeaders = new Headers(headers);
-    cacheHeaders.set("Cache-Control", "public, max-age=604800, immutable");
-    cacheHeaders.delete("X-APK-Cache");
-    const cacheable = new Response(response.clone().body, {
-      status: 200,
-      headers: cacheHeaders,
-    });
     ctx.waitUntil(
-      edgeCache.put(cacheKeyReq, cacheable).catch((err) => {
-        console.error(
-          JSON.stringify({
-            level: "warn",
-            event: "apk_edge_cache_put_failed",
-            error: String(err),
-          }),
-        );
-      }),
+      populateEdgeCache(edgeCache, cacheKeyReq, kv, manifest, headers, ctx),
     );
   }
 
-  return response;
+  return new Response(body, { status: 200, headers });
 }
