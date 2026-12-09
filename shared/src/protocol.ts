@@ -37,6 +37,7 @@ export const CTRL_CMD = {
   AV_BACKPRESSURE_STATS: "av_backpressure_stats",
   BITRATE_CONTROL: "bitrate_control",
   AUDIO_ROUTE: "audio_route",
+  STOP_CASTING: "stop_casting",
 } as const;
 
 export type ControlCommandType = (typeof CTRL_CMD)[keyof typeof CTRL_CMD];
@@ -210,6 +211,11 @@ export interface AudioRouteMessage {
   target: "web" | "phone";
 }
 
+export interface StopCastingMessage {
+  type: typeof CTRL_CMD.STOP_CASTING;
+  reason?: string;
+}
+
 export type ControlMessage =
   | TouchEventMessage
   | KeyCodeMessage
@@ -227,7 +233,8 @@ export type ControlMessage =
   | ResponseAppIconMessage
   | AvBackpressureStatsMessage
   | BitrateControlMessage
-  | AudioRouteMessage;
+  | AudioRouteMessage
+  | StopCastingMessage;
 
 /**
  * WebSocket signaling envelopes exchanged between Web, Phone, and Durable Object.

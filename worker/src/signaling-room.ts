@@ -1,12 +1,17 @@
 import { DurableObject } from "cloudflare:workers";
 import type { PeerRole, SignalingMessage } from "@niocast/shared";
 import type { Env } from "./env.ts";
+import {
+  isSameClientReconnect,
+  shouldNotifyPeerLeft,
+} from "./signaling-policy.ts";
 
 interface SocketAttachment {
   peerId: string;
   role: PeerRole;
   name: string;
   roomId: string;
+  clientId?: string;
   connectedAt: number;
 }
 
@@ -43,6 +48,7 @@ export class SignalingRoom extends DurableObject<Env> {
     const roleParam = url.searchParams.get("role");
     const role: PeerRole = roleParam === "phone" ? "phone" : "web";
     const name = (url.searchParams.get("name") || role).slice(0, 64);
+    const clientId = (url.searchParams.get("clientId") || "").trim().slice(0, 64);
     const forceTakeover = url.searchParams.get("takeover") === "1";
 
     this.ctx.storage.sql.exec(
@@ -52,10 +58,21 @@ export class SignalingRoom extends DurableObject<Env> {
     );
 
     const existingSameRole = this.ctx.getWebSockets(role);
+    const existingMetas = existingSameRole.map((ws) => this.getAttachment(ws));
+    const sameClientReconnect = isSameClientReconnect(
+      role,
+      clientId,
+      existingMetas,
+    );
 
-    // Handle single-active-web occupancy unless forceTakeover is set
-    if (role === "web" && existingSameRole.length > 0 && !forceTakeover) {
-      const activeAttachment = this.getAttachment(existingSameRole[0]);
+    // Handle single-active-web occupancy unless forceTakeover is set or the same tab is reconnecting
+    if (
+      role === "web" &&
+      existingSameRole.length > 0 &&
+      !forceTakeover &&
+      !sameClientReconnect
+    ) {
+      const activeAttachment = existingMetas[0];
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       server.accept();
@@ -67,13 +84,17 @@ export class SignalingRoom extends DurableObject<Env> {
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    // Supersede existing peers of the same role (e.g. phone reconnect or web takeover)
+    // Supersede existing peers of the same role (e.g. phone reconnect, same-tab reconnect, or web takeover)
     for (const oldWs of existingSameRole) {
-      if (role === "web") {
+      if (role === "web" && !sameClientReconnect) {
         this.sendJson(oldWs, { type: "web:superseded", reason: "switched" });
       }
       try {
-        oldWs.close(4002, "superseded");
+        if (sameClientReconnect) {
+          oldWs.close(4003, "replaced_by_self");
+        } else {
+          oldWs.close(4002, "superseded");
+        }
       } catch {
         // ignore already-closed socket
       }
@@ -87,6 +108,7 @@ export class SignalingRoom extends DurableObject<Env> {
       role,
       name,
       roomId,
+      clientId: clientId || undefined,
       connectedAt: Date.now(),
     };
 
@@ -190,11 +212,15 @@ export class SignalingRoom extends DurableObject<Env> {
     const att = this.getAttachment(ws);
     if (!att) return;
     const remaining = this.ctx.getWebSockets().filter((s) => s !== ws);
+    const remainingMetas = remaining.map((s) => this.getAttachment(s));
+    if (!shouldNotifyPeerLeft(att.role, remainingMetas)) {
+      return;
+    }
     const oppositeRole: PeerRole = att.role === "web" ? "phone" : "web";
-    for (const target of remaining) {
-      const targetAtt = this.getAttachment(target);
+    for (let i = 0; i < remaining.length; i++) {
+      const targetAtt = remainingMetas[i];
       if (targetAtt?.role === oppositeRole) {
-        this.sendJson(target, {
+        this.sendJson(remaining[i], {
           type: "peerLeft",
           role: att.role,
           name: att.name,

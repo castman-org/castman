@@ -17,15 +17,22 @@ import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.RTCStatsCollectorCallback
 import org.webrtc.RtpReceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.nio.ByteBuffer
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 interface WebRtcCastListener {
     fun onConnectionState(state: String)
+    fun onTransportPathChanged(path: String)
+    fun onDataPlaneFailed(reason: String)
     fun onControlMessage(json: JSONObject)
     fun onTurnProviderResolved(provider: String, hasTurn: Boolean)
 }
@@ -60,12 +67,79 @@ class WebRtcCastManager(
     private var audioTrack: AudioTrack? = null
 
     private val frameSeq = AtomicInteger(0)
+    private val sessionGen = AtomicLong(0)
     private val controlParser = PacketProtocol.StreamParser()
     private val candidateLock = Any()
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
+    private val watchdogLock = Any()
+    private val watchdogExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "webrtc-watchdog").apply { isDaemon = true }
+    }
+    private var watchdogTask: ScheduledFuture<*>? = null
+    private var watchdogDeadlineMs: Long = 0L
 
     @Volatile
     private var remoteDescriptionSet = false
+
+    @Volatile
+    private var peerConnState = PeerConnection.PeerConnectionState.NEW
+
+    @Volatile
+    private var iceConnState = PeerConnection.IceConnectionState.NEW
+
+    @Volatile
+    private var hasEverConnected = false
+
+    @Volatile
+    private var transportPath: String = "unknown"
+
+    fun hasPeerConnection(): Boolean = peerConnection != null
+
+    fun getTransportPath(): String = transportPath
+
+    fun isLanDirect(): Boolean = transportPath == "host"
+
+    fun currentDisplayState(): String {
+        if (peerConnection == null) return "IDLE"
+        return WebRtcSessionPolicy.resolveEffectiveState(peerConnState.name, iceConnState.name)
+    }
+
+    /**
+     * Returns true ONLY when the WebRTC transport itself is genuinely healthy (`CONNECTED`)
+     * and the reliable control DataChannel has not closed.
+     * Note: during ICE `DISCONNECTED`, DataChannels remain `OPEN`, so this returns `false`
+     * to ensure the unrecoverable watchdog triggers properly if ICE never recovers.
+     */
+    fun isTransportHealthy(): Boolean {
+        if (peerConnection == null) return false
+        val effective = WebRtcSessionPolicy.resolveEffectiveState(peerConnState.name, iceConnState.name)
+        if (effective != "CONNECTED") return false
+        if (controlChannel?.state() == DataChannel.State.CLOSED) return false
+        return true
+    }
+
+    /**
+     * Returns true while the WebRTC data plane is connected (or transiently recovering on LAN),
+     * independent of whether the public signaling WebSocket is currently online.
+     */
+    fun isDataPlaneActive(): Boolean {
+        if (peerConnection == null) return false
+        val effective = WebRtcSessionPolicy.resolveEffectiveState(peerConnState.name, iceConnState.name)
+        return effective == "CONNECTED"
+    }
+
+    /**
+     * Accepts transport path hint from Web's `BITRATE_CONTROL` stats so Android knows
+     * immediately when LAN direct (`host`) is active even before its own getStats finishes.
+     */
+    fun updateTransportPath(path: String) {
+        val clean = path.trim().lowercase()
+        if (clean.isBlank() || clean == "unknown") return
+        if (transportPath != clean) {
+            transportPath = clean
+            listener.onTransportPathChanged(clean)
+        }
+    }
 
     fun startOffer(iceRestart: Boolean = false) {
         ensureFactory()
@@ -80,7 +154,15 @@ class WebRtcCastManager(
 
         close()
 
+        val gen = sessionGen.incrementAndGet()
+        peerConnState = PeerConnection.PeerConnectionState.NEW
+        iceConnState = PeerConnection.IceConnectionState.NEW
+        hasEverConnected = false
+        transportPath = "unknown"
+        listener.onTransportPathChanged("unknown")
+
         val iceResult = signaling.fetchIceServers()
+        if (sessionGen.get() != gen) return
         listener.onTurnProviderResolved(iceResult.provider, iceResult.hasTurn)
 
         val rtcConfig = PeerConnection.RTCConfiguration(iceResult.iceServers).apply {
@@ -94,12 +176,15 @@ class WebRtcCastManager(
         val pc = factory!!.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
             override fun onSignalingChange(state: PeerConnection.SignalingState?) {}
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+                if (sessionGen.get() != gen) return
                 Log.i(TAG, "onIceConnectionChange: $state")
-                listener.onConnectionState(state?.name ?: "UNKNOWN")
+                if (state != null) iceConnState = state
+                handleStateTransition(gen)
             }
             override fun onIceConnectionReceivingChange(receiving: Boolean) {}
             override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {}
             override fun onIceCandidate(candidate: IceCandidate) {
+                if (sessionGen.get() != gen) return
                 // Relay ALL candidates (host, srflx, relay) for public-network & TURN traversal
                 signaling.sendSignal("candidate") {
                     put("candidate", candidate.sdp)
@@ -114,8 +199,10 @@ class WebRtcCastManager(
             override fun onRenegotiationNeeded() {}
             override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {}
             override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
+                if (sessionGen.get() != gen) return
                 Log.i(TAG, "onConnectionChange: $newState")
-                listener.onConnectionState(newState?.name ?: "UNKNOWN")
+                if (newState != null) peerConnState = newState
+                handleStateTransition(gen)
             }
         }) ?: return
 
@@ -144,8 +231,23 @@ class WebRtcCastManager(
         controlChannel = pc.createDataChannel("controlChannel", ctrlInit).also { dc ->
             dc.registerObserver(object : DataChannel.Observer {
                 override fun onBufferedAmountChange(previousAmount: Long) {}
-                override fun onStateChange() {}
+                override fun onStateChange() {
+                    if (sessionGen.get() != gen) return
+                    val st = dc.state()
+                    Log.i(TAG, "controlChannel state=$st")
+                    if (st == DataChannel.State.OPEN) {
+                        hasEverConnected = true
+                        cancelFailureWatchdog()
+                    } else if (st == DataChannel.State.CLOSED && hasEverConnected) {
+                        val delayMs = WebRtcSessionPolicy.computeFailureWatchdogDelayMs(
+                            WebRtcSessionPolicy.DataPlaneSeverity.CHANNEL_CLOSED,
+                            signaling.isConnected(),
+                        )
+                        scheduleFailureWatchdog(gen, delayMs, "投屏数据通道已关闭且无法恢复")
+                    }
+                }
                 override fun onMessage(buffer: DataChannel.Buffer) {
+                    if (sessionGen.get() != gen) return
                     val data = ByteArray(buffer.data.remaining())
                     buffer.data.get(data)
                     val packets = controlParser.push(data)
@@ -256,17 +358,23 @@ class WebRtcCastManager(
         }
     }
 
-    fun sendControlJson(json: JSONObject) {
-        val dc = controlChannel ?: return
-        if (dc.state() != DataChannel.State.OPEN) return
-        val bytes = PacketProtocol.encodeInnerPacket(
-            PacketType.CONTROL,
-            json.toString().toByteArray(Charsets.UTF_8),
-        )
-        dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), true))
+    fun sendControlJson(json: JSONObject): Boolean {
+        val dc = controlChannel ?: return false
+        return try {
+            if (dc.state() != DataChannel.State.OPEN) return false
+            val bytes = PacketProtocol.encodeInnerPacket(
+                PacketType.CONTROL,
+                json.toString().toByteArray(Charsets.UTF_8),
+            )
+            dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), true))
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun close() {
+        sessionGen.incrementAndGet()
+        cancelFailureWatchdog()
         synchronized(candidateLock) {
             remoteDescriptionSet = false
             pendingRemoteCandidates.clear()
@@ -283,6 +391,151 @@ class WebRtcCastManager(
         audioTrack = null
         audioSource = null
         peerConnection = null
+        peerConnState = PeerConnection.PeerConnectionState.NEW
+        iceConnState = PeerConnection.IceConnectionState.NEW
+        hasEverConnected = false
+        transportPath = "unknown"
+    }
+
+    fun shutdown() {
+        close()
+        watchdogExecutor.shutdownNow()
+    }
+
+    private fun handleStateTransition(gen: Long) {
+        if (sessionGen.get() != gen) return
+        val effective = WebRtcSessionPolicy.resolveEffectiveState(
+            peerConnState.name,
+            iceConnState.name,
+        )
+        listener.onConnectionState(effective)
+
+        when (effective) {
+            "CONNECTED" -> {
+                hasEverConnected = true
+                cancelFailureWatchdog()
+                val pc = peerConnection ?: return
+                probeTransportPath(pc, gen)
+                try {
+                    watchdogExecutor.schedule({
+                        if (sessionGen.get() == gen) {
+                            peerConnection?.let { probeTransportPath(it, gen) }
+                        }
+                    }, 1500, TimeUnit.MILLISECONDS)
+                } catch (_: Throwable) {
+                }
+            }
+            "DISCONNECTED" -> {
+                if (hasEverConnected) {
+                    val delayMs = WebRtcSessionPolicy.computeFailureWatchdogDelayMs(
+                        WebRtcSessionPolicy.DataPlaneSeverity.DISCONNECTED,
+                        signaling.isConnected(),
+                    )
+                    scheduleFailureWatchdog(gen, delayMs, "投屏数据连接长时间断开且无法恢复")
+                }
+            }
+            "FAILED" -> {
+                val delayMs = WebRtcSessionPolicy.computeFailureWatchdogDelayMs(
+                    WebRtcSessionPolicy.DataPlaneSeverity.FAILED,
+                    signaling.isConnected(),
+                )
+                scheduleFailureWatchdog(gen, delayMs, "投屏数据连接失败且无法恢复")
+            }
+            "CLOSED" -> {
+                if (hasEverConnected) {
+                    val delayMs = WebRtcSessionPolicy.computeFailureWatchdogDelayMs(
+                        WebRtcSessionPolicy.DataPlaneSeverity.FAILED,
+                        signaling.isConnected(),
+                    )
+                    scheduleFailureWatchdog(gen, delayMs, "投屏数据连接已关闭且无法恢复")
+                }
+            }
+        }
+    }
+
+    private fun scheduleFailureWatchdog(gen: Long, delayMs: Long, reason: String) {
+        synchronized(watchdogLock) {
+            if (sessionGen.get() != gen) return
+            val newDeadline = System.currentTimeMillis() + delayMs
+            if (watchdogTask != null && watchdogDeadlineMs > 0L && watchdogDeadlineMs <= newDeadline) {
+                return
+            }
+            watchdogTask?.cancel(false)
+            watchdogDeadlineMs = newDeadline
+            watchdogTask = try {
+                watchdogExecutor.schedule({
+                    if (sessionGen.get() != gen) return@schedule
+                    synchronized(watchdogLock) {
+                        watchdogTask = null
+                        watchdogDeadlineMs = 0L
+                    }
+                    if (isTransportHealthy()) return@schedule
+                    Log.w(TAG, "Data plane unrecoverable: $reason")
+                    listener.onDataPlaneFailed(reason)
+                }, delayMs, TimeUnit.MILLISECONDS)
+            } catch (_: Throwable) {
+                watchdogDeadlineMs = 0L
+                null
+            }
+        }
+    }
+
+    private fun cancelFailureWatchdog() {
+        synchronized(watchdogLock) {
+            watchdogTask?.cancel(false)
+            watchdogTask = null
+            watchdogDeadlineMs = 0L
+        }
+    }
+
+    private fun probeTransportPath(pc: PeerConnection, gen: Long) {
+        try {
+            pc.getStats(RTCStatsCollectorCallback { report ->
+                if (sessionGen.get() != gen || report == null) return@RTCStatsCollectorCallback
+                val statsMap = report.statsMap ?: return@RTCStatsCollectorCallback
+                var selectedPairId: String? = null
+                var fallbackPair: Map<String, Any>? = null
+
+                for (stat in statsMap.values) {
+                    if (stat.type == "transport") {
+                        val id = stat.members["selectedCandidatePairId"]?.toString()
+                        if (!id.isNullOrBlank()) selectedPairId = id
+                    } else if (stat.type == "candidate-pair") {
+                        val st = stat.members["state"]?.toString()
+                        if (st == "succeeded") {
+                            val nominated = stat.members["nominated"] == true
+                            val selected = stat.members["selected"] == true
+                            if (nominated || selected || fallbackPair == null) {
+                                fallbackPair = stat.members
+                            }
+                        }
+                    }
+                }
+
+                val pairMembers = selectedPairId?.let { statsMap[it]?.members } ?: fallbackPair
+                    ?: return@RTCStatsCollectorCallback
+                val localId = pairMembers["localCandidateId"]?.toString()
+                val remoteId = pairMembers["remoteCandidateId"]?.toString()
+                val localMembers = localId?.let { statsMap[it]?.members }
+                val remoteMembers = remoteId?.let { statsMap[it]?.members }
+
+                val localType = localMembers?.get("candidateType")?.toString() ?: "unknown"
+                val remoteType = remoteMembers?.get("candidateType")?.toString() ?: "unknown"
+                val localIp = (localMembers?.get("address") ?: localMembers?.get("ip"))?.toString() ?: ""
+                val remoteIp = (remoteMembers?.get("address") ?: remoteMembers?.get("ip"))?.toString() ?: ""
+
+                val path = WebRtcSessionPolicy.classifyTransportPath(
+                    localType = localType,
+                    remoteType = remoteType,
+                    localIp = localIp,
+                    remoteIp = remoteIp,
+                )
+                if (path != "unknown") {
+                    updateTransportPath(path)
+                }
+            })
+        } catch (_: Throwable) {
+        }
     }
 
     private fun createAndSendOffer(pc: PeerConnection, constraints: MediaConstraints) {

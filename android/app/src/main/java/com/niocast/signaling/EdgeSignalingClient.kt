@@ -13,6 +13,7 @@ import org.json.JSONObject
 import org.webrtc.PeerConnection
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 data class IceConfigResult(
     val iceServers: List<PeerConnection.IceServer>,
@@ -56,8 +57,16 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
     @Volatile
     private var shouldReconnect: Boolean = false
 
+    @Volatile
+    private var connected: Boolean = false
+
+    private val wsGen = AtomicLong(0)
+    private var reconnectAttempt: Int = 0
+
     private val reconnectExecutor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
     private var reconnectTask: java.util.concurrent.ScheduledFuture<*>? = null
+
+    fun isConnected(): Boolean = connected
 
     fun approvePairingCode(
         baseUrl: String,
@@ -140,6 +149,7 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         this.currentRoomId = roomId.trim()
         this.passcode = passcode.trim()
         this.shouldReconnect = true
+        this.reconnectAttempt = 0
         openWebSocket()
     }
 
@@ -150,13 +160,19 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         val passQuery = if (this.passcode.isNotBlank()) "&passcode=${URLEncoder.encode(this.passcode, "UTF-8")}" else ""
         val wsUrl = "$wsScheme$hostPart/ws/room/${URLEncoder.encode(currentRoomId, "UTF-8")}?role=phone&name=$name$passQuery"
 
+        val gen = wsGen.incrementAndGet()
+        connected = false
         val req = Request.Builder().url(wsUrl).build()
         webSocket = http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
+                if (wsGen.get() != gen) return
+                connected = true
+                reconnectAttempt = 0
                 listener.onSignalingConnected(currentRoomId)
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
+                if (wsGen.get() != gen) return
                 try {
                     val msg = JSONObject(text)
                     when (msg.optString("type")) {
@@ -182,13 +198,19 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                if (wsGen.get() != gen) return
+                connected = false
+                webSocket = null
                 listener.onSignalingDisconnected(reason.ifBlank { "closed($code)" })
-                if (shouldReconnect && code != 1000 && code != 4002) {
+                if (shouldReconnect && code != 1000 && code != 4002 && code != 4003) {
                     scheduleReconnect()
                 }
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                if (wsGen.get() != gen) return
+                connected = false
+                webSocket = null
                 listener.onSignalingDisconnected(t.message ?: "network_failure")
                 if (shouldReconnect) {
                     scheduleReconnect()
@@ -199,11 +221,14 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
 
     private fun scheduleReconnect() {
         reconnectTask?.cancel(false)
+        val delaysSec = longArrayOf(2L, 4L, 8L, 10L)
+        val delaySec = delaysSec[minOf(reconnectAttempt, delaysSec.lastIndex)]
+        reconnectAttempt++
         reconnectTask = reconnectExecutor.schedule({
             if (shouldReconnect) {
                 openWebSocket()
             }
-        }, 3, TimeUnit.SECONDS)
+        }, delaySec, TimeUnit.SECONDS)
     }
 
     fun sendJson(obj: JSONObject): Boolean {
@@ -232,9 +257,21 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
 
     fun disconnect() {
         shouldReconnect = false
+        connected = false
+        reconnectAttempt = 0
+        wsGen.incrementAndGet()
         reconnectTask?.cancel(false)
         reconnectTask = null
-        webSocket?.close(1000, "phone_disconnect")
+        val oldWs = webSocket
         webSocket = null
+        try {
+            oldWs?.close(1000, "phone_disconnect")
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun shutdown() {
+        disconnect()
+        reconnectExecutor.shutdownNow()
     }
 }

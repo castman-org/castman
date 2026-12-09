@@ -30,6 +30,7 @@ object CtrlCmd {
     const val AV_BACKPRESSURE_STATS = "av_backpressure_stats"
     const val BITRATE_CONTROL = "bitrate_control"
     const val AUDIO_ROUTE = "audio_route"
+    const val STOP_CASTING = "stop_casting"
 }
 
 /**

@@ -27,6 +27,10 @@ import {
   initAutoTheme,
   setupCarFullscreenBanner,
 } from "./core/themeAndEnv.ts";
+import {
+  formatCastStatusText,
+  shouldIgnoreSignalingPeerLeft,
+} from "./core/connectionPolicy.ts";
 import { WebRtcManager, type TransportDiagnostics } from "./core/webrtc.ts";
 
 const $ = <T extends HTMLElement>(id: string): T =>
@@ -154,13 +158,36 @@ function setConnectionIndicator(
   connStatus.textContent = text;
 }
 
+function isInActiveCast(): boolean {
+  return castView.style.display !== "none" && webrtc.isSessionActive();
+}
+
+function refreshActiveCastIndicator(): void {
+  if (!isInActiveCast()) return;
+  const formatted = formatCastStatusText({
+    connectionState: webrtc.getConnectionState(),
+    transportPath: webrtc.getTransportPath(),
+    signalingConnected: signaling.isConnected(),
+    phoneOnline,
+  });
+  setConnectionIndicator(formatted.indicator, formatted.text);
+}
+
 const signaling = new SignalingClient({
   onOpen: () => {
-    setConnectionIndicator("connecting", `信令已连接 · 房间 ${currentRoomId}`);
     $<HTMLElement>("diag-room").textContent = currentRoomId;
+    if (isInActiveCast()) {
+      refreshActiveCastIndicator();
+    } else {
+      setConnectionIndicator("connecting", `信令已连接 · 房间 ${currentRoomId}`);
+    }
   },
   onClose: (code) => {
     if (code === 4001) {
+      if (isInActiveCast()) {
+        refreshActiveCastIndicator();
+        return;
+      }
       setConnectionIndicator("error", "房间已被另一个网页占用");
       phoneStatusBox.style.display = "block";
       phoneStatusTitle.textContent = "已有其他车机/电脑在投屏";
@@ -170,6 +197,10 @@ const signaling = new SignalingClient({
       exitCastView();
       setConnectionIndicator("idle", "投屏已被另一台设备接管");
       showToast("当前投屏已被另一台设备接管", "warn");
+    } else if (isInActiveCast()) {
+      // Public signaling dropped while WebRTC data plane is still alive (e.g. LAN direct):
+      // keep casting uninterrupted while SignalingClient reconnects in background.
+      refreshActiveCastIndicator();
     } else {
       setConnectionIndicator("connecting", "信令重连中…");
     }
@@ -183,16 +214,23 @@ const webrtc = new WebRtcManager(api, signaling, {
   },
   onControlMessage: (msg) => handleControlMessage(msg),
   onConnectionStateChange: (state) => {
-    if (state === "connected") {
-      setConnectionIndicator("online", "公网/局域网投屏中");
-    } else if (state === "connecting") {
-      setConnectionIndicator("connecting", "正在建立 WebRTC 连接…");
-    } else if (state === "disconnected" || state === "failed") {
-      setConnectionIndicator("error", "网络波动，正在重新协商 TURN…");
-    }
+    const formatted = formatCastStatusText({
+      connectionState: state,
+      transportPath: webrtc.getTransportPath(),
+      signalingConnected: signaling.isConnected(),
+      phoneOnline,
+    });
+    setConnectionIndicator(formatted.indicator, formatted.text);
   },
+  onFatalDisconnect: (reason) => {
+    exitCastView();
+    updatePhoneStatusCard();
+    showToast(reason, "error");
+  },
+  canRenegotiateViaSignaling: () => signaling.isConnected() && phoneOnline,
   onChannelsReady: () => {
     enterCastView();
+    refreshActiveCastIndicator();
     webrtc.sendControl({ type: CTRL_CMD.REQUEST_ALL_APPS });
     // Auto-open phone launcher on slot 0
     if (!slots.some((s) => s.isPlaying)) {
@@ -350,32 +388,54 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
       const hasPhone = msg.peers.some((p) => p.role === "phone");
       phoneOnline = hasPhone;
       btnTakeover.style.display = "none";
-      updatePhoneStatusCard();
-      if (hasPhone) {
-        signaling.send({
-          type: "cmd",
-          cmdType: "activationProbe",
-          payload: { action: "query" },
-        });
+      if (isInActiveCast()) {
+        refreshActiveCastIndicator();
+        if (hasPhone) {
+          webrtc.onSignalingAvailable();
+        }
+      } else {
+        updatePhoneStatusCard();
+        if (hasPhone) {
+          signaling.send({
+            type: "cmd",
+            cmdType: "activationProbe",
+            payload: { action: "query" },
+          });
+        }
       }
       break;
     }
     case "peerJoined": {
       if (msg.role === "phone") {
         phoneOnline = true;
-        showToast(`手机 ${msg.name} 已进入房间`, "success");
-        updatePhoneStatusCard();
-        signaling.send({
-          type: "cmd",
-          cmdType: "activationProbe",
-          payload: { action: "query" },
-        });
+        if (isInActiveCast()) {
+          refreshActiveCastIndicator();
+          webrtc.onSignalingAvailable();
+        } else {
+          showToast(`手机 ${msg.name} 已进入房间`, "success");
+          updatePhoneStatusCard();
+          signaling.send({
+            type: "cmd",
+            cmdType: "activationProbe",
+            payload: { action: "query" },
+          });
+        }
       }
       break;
     }
     case "peerLeft": {
       if (msg.role === "phone") {
         phoneOnline = false;
+        if (
+          shouldIgnoreSignalingPeerLeft({
+            inCastView: castView.style.display !== "none",
+            dataPlaneSessionActive: webrtc.isSessionActive(),
+          })
+        ) {
+          // Do NOT tear down active LAN/P2P WebRTC casting on public signaling churn
+          refreshActiveCastIndicator();
+          break;
+        }
         showToast("手机端已离线", "warn");
         exitCastView();
         updatePhoneStatusCard();
@@ -389,9 +449,12 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
     case "cmd": {
       if (msg.cmdType === "activationStatus" && msg.payload) {
         phoneActivation = msg.payload as unknown as ActivationStatusPayload;
-        updatePhoneStatusCard();
+        if (!isInActiveCast()) {
+          updatePhoneStatusCard();
+        }
       } else if (msg.cmdType === "stopCasting") {
         exitCastView();
+        updatePhoneStatusCard();
         showToast("手机端已停止投屏", "info");
       }
       break;
@@ -451,6 +514,12 @@ function handleControlMessage(msg: ControlMessage): void {
         });
         relayoutSlots();
       }
+      break;
+    }
+    case CTRL_CMD.STOP_CASTING: {
+      exitCastView();
+      updatePhoneStatusCard();
+      showToast("手机端已停止投屏", "info");
       break;
     }
   }
@@ -520,6 +589,7 @@ function updateDiagnosticsUI(diag: TransportDiagnostics): void {
   $<HTMLElement>("diag-audio").textContent = `包 ${diag.audioPackets} / 丢包 ${
     diag.audioLost
   } / 抖动 ${diag.audioJitterMs ?? "-"} ms`;
+  refreshActiveCastIndicator();
 }
 
 async function startPairingFlow(): Promise<void> {
@@ -1149,12 +1219,25 @@ function bindUI(): void {
   });
 
   btnStopCast.addEventListener("click", () => {
+    // Notify phone over LAN/P2P DataChannel FIRST so stopping works even when public signaling is offline
+    const sentOverDc = webrtc.sendControl({
+      type: CTRL_CMD.STOP_CASTING,
+      reason: "web_user_stop",
+    });
     signaling.send({
       type: "cmd",
       cmdType: "stopCasting",
       payload: { reason: "web_user_stop" },
     });
-    exitCastView();
+    if (sentOverDc) {
+      window.setTimeout(() => {
+        exitCastView();
+        updatePhoneStatusCard();
+      }, 80);
+    } else {
+      exitCastView();
+      updatePhoneStatusCard();
+    }
   });
 
   qualitySelect.addEventListener("change", () => {

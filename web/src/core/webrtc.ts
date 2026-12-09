@@ -13,6 +13,17 @@ import {
 } from "@niocast/shared";
 import type { EdgeApiClient, SignalingClient } from "./signaling.ts";
 import { OpusAudioPlayer } from "./audioPlayer.ts";
+import {
+  evaluateDataPlaneRecovery,
+  FAILED_REBUILD_DELAY_MS,
+  LAN_DISCONNECTED_REBUILD_DELAY_MS,
+  MAX_CONSECUTIVE_REBUILDS,
+  PUBLIC_DISCONNECTED_REBUILD_DELAY_MS,
+  REBUILD_TIMEOUT_MS,
+  UNRECOVERABLE_DISCONNECTED_MS,
+  UNRECOVERABLE_FAILED_OFFLINE_MS,
+  type DataPlaneIssueSeverity,
+} from "./connectionPolicy.ts";
 import { computeAdaptiveBitrate } from "./videoDecoder.ts";
 
 export interface TransportDiagnostics {
@@ -38,6 +49,8 @@ export interface WebRtcCallbacks {
   ) => void;
   onControlMessage: (msg: ControlMessage) => void;
   onConnectionStateChange: (state: RTCPeerConnectionState) => void;
+  onFatalDisconnect: (reason: string) => void;
+  canRenegotiateViaSignaling: () => boolean;
   onChannelsReady: () => void;
   onDiagnostics: (diag: TransportDiagnostics) => void;
   getActiveSlotCount: () => number;
@@ -68,6 +81,17 @@ export class WebRtcManager {
   private pendingLocalCandidates: RTCIceCandidate[] = [];
   private answerSent = false;
   private iceRestartDebounceTimer: number | null = null;
+  private unrecoverableTimer: number | null = null;
+  private unrecoverableDeadline = 0;
+  private rebuildTimeoutTimer: number | null = null;
+  private activeTransportPath: TransportPath = "unknown";
+  private lastEffectiveState: RTCPeerConnectionState | "idle" = "idle";
+  private hasEverConnected = false;
+  private isClosing = false;
+  private rebuildAttempts = 0;
+  private pendingRebuildOnSignaling = false;
+  private currentIssueSeverity: DataPlaneIssueSeverity | null = null;
+  private disconnectedSince: number | null = null;
   private reassembler = new FrameReassembler();
   private controlParser = new StreamPacketParser();
   private videoStreamParser = new StreamPacketParser();
@@ -153,17 +177,120 @@ export class WebRtcManager {
     return this.audioPlayer.isMuted();
   }
 
-  close(): void {
+  getTransportPath(): TransportPath {
+    return this.activeTransportPath;
+  }
+
+  isLanDirect(): boolean {
+    return this.activeTransportPath === "host";
+  }
+
+  getConnectionState(): RTCPeerConnectionState | "idle" {
+    return this.lastEffectiveState;
+  }
+
+  /**
+   * Returns true ONLY when the WebRTC transport is genuinely healthy (`connected`/`completed`)
+   * AND the reliable control DataChannel has not closed.
+   * Note: during ICE `disconnected`, DataChannels remain `open`, so this deliberately returns
+   * `false` for `disconnected` so recovery and unrecoverable watchdogs never bail out early.
+   */
+  isTransportHealthy(): boolean {
+    if (!this.pc || this.isClosing) return false;
+    const conn = this.pc.connectionState;
+    const ice = this.pc.iceConnectionState;
+    if (
+      conn === "disconnected" ||
+      conn === "failed" ||
+      conn === "closed" ||
+      ice === "disconnected" ||
+      ice === "failed" ||
+      ice === "closed"
+    ) {
+      return false;
+    }
+    if (this.controlChannel && this.controlChannel.readyState === "closed") {
+      return false;
+    }
+    return conn === "connected" || ice === "connected" || ice === "completed";
+  }
+
+  /**
+   * Returns true while a WebRTC session is running OR undergoing recovery
+   * (including waiting for LAN ICE self-healing while public signaling is offline).
+   */
+  isSessionActive(): boolean {
+    if (this.isClosing) return false;
+    if (this.rebuildTimeoutTimer !== null) return true;
+    return this.pc !== null && this.lastEffectiveState !== "closed";
+  }
+
+  /**
+   * Called when public signaling reconnects and the phone peer is online again.
+   * If the data plane had previously degraded while offline, kick off recovery now.
+   */
+  onSignalingAvailable(): void {
+    if (!this.pendingRebuildOnSignaling || !this.callbacks.canRenegotiateViaSignaling()) {
+      return;
+    }
+    if (this.isTransportHealthy()) {
+      this.pendingRebuildOnSignaling = false;
+      this.currentIssueSeverity = null;
+      return;
+    }
+    if (!this.pc) {
+      return;
+    }
+    const targetPc = this.pc;
+    const severity = this.currentIssueSeverity ?? "disconnected";
+    if (severity === "failed" || severity === "channel_closed") {
+      this.scheduleRebuild(FAILED_REBUILD_DELAY_MS, targetPc);
+      return;
+    }
+    const baseDelay = this.isLanDirect()
+      ? LAN_DISCONNECTED_REBUILD_DELAY_MS
+      : PUBLIC_DISCONNECTED_REBUILD_DELAY_MS;
+    const elapsed = this.disconnectedSince ? Date.now() - this.disconnectedSince : baseDelay;
+    const remaining = Math.max(0, baseDelay - elapsed);
+    this.scheduleRebuild(remaining, targetPc);
+  }
+
+  close(resetRecovery = true): void {
+    this.isClosing = true;
     if (this.statsTimer !== null) {
       clearInterval(this.statsTimer);
       this.statsTimer = null;
     }
-    if (this.iceRestartDebounceTimer !== null) {
-      clearTimeout(this.iceRestartDebounceTimer);
-      this.iceRestartDebounceTimer = null;
-    }
+    this.clearRecoveryTimers(resetRecovery);
     this.stopAudioElement();
     this.audioPlayer.release();
+    if (this.controlChannel) {
+      try {
+        this.controlChannel.onopen = null;
+        this.controlChannel.onmessage = null;
+        this.controlChannel.onclose = null;
+      } catch {
+        // ignore
+      }
+    }
+    if (this.videoChannel) {
+      try {
+        this.videoChannel.onopen = null;
+        this.videoChannel.onmessage = null;
+        this.videoChannel.onclose = null;
+      } catch {
+        // ignore
+      }
+    }
+    if (this.audioChannel) {
+      try {
+        this.audioChannel.onopen = null;
+        this.audioChannel.onmessage = null;
+        this.audioChannel.onclose = null;
+      } catch {
+        // ignore
+      }
+    }
     if (this.pc) {
       try {
         this.pc.onicecandidate = null;
@@ -187,6 +314,208 @@ export class WebRtcManager {
     this.reassembler.reset();
     this.controlParser.reset();
     this.videoStreamParser.reset();
+    if (resetRecovery) {
+      this.activeTransportPath = "unknown";
+      this.lastEffectiveState = "idle";
+      this.hasEverConnected = false;
+      this.rebuildAttempts = 0;
+      this.pendingRebuildOnSignaling = false;
+      this.currentIssueSeverity = null;
+      this.disconnectedSince = null;
+    }
+    this.isClosing = false;
+  }
+
+  private clearRecoveryTimers(clearRebuildTimeout: boolean): void {
+    if (this.iceRestartDebounceTimer !== null) {
+      clearTimeout(this.iceRestartDebounceTimer);
+      this.iceRestartDebounceTimer = null;
+    }
+    if (this.unrecoverableTimer !== null) {
+      clearTimeout(this.unrecoverableTimer);
+      this.unrecoverableTimer = null;
+      this.unrecoverableDeadline = 0;
+    }
+    if (clearRebuildTimeout && this.rebuildTimeoutTimer !== null) {
+      clearTimeout(this.rebuildTimeoutTimer);
+      this.rebuildTimeoutTimer = null;
+    }
+  }
+
+  private handleDataPlaneIssue(
+    severity: DataPlaneIssueSeverity,
+    targetPc: RTCPeerConnection,
+  ): void {
+    if (this.pc !== targetPc || this.isClosing) return;
+
+    // Escalate severity monotonically until the connection recovers
+    const isHard = severity === "failed" || severity === "channel_closed";
+    if (
+      this.currentIssueSeverity === null ||
+      (this.currentIssueSeverity === "disconnected" && isHard)
+    ) {
+      this.currentIssueSeverity = severity;
+    }
+    if (this.disconnectedSince === null) {
+      this.disconnectedSince = Date.now();
+    }
+
+    const effectiveSeverity = this.currentIssueSeverity;
+    const decision = evaluateDataPlaneRecovery({
+      severity: effectiveSeverity,
+      transportPath: this.activeTransportPath,
+      canRenegotiate: this.callbacks.canRenegotiateViaSignaling(),
+      rebuildAttempts: this.rebuildAttempts,
+    });
+
+    if (decision.kind === "fatal") {
+      this.triggerFatalDisconnect(decision.reason);
+      return;
+    }
+
+    if (decision.kind === "rebuild") {
+      this.pendingRebuildOnSignaling = false;
+      // On escalation (disconnected -> failed/channel_closed), reset debounce to shorter delay
+      if (isHard && this.iceRestartDebounceTimer !== null) {
+        clearTimeout(this.iceRestartDebounceTimer);
+        this.iceRestartDebounceTimer = null;
+      }
+      this.scheduleRebuild(decision.delayMs, targetPc);
+      // Also arm an unrecoverable safety net in case signaling drops mid-wait
+      this.ensureUnrecoverableTimer(
+        isHard
+          ? UNRECOVERABLE_FAILED_OFFLINE_MS + decision.delayMs
+          : UNRECOVERABLE_DISCONNECTED_MS,
+        targetPc,
+      );
+      return;
+    }
+
+    // wait_local_recovery: NEVER destroy the PeerConnection while signaling is offline;
+    // let ICE self-heal locally on LAN and only exit once truly unrecoverable.
+    this.pendingRebuildOnSignaling = decision.waitForSignaling;
+    if (this.iceRestartDebounceTimer !== null) {
+      clearTimeout(this.iceRestartDebounceTimer);
+      this.iceRestartDebounceTimer = null;
+    }
+    this.ensureUnrecoverableTimer(decision.fatalAfterMs, targetPc);
+  }
+
+  private scheduleRebuild(delayMs: number, targetPc: RTCPeerConnection): void {
+    if (this.iceRestartDebounceTimer !== null) {
+      clearTimeout(this.iceRestartDebounceTimer);
+      this.iceRestartDebounceTimer = null;
+    }
+    this.iceRestartDebounceTimer = window.setTimeout(() => {
+      this.iceRestartDebounceTimer = null;
+      if (this.pc !== targetPc || this.isClosing) return;
+      if (this.isTransportHealthy()) return;
+
+      // Re-verify signaling right before tearing down PC so we NEVER suicide a LAN PC
+      // if public internet dropped during the debounce window!
+      if (!this.callbacks.canRenegotiateViaSignaling()) {
+        this.pendingRebuildOnSignaling = true;
+        const isHard =
+          this.currentIssueSeverity === "failed" ||
+          this.currentIssueSeverity === "channel_closed";
+        const elapsed = this.disconnectedSince
+          ? Date.now() - this.disconnectedSince
+          : 0;
+        const remaining = isHard
+          ? UNRECOVERABLE_FAILED_OFFLINE_MS
+          : Math.max(1000, UNRECOVERABLE_DISCONNECTED_MS - elapsed);
+        this.ensureUnrecoverableTimer(remaining, targetPc);
+        return;
+      }
+
+      this.rebuildPeerConnection();
+    }, delayMs);
+  }
+
+  private ensureUnrecoverableTimer(
+    delayMs: number,
+    targetPc: RTCPeerConnection,
+  ): void {
+    const newDeadline = Date.now() + delayMs;
+    if (
+      this.unrecoverableTimer !== null &&
+      this.unrecoverableDeadline > 0 &&
+      this.unrecoverableDeadline <= newDeadline
+    ) {
+      return;
+    }
+    if (this.unrecoverableTimer !== null) {
+      clearTimeout(this.unrecoverableTimer);
+    }
+    this.unrecoverableDeadline = newDeadline;
+    this.unrecoverableTimer = window.setTimeout(() => {
+      this.unrecoverableTimer = null;
+      this.unrecoverableDeadline = 0;
+      if (this.pc !== targetPc || this.isClosing) return;
+      if (this.isTransportHealthy()) return;
+
+      // Last chance: if signaling recovered before the deadline and retries remain, try rebuild
+      if (
+        this.callbacks.canRenegotiateViaSignaling() &&
+        this.rebuildAttempts < MAX_CONSECUTIVE_REBUILDS
+      ) {
+        this.rebuildPeerConnection();
+        return;
+      }
+
+      const reason = this.isLanDirect()
+        ? "LAN 直连数据通道已中断且无法恢复，已退出投屏"
+        : "投屏数据连接已断开且无法恢复，已退出投屏";
+      this.triggerFatalDisconnect(reason);
+    }, delayMs);
+  }
+
+  private rebuildPeerConnection(): void {
+    if (this.isClosing) return;
+    if (this.rebuildAttempts >= MAX_CONSECUTIVE_REBUILDS) {
+      this.triggerFatalDisconnect("投屏数据连接多次恢复失败，已退出投屏");
+      return;
+    }
+    if (!this.callbacks.canRenegotiateViaSignaling()) {
+      this.pendingRebuildOnSignaling = true;
+      return;
+    }
+
+    this.rebuildAttempts++;
+    this.pendingRebuildOnSignaling = false;
+    this.close(false);
+
+    const sent = this.signaling.send({
+      type: "cmd",
+      cmdType: "startOffer",
+      payload: { iceRestart: false },
+    });
+    if (!sent) {
+      this.triggerFatalDisconnect("投屏数据连接中断，且信令不可用无法重连");
+      return;
+    }
+
+    if (this.rebuildTimeoutTimer !== null) {
+      clearTimeout(this.rebuildTimeoutTimer);
+    }
+    this.rebuildTimeoutTimer = window.setTimeout(() => {
+      this.rebuildTimeoutTimer = null;
+      if (this.isClosing || this.isTransportHealthy()) return;
+      if (
+        this.callbacks.canRenegotiateViaSignaling() &&
+        this.rebuildAttempts < MAX_CONSECUTIVE_REBUILDS
+      ) {
+        this.rebuildPeerConnection();
+      } else {
+        this.triggerFatalDisconnect("投屏数据连接重建超时且无法恢复，已退出投屏");
+      }
+    }, REBUILD_TIMEOUT_MS);
+  }
+
+  private triggerFatalDisconnect(reason: string): void {
+    if (this.isClosing) return;
+    this.close(true);
+    this.callbacks.onFatalDisconnect(reason);
   }
 
   private async handleOffer(remoteSdp: string): Promise<void> {
@@ -211,7 +540,9 @@ export class WebRtcManager {
       }
     }
 
-    this.close();
+    this.close(false);
+    this.activeTransportPath = "unknown";
+    this.lastEffectiveState = "connecting";
 
     // Unmask browser mDNS (*.local) host candidates so Android native WebRTC can
     // connect directly over LAN (<5ms) whenever on the same Wi-Fi/hotspot, while
@@ -265,42 +596,37 @@ export class WebRtcManager {
     };
 
     const handleState = () => {
+      if (this.pc !== pc || this.isClosing) return;
       const conn = pc.connectionState;
       const ice = pc.iceConnectionState;
-      this.callbacks.onConnectionStateChange(conn);
 
-      if (conn === "connected" || ice === "connected" || ice === "completed") {
-        if (this.iceRestartDebounceTimer !== null) {
-          clearTimeout(this.iceRestartDebounceTimer);
-          this.iceRestartDebounceTimer = null;
-        }
-        this.startStatsLoop();
+      if (conn === "failed" || ice === "failed" || conn === "closed") {
+        const reported: RTCPeerConnectionState =
+          conn === "closed" ? "closed" : "failed";
+        this.lastEffectiveState = reported;
+        this.callbacks.onConnectionStateChange(reported);
+        this.handleDataPlaneIssue("failed", pc);
+      } else if (conn === "disconnected" || ice === "disconnected") {
+        this.lastEffectiveState = "disconnected";
+        this.callbacks.onConnectionStateChange("disconnected");
+        this.handleDataPlaneIssue("disconnected", pc);
       } else if (
-        conn === "failed" ||
-        ice === "failed" ||
-        conn === "disconnected" ||
-        ice === "disconnected"
+        conn === "connected" ||
+        ice === "connected" ||
+        ice === "completed"
       ) {
-        const delayMs = conn === "failed" || ice === "failed" ? 2000 : 5000;
-        if (this.iceRestartDebounceTimer === null) {
-          this.iceRestartDebounceTimer = window.setTimeout(() => {
-            this.iceRestartDebounceTimer = null;
-            if (
-              this.pc === pc &&
-              pc.connectionState !== "connected" &&
-              pc.iceConnectionState !== "connected" &&
-              pc.iceConnectionState !== "completed"
-            ) {
-              // Full clean PC rebuild so deadlocked/stale ICE state recovers reliably
-              this.close();
-              this.signaling.send({
-                type: "cmd",
-                cmdType: "startOffer",
-                payload: { iceRestart: false },
-              });
-            }
-          }, delayMs);
-        }
+        this.lastEffectiveState = "connected";
+        this.hasEverConnected = true;
+        this.rebuildAttempts = 0;
+        this.pendingRebuildOnSignaling = false;
+        this.currentIssueSeverity = null;
+        this.disconnectedSince = null;
+        this.clearRecoveryTimers(true);
+        this.callbacks.onConnectionStateChange("connected");
+        this.startStatsLoop();
+      } else {
+        this.lastEffectiveState = conn;
+        this.callbacks.onConnectionStateChange(conn);
       }
     };
 
@@ -372,6 +698,12 @@ export class WebRtcManager {
     if (channel.label === "controlChannel") {
       this.controlChannel = channel;
       channel.onopen = () => this.checkChannelsReady();
+      channel.onclose = () => {
+        if (this.controlChannel !== channel || this.isClosing) return;
+        if (this.hasEverConnected && this.pc) {
+          this.handleDataPlaneIssue("channel_closed", this.pc);
+        }
+      };
       channel.onmessage = (ev) => {
         const bytes = new Uint8Array(ev.data as ArrayBuffer);
         const packets = this.controlParser.push(bytes);
@@ -574,6 +906,8 @@ export class WebRtcManager {
       } else if (localType === "host" || remoteType === "host") {
         transportPath = "host";
       }
+
+      this.activeTransportPath = transportPath;
 
       const rttSec = Number(selectedPair?.["currentRoundTripTime"] ?? 0);
       const rttMs = Math.round(rttSec * 1000);

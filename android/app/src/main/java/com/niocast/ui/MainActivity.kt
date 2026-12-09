@@ -500,7 +500,13 @@ private fun CastHomeScreen() {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("3. 公网连接状态", style = MaterialTheme.typography.titleMedium)
                 Text("信令：${serviceState.signalingStatus}")
-                Text("WebRTC：${serviceState.webrtcState}")
+                val pathSuffix = when (serviceState.transportPath) {
+                    "host" -> "（LAN 直连）"
+                    "srflx", "prflx" -> "（公网 P2P）"
+                    "relay" -> "（TURN 中继）"
+                    else -> ""
+                }
+                Text("WebRTC：${serviceState.webrtcState}$pathSuffix")
                 Text("TURN 中继：${serviceState.turnProvider}")
                 if (!serviceState.lastError.isNullOrBlank()) {
                     Text("错误：${serviceState.lastError}", color = MaterialTheme.colorScheme.error)

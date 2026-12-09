@@ -103,14 +103,33 @@ export class SignalingClient {
   private ws: WebSocket | null = null;
   private heartbeatTimer: number | null = null;
   private reconnectTimer: number | null = null;
+  private reconnectAttempt = 0;
   private roomId = "";
   private deviceName = "Web";
   private passcode = "";
   private shouldReconnect = false;
+  private readonly clientId: string;
   private readonly events: SignalingEvents;
+  private readonly onBrowserOnline = (): void => {
+    if (!this.shouldReconnect || !this.roomId) return;
+    if (
+      this.ws &&
+      (this.ws.readyState === WebSocket.OPEN ||
+        this.ws.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+    this.reconnectAttempt = 0;
+    this.stopTimers();
+    this.openSocket(false);
+  };
 
   constructor(events: SignalingEvents) {
     this.events = events;
+    this.clientId =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `web_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`;
   }
 
   connect(
@@ -124,19 +143,31 @@ export class SignalingClient {
     this.deviceName = deviceName;
     this.passcode = passcode;
     this.shouldReconnect = true;
+    this.reconnectAttempt = 0;
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", this.onBrowserOnline);
+    }
     this.openSocket(takeover);
   }
 
   disconnect(): void {
     this.shouldReconnect = false;
+    this.reconnectAttempt = 0;
     this.stopTimers();
-    if (this.ws) {
+    if (typeof window !== "undefined") {
+      window.removeEventListener("online", this.onBrowserOnline);
+    }
+    const oldWs = this.ws;
+    this.ws = null;
+    if (oldWs) {
       try {
-        this.ws.close(1000, "client_disconnect");
+        oldWs.onopen = null;
+        oldWs.onmessage = null;
+        oldWs.onclose = null;
+        oldWs.close(1000, "client_disconnect");
       } catch {
         // ignore
       }
-      this.ws = null;
     }
   }
 
@@ -159,6 +190,7 @@ export class SignalingClient {
     const params = new URLSearchParams({
       role: "web",
       name: this.deviceName,
+      clientId: this.clientId,
     });
     if (this.passcode) params.set("passcode", this.passcode);
     if (takeover) params.set("takeover", "1");
@@ -171,11 +203,14 @@ export class SignalingClient {
     this.ws = ws;
 
     ws.onopen = () => {
+      if (this.ws !== ws) return;
+      this.reconnectAttempt = 0;
       this.startHeartbeat();
       this.events.onOpen?.();
     };
 
     ws.onmessage = (ev) => {
+      if (this.ws !== ws) return;
       try {
         const msg = JSON.parse(String(ev.data)) as SignalingMessage;
         this.events.onMessage(msg);
@@ -185,13 +220,22 @@ export class SignalingClient {
     };
 
     ws.onclose = (ev) => {
+      if (this.ws !== ws) return;
+      this.ws = null;
       this.stopTimers();
+      if (ev.code === 4003) {
+        return;
+      }
       this.events.onClose?.(ev.code, ev.reason);
       // Do not auto-reconnect when occupied (4001) or superseded (4002)
       if (this.shouldReconnect && ev.code !== 4001 && ev.code !== 4002) {
+        const delays = [2500, 5000, 8000, 10000];
+        const delayMs =
+          delays[Math.min(this.reconnectAttempt, delays.length - 1)];
+        this.reconnectAttempt++;
         this.reconnectTimer = window.setTimeout(() => {
           if (this.shouldReconnect) this.openSocket(false);
-        }, 2500);
+        }, delayMs);
       }
     };
   }

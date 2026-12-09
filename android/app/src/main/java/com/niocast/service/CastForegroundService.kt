@@ -29,10 +29,13 @@ import com.niocast.signaling.EdgeSignalingClient
 import com.niocast.signaling.SignalingListener
 import com.niocast.webrtc.WebRtcCastListener
 import com.niocast.webrtc.WebRtcCastManager
+import com.niocast.webrtc.WebRtcSessionPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -45,6 +48,7 @@ data class CastServiceState(
     val roomId: String = "",
     val signalingStatus: String = "未连接",
     val webrtcState: String = "IDLE",
+    val transportPath: String = "unknown",
     val turnProvider: String = "-",
     val audioToWeb: Boolean = true,
     val activation: ActivationSnapshot? = null,
@@ -81,6 +85,9 @@ class CastForegroundService : Service(), SignalingListener, WebRtcCastListener {
 
     @Volatile
     private var daemonSocket: Socket? = null
+    @Volatile
+    private var stopping: Boolean = false
+    private var pendingStopJob: Job? = null
     private val daemonWriteExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -98,8 +105,23 @@ class CastForegroundService : Service(), SignalingListener, WebRtcCastListener {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopCastingInternal()
-                stopSelf()
+                if (!stopping) {
+                    stopping = true
+                    val sentOverDc = notifyRemoteStopCasting("phone_user_stop")
+                    if (sentOverDc) {
+                        pendingStopJob?.cancel()
+                        pendingStopJob = scope.launch {
+                            delay(80)
+                            if (stopping) {
+                                stopCastingInternal(notifyRemote = false)
+                                stopSelf()
+                            }
+                        }
+                    } else {
+                        stopCastingInternal(notifyRemote = false)
+                        stopSelf()
+                    }
+                }
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_AUDIO_ROUTE -> {
@@ -134,13 +156,18 @@ class CastForegroundService : Service(), SignalingListener, WebRtcCastListener {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        stopCastingInternal()
+        stopCastingInternal(notifyRemote = !stopping)
+        webrtc.shutdown()
+        signaling.shutdown()
         daemonWriteExecutor.shutdownNow()
         scope.cancel()
         super.onDestroy()
     }
 
     private fun connectRoom(serverUrl: String, roomId: String, passcode: String) {
+        stopping = false
+        pendingStopJob?.cancel()
+        pendingStopJob = null
         scope.launch {
             val act = privilege.probeActivation()
             _state.value = _state.value.copy(
@@ -156,10 +183,27 @@ class CastForegroundService : Service(), SignalingListener, WebRtcCastListener {
         }
     }
 
-    private fun stopCastingInternal() {
-        try {
-            signaling.sendCmd("stopCasting", JSONObject().put("reason", "phone_user_stop"))
+    private fun notifyRemoteStopCasting(reason: String): Boolean {
+        val sentOverDc = try {
+            webrtc.sendControlJson(
+                JSONObject().apply {
+                    put("type", CtrlCmd.STOP_CASTING)
+                    put("reason", reason)
+                },
+            )
         } catch (_: Throwable) {
+            false
+        }
+        try {
+            signaling.sendCmd("stopCasting", JSONObject().put("reason", reason))
+        } catch (_: Throwable) {
+        }
+        return sentOverDc
+    }
+
+    private fun stopCastingInternal(notifyRemote: Boolean = true) {
+        if (notifyRemote) {
+            notifyRemoteStopCasting("phone_user_stop")
         }
         webrtc.close()
         closeDaemonSocket()
@@ -275,6 +319,8 @@ class CastForegroundService : Service(), SignalingListener, WebRtcCastListener {
             val act = privilege.probeActivation()
             _state.value = _state.value.copy(
                 signalingStatus = "已连接房间 $roomId",
+                webrtcState = webrtc.currentDisplayState(),
+                transportPath = webrtc.getTransportPath(),
                 activation = act,
             )
             signaling.sendCmd("activationStatus", act.toJson())
@@ -282,10 +328,18 @@ class CastForegroundService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     override fun onSignalingDisconnected(reason: String) {
-        Log.w("NioCastSvc", "Signaling disconnected: $reason")
+        Log.w("NioCastSvc", "Signaling disconnected: $reason (dataPlaneActive=${webrtc.isDataPlaneActive()}, path=${webrtc.getTransportPath()})")
+        // NEVER overwrite `webrtcState` on signaling drops — WebRTC LAN/P2P data plane is independent!
+        val statusText = when {
+            webrtc.isDataPlaneActive() && webrtc.isLanDirect() ->
+                "公网信令断开（LAN 直连运行中，后台重连…）"
+            webrtc.isDataPlaneActive() ->
+                "公网信令断开（投屏运行中，后台重连…）"
+            else ->
+                "信令断开（重连中）: $reason"
+        }
         _state.value = _state.value.copy(
-            signalingStatus = "信令断开: $reason",
-            webrtcState = "DISCONNECTED",
+            signalingStatus = statusText,
         )
     }
 
@@ -294,6 +348,10 @@ class CastForegroundService : Service(), SignalingListener, WebRtcCastListener {
         if (role == "web") {
             scope.launch {
                 val act = privilege.probeActivation()
+                _state.value = _state.value.copy(
+                    signalingStatus = "已连接房间 ${_state.value.roomId}",
+                    activation = act,
+                )
                 signaling.sendCmd("activationStatus", act.toJson())
             }
         }
@@ -302,9 +360,29 @@ class CastForegroundService : Service(), SignalingListener, WebRtcCastListener {
     override fun onPeerLeft(role: String, name: String) {
         Log.w("NioCastSvc", "Peer left: role=$role name=$name")
         if (role == "web") {
+            if (WebRtcSessionPolicy.shouldIgnoreSignalingPeerLeft(
+                    hasPeerConnection = webrtc.hasPeerConnection(),
+                    effectiveWebRtcState = webrtc.currentDisplayState(),
+                )
+            ) {
+                Log.i(
+                    "NioCastSvc",
+                    "Ignoring signaling peerLeft(web): WebRTC data plane still active (state=${webrtc.currentDisplayState()}, path=${webrtc.getTransportPath()})",
+                )
+                val statusText = if (webrtc.isLanDirect()) {
+                    "对端信令离线（LAN 直连不受影响）"
+                } else {
+                    "对端信令离线（投屏保持运行）"
+                }
+                _state.value = _state.value.copy(signalingStatus = statusText)
+                return
+            }
             webrtc.close()
             closeDaemonSocket()
-            _state.value = _state.value.copy(webrtcState = "IDLE")
+            _state.value = _state.value.copy(
+                webrtcState = "IDLE",
+                transportPath = "unknown",
+            )
         }
     }
 
@@ -339,7 +417,11 @@ class CastForegroundService : Service(), SignalingListener, WebRtcCastListener {
             "stopCasting" -> {
                 webrtc.close()
                 closeDaemonSocket()
-                _state.value = _state.value.copy(webrtcState = "IDLE")
+                _state.value = _state.value.copy(
+                    webrtcState = "IDLE",
+                    transportPath = "unknown",
+                    lastError = null,
+                )
             }
         }
     }
@@ -347,7 +429,25 @@ class CastForegroundService : Service(), SignalingListener, WebRtcCastListener {
     // --- WebRtcCastListener ---
 
     override fun onConnectionState(state: String) {
-        _state.value = _state.value.copy(webrtcState = state)
+        _state.value = _state.value.copy(
+            webrtcState = state,
+            lastError = if (state == "CONNECTED") null else _state.value.lastError,
+        )
+    }
+
+    override fun onTransportPathChanged(path: String) {
+        _state.value = _state.value.copy(transportPath = path)
+    }
+
+    override fun onDataPlaneFailed(reason: String) {
+        Log.w("NioCastSvc", "WebRTC data plane unrecoverable: $reason")
+        webrtc.close()
+        closeDaemonSocket()
+        _state.value = _state.value.copy(
+            webrtcState = "IDLE",
+            transportPath = "unknown",
+            lastError = reason,
+        )
     }
 
     override fun onTurnProviderResolved(provider: String, hasTurn: Boolean) {
@@ -381,6 +481,26 @@ class CastForegroundService : Service(), SignalingListener, WebRtcCastListener {
             CtrlCmd.AUDIO_ROUTE -> {
                 val toWeb = json.optString("target", "web") != "phone"
                 setAudioRoute(audioToWeb = toWeb, notifyWeb = false)
+            }
+            CtrlCmd.STOP_CASTING -> {
+                Log.i("NioCastSvc", "Received STOP_CASTING over WebRTC DataChannel")
+                // Close WebRTC off the native signaling_thread callback to avoid re-entrant close races
+                scope.launch {
+                    webrtc.close()
+                    closeDaemonSocket()
+                    _state.value = _state.value.copy(
+                        webrtcState = "IDLE",
+                        transportPath = "unknown",
+                        lastError = null,
+                    )
+                }
+            }
+            CtrlCmd.BITRATE_CONTROL -> {
+                val tp = json.optString("transportPath", "")
+                if (tp.isNotBlank()) {
+                    webrtc.updateTransportPath(tp)
+                }
+                forwardControlToDaemon(json)
             }
             else -> forwardControlToDaemon(json)
         }
