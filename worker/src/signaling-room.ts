@@ -1,0 +1,222 @@
+import { DurableObject } from "cloudflare:workers";
+import type { PeerRole, SignalingMessage } from "@niocast/shared";
+import type { Env } from "./env.ts";
+
+interface SocketAttachment {
+  peerId: string;
+  role: PeerRole;
+  name: string;
+  roomId: string;
+  connectedAt: number;
+}
+
+/**
+ * One Durable Object per casting room (`env.SIGNALING_ROOM.getByName(roomId)`).
+ * Uses the WebSocket Hibernation API so idle connections incur minimal cost,
+ * while reliably relaying WebRTC offers, answers, ALL ICE candidates
+ * (host / srflx / TURN relay), and control/activation status messages.
+ */
+export class SignalingRoom extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.blockConcurrencyWhile(async () => {
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS room_meta (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          room_id TEXT NOT NULL,
+          last_active_at INTEGER NOT NULL
+        )
+      `);
+    });
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return Response.json(
+        { error: "Expected WebSocket upgrade" },
+        { status: 426 },
+      );
+    }
+
+    const url = new URL(request.url);
+    const roomId = url.searchParams.get("roomId") || "default";
+    const roleParam = url.searchParams.get("role");
+    const role: PeerRole = roleParam === "phone" ? "phone" : "web";
+    const name = (url.searchParams.get("name") || role).slice(0, 64);
+    const forceTakeover = url.searchParams.get("takeover") === "1";
+
+    this.ctx.storage.sql.exec(
+      `INSERT OR REPLACE INTO room_meta (id, room_id, last_active_at) VALUES (1, ?, ?)`,
+      roomId,
+      Date.now(),
+    );
+
+    const existingSameRole = this.ctx.getWebSockets(role);
+
+    // Handle single-active-web occupancy unless forceTakeover is set
+    if (role === "web" && existingSameRole.length > 0 && !forceTakeover) {
+      const activeAttachment = this.getAttachment(existingSameRole[0]);
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      server.accept();
+      this.sendJson(server, {
+        type: "web:occupied",
+        activeName: activeAttachment?.name ?? "另一个网页端",
+      });
+      server.close(4001, "web_occupied");
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    // Supersede existing peers of the same role (e.g. phone reconnect or web takeover)
+    for (const oldWs of existingSameRole) {
+      if (role === "web") {
+        this.sendJson(oldWs, { type: "web:superseded", reason: "switched" });
+      }
+      try {
+        oldWs.close(4002, "superseded");
+      } catch {
+        // ignore already-closed socket
+      }
+    }
+
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    const peerId = crypto.randomUUID();
+    const attachment: SocketAttachment = {
+      peerId,
+      role,
+      name,
+      roomId,
+      connectedAt: Date.now(),
+    };
+
+    this.ctx.acceptWebSocket(server, [role, peerId]);
+    server.serializeAttachment(attachment);
+
+    const allSockets = this.ctx.getWebSockets();
+    const peers = allSockets
+      .map((ws) => this.getAttachment(ws))
+      .filter((a): a is SocketAttachment => a !== null)
+      .map((a) => ({ role: a.role, name: a.name }));
+
+    this.sendJson(server, {
+      type: "roomJoined",
+      roomId,
+      role,
+      peerId,
+      peers,
+    });
+
+    // Notify opposite-role peer(s)
+    const oppositeRole: PeerRole = role === "web" ? "phone" : "web";
+    for (const peerWs of this.ctx.getWebSockets(oppositeRole)) {
+      this.sendJson(peerWs, {
+        type: "peerJoined",
+        role,
+        name,
+        roomSize: allSockets.length,
+      });
+    }
+
+    console.log(
+      JSON.stringify({
+        event: "ws_joined",
+        roomId,
+        role,
+        peerId,
+        roomSize: allSockets.length,
+      }),
+    );
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  override async webSocketMessage(
+    ws: WebSocket,
+    raw: string | ArrayBuffer,
+  ): Promise<void> {
+    const sender = this.getAttachment(ws);
+    if (!sender) return;
+
+    const text =
+      typeof raw === "string" ? raw : new TextDecoder().decode(raw);
+    let msg: SignalingMessage;
+    try {
+      msg = JSON.parse(text) as SignalingMessage;
+    } catch {
+      this.sendJson(ws, {
+        type: "error",
+        code: "INVALID_JSON",
+        message: "Malformed signaling JSON",
+      });
+      return;
+    }
+
+    if (msg.type === "ping") {
+      this.sendJson(ws, { type: "pong", ts: msg.ts ?? Date.now() });
+      return;
+    }
+
+    // Relay signal (offer / answer / candidate) and cmd messages to the opposite peer
+    if (msg.type === "signal" || msg.type === "cmd") {
+      const targetRole: PeerRole = sender.role === "web" ? "phone" : "web";
+      const outbound: SignalingMessage = {
+        ...msg,
+        role: sender.role,
+      };
+      const targets = this.ctx.getWebSockets(targetRole);
+      for (const target of targets) {
+        this.sendJson(target, outbound);
+      }
+      return;
+    }
+
+    if (msg.type === "web:takeover-request" && sender.role === "web") {
+      for (const phoneWs of this.ctx.getWebSockets("phone")) {
+        this.sendJson(phoneWs, msg);
+      }
+    }
+  }
+
+  override async webSocketClose(ws: WebSocket): Promise<void> {
+    this.notifyPeerLeft(ws);
+  }
+
+  override async webSocketError(ws: WebSocket): Promise<void> {
+    this.notifyPeerLeft(ws);
+  }
+
+  private notifyPeerLeft(ws: WebSocket): void {
+    const att = this.getAttachment(ws);
+    if (!att) return;
+    const remaining = this.ctx.getWebSockets().filter((s) => s !== ws);
+    const oppositeRole: PeerRole = att.role === "web" ? "phone" : "web";
+    for (const target of remaining) {
+      const targetAtt = this.getAttachment(target);
+      if (targetAtt?.role === oppositeRole) {
+        this.sendJson(target, {
+          type: "peerLeft",
+          role: att.role,
+          name: att.name,
+          roomSize: remaining.length,
+        });
+      }
+    }
+  }
+
+  private getAttachment(ws: WebSocket): SocketAttachment | null {
+    try {
+      return (ws.deserializeAttachment() as SocketAttachment | null) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private sendJson(ws: WebSocket, msg: SignalingMessage): void {
+    try {
+      ws.send(JSON.stringify(msg));
+    } catch {
+      // ignore send failures on closing sockets
+    }
+  }
+}

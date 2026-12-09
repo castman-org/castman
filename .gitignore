@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+.wrangler/
+
+# Build outputs
+dist/
+build/
+*.tsbuildinfo
+*.log
+
+# Secrets & local env
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
+.env.*
+!.env.example
+keystore.properties
+android/keystore/
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+
+# Android / Gradle
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/app/build/
+android/daemon/build/
+android/build/
+*.apk
+*.aab
+*.iml
+.idea/
+
+# OS
+.DS_Store

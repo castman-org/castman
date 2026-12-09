@@ -1,0 +1,132 @@
+import java.util.Properties
+
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+val keystorePropsFile = rootProject.file("keystore/keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.exists()) {
+        keystorePropsFile.inputStream().use { load(it) }
+    }
+}
+
+fun resolveConfig(name: String, defaultValue: String = ""): String {
+    return (project.findProperty(name) as? String)
+        ?: System.getenv(name)
+        ?: keystoreProps.getProperty(name)
+        ?: defaultValue
+}
+
+val releaseStorePath = resolveConfig("ANDROID_KEYSTORE_PATH")
+val releaseStoreFile = if (releaseStorePath.isNotBlank()) {
+    val f = file(releaseStorePath)
+    if (f.isAbsolute) f else rootProject.file(releaseStorePath)
+} else {
+    rootProject.file("keystore/release.jks")
+}
+val releaseStorePassword = resolveConfig("ANDROID_KEYSTORE_PASSWORD")
+val releaseKeyAlias = resolveConfig("ANDROID_KEY_ALIAS")
+val releaseKeyPassword = resolveConfig("ANDROID_KEY_PASSWORD")
+val hasReleaseSigning = releaseStoreFile.exists() &&
+    releaseStorePassword.isNotBlank() &&
+    releaseKeyAlias.isNotBlank() &&
+    releaseKeyPassword.isNotBlank()
+
+val defaultServerUrl = resolveConfig("DEFAULT_SERVER_URL").trim().trimEnd('/')
+val appVersionCode = resolveConfig("APP_VERSION_CODE", "1").toIntOrNull() ?: 1
+val appVersionName = resolveConfig("APP_VERSION_NAME", "1.0.0").ifBlank { "1.0.0" }
+
+android {
+    namespace = "com.niocast"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.niocast.cloud"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = appVersionCode
+        versionName = appVersionName
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+
+        buildConfigField(
+            "String",
+            "DEFAULT_SERVER_URL",
+            "\"${defaultServerUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"",
+        )
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+}
+
+dependencies {
+    // Core & Compose
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation("androidx.activity:activity-compose:1.10.1")
+    implementation(platform("androidx.compose:compose-bom:2025.02.00"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.material3:material3")
+
+    // Coroutines & Networking (Cloudflare Worker WebSocket + REST)
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // WebRTC Android SDK (supports STUN + Cloudflare TURN UDP/TCP/TLS + Opus Audio + DataChannel)
+    implementation("io.getstream:stream-webrtc-android:1.3.8")
+
+    // Conscrypt for TLSv1.3 exportKeyingMaterial (Android 11+ Wireless Debugging pairing, 16KB-aligned)
+    implementation("org.conscrypt:conscrypt-android:2.10.0")
+
+    // QR Code Scanner (ZXing Embedded)
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+
+    testImplementation("junit:junit:4.13.2")
+}

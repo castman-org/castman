@@ -1,0 +1,1253 @@
+import "./styles/main.css";
+import QRCode from "qrcode";
+import {
+  CTRL_CMD,
+  DISPLAY_NAMES,
+  LAUNCHER_PKG,
+  type ActivationStatusPayload,
+  type AppInfo,
+  type ControlMessage,
+  type QualityPreset,
+  type SignalingMessage,
+} from "@niocast/shared";
+import {
+  ALPHA_INDEX_LETTERS,
+  groupAppsAlphabetically,
+} from "./core/appSort.ts";
+import { DisplaySlot } from "./core/displaySlot.ts";
+import { AppIconCache } from "./core/iconCache.ts";
+import { SteeringWheelMediaController } from "./core/mediaKey.ts";
+import {
+  EdgeApiClient,
+  SignalingClient,
+  type LatestApkInfo,
+} from "./core/signaling.ts";
+import {
+  getDeviceLabel,
+  initAutoTheme,
+  setupCarFullscreenBanner,
+} from "./core/themeAndEnv.ts";
+import { WebRtcManager, type TransportDiagnostics } from "./core/webrtc.ts";
+
+const $ = <T extends HTMLElement>(id: string): T =>
+  document.getElementById(id) as T;
+
+const api = new EdgeApiClient();
+const iconCache = new AppIconCache();
+const themeCtrl = initAutoTheme();
+
+// UI elements
+const connDot = $<HTMLElement>("conn-dot");
+const connStatus = $<HTMLElement>("conn-status");
+const transportBadge = $<HTMLElement>("transport-badge");
+const metricsBadge = $<HTMLElement>("metrics-badge");
+const qualitySelect = $<HTMLSelectElement>("quality-select");
+const btnAudioRoute = $<HTMLButtonElement>("btn-audio-route");
+const btnMuteAudio = $<HTMLButtonElement>("btn-mute-audio");
+const btnStopCast = $<HTMLButtonElement>("btn-stop-cast");
+const pairingView = $<HTMLElement>("pairing-view");
+const castView = $<HTMLElement>("cast-view");
+const slotsWrapper = $<HTMLElement>("slots-wrapper");
+const qrBox = $<HTMLElement>("qr-box");
+const pairCodeEl = $<HTMLElement>("pair-code");
+const manualRoomInput = $<HTMLInputElement>("manual-room-input");
+const passcodeRow = $<HTMLElement>("passcode-row");
+const passcodeInput = $<HTMLInputElement>("passcode-input");
+const phoneStatusBox = $<HTMLElement>("phone-status-box");
+const phoneStatusTitle = $<HTMLElement>("phone-status-title");
+const phoneStatusDesc = $<HTMLElement>("phone-status-desc");
+const btnStartCast = $<HTMLButtonElement>("btn-start-cast");
+const btnTakeover = $<HTMLButtonElement>("btn-takeover");
+const appsGrid = $<HTMLElement>("apps-grid");
+const appsAlphaIndex = $<HTMLElement>("apps-alpha-index");
+const appsAlphaBubble = $<HTMLElement>("apps-alpha-bubble");
+const appsSearchInput = $<HTMLInputElement>("apps-search-input");
+const sidebarPinned = $<HTMLElement>("sidebar-pinned");
+const toastContainer = $<HTMLElement>("toast-container");
+
+// Application state
+let currentRoomId = "";
+let pairingPollTimer: number | null = null;
+let phoneOnline = false;
+let phoneScreenOn = true;
+let audioRouteTarget: "web" | "phone" = "web";
+let phoneActivation: ActivationStatusPayload | null = null;
+let allApps: AppInfo[] = [];
+const PINNED_STORAGE_KEY = "niocast_pinned_apps";
+const RECENT_STORAGE_KEY = "niocast_recent_apps";
+const MAX_RECENT_APPS = 5;
+const DEFAULT_PINNED_APPS = [
+  "com.autonavi.minimap",
+  "com.netease.cloudmusic",
+  "com.ss.android.ugc.aweme",
+  "com.tencent.mm",
+];
+
+function loadStringArray(key: string, fallback: string[]): string[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return [...fallback];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((x): x is string => typeof x === "string" && x.length > 0);
+    }
+  } catch {
+    // ignore malformed storage
+  }
+  return [...fallback];
+}
+
+let pinnedPackages: string[] = loadStringArray(PINNED_STORAGE_KEY, DEFAULT_PINNED_APPS);
+let recentPackages: string[] = loadStringArray(RECENT_STORAGE_KEY, []);
+const requestedIcons = new Set<string>();
+let slots: DisplaySlot[] = [];
+
+function saveDockPrefs(): void {
+  try {
+    localStorage.setItem(PINNED_STORAGE_KEY, JSON.stringify(pinnedPackages));
+    localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(recentPackages));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function recordRecentApp(pkg: string): void {
+  if (!pkg || pkg === LAUNCHER_PKG) return;
+  recentPackages = [pkg, ...recentPackages.filter((p) => p !== pkg)].slice(0, 12);
+  saveDockPrefs();
+  renderSidebarPinned();
+}
+
+function togglePinApp(pkg: string, label?: string): void {
+  if (!pkg || pkg === LAUNCHER_PKG) return;
+  const idx = pinnedPackages.indexOf(pkg);
+  if (idx >= 0) {
+    pinnedPackages.splice(idx, 1);
+    showToast(`已取消固定「${label ?? pkg}」`, "info");
+  } else {
+    pinnedPackages.push(pkg);
+    showToast(`已固定「${label ?? pkg}」到左侧 Dock`, "success");
+  }
+  saveDockPrefs();
+  renderSidebarPinned();
+  if ($<HTMLElement>("apps-modal").style.display !== "none") {
+    renderAppsGrid();
+  }
+}
+
+function showToast(
+  message: string,
+  kind: "info" | "success" | "warn" | "error" = "info",
+): void {
+  const el = document.createElement("div");
+  el.className = `toast ${kind}`;
+  el.textContent = message;
+  toastContainer.appendChild(el);
+  window.setTimeout(() => el.remove(), 4500);
+}
+
+function setConnectionIndicator(
+  state: "idle" | "connecting" | "online" | "error",
+  text: string,
+): void {
+  connDot.className = `status-dot ${state === "idle" ? "" : state}`;
+  connStatus.textContent = text;
+}
+
+const signaling = new SignalingClient({
+  onOpen: () => {
+    setConnectionIndicator("connecting", `信令已连接 · 房间 ${currentRoomId}`);
+    $<HTMLElement>("diag-room").textContent = currentRoomId;
+  },
+  onClose: (code) => {
+    if (code === 4001) {
+      setConnectionIndicator("error", "房间已被另一个网页占用");
+      phoneStatusBox.style.display = "block";
+      phoneStatusTitle.textContent = "已有其他车机/电脑在投屏";
+      phoneStatusDesc.textContent = "点击「接管当前投屏」可强制切换到当前屏幕。";
+      btnTakeover.style.display = "inline-block";
+    } else if (code === 4002) {
+      exitCastView();
+      setConnectionIndicator("idle", "投屏已被另一台设备接管");
+      showToast("当前投屏已被另一台设备接管", "warn");
+    } else {
+      setConnectionIndicator("connecting", "信令重连中…");
+    }
+  },
+  onMessage: (msg) => void handleSignalingMessage(msg),
+});
+
+const webrtc = new WebRtcManager(api, signaling, {
+  onVideoPacket: (slotIdx, data, ptsUs, gap) => {
+    slots[slotIdx]?.feedH264(data, ptsUs, gap);
+  },
+  onControlMessage: (msg) => handleControlMessage(msg),
+  onConnectionStateChange: (state) => {
+    if (state === "connected") {
+      setConnectionIndicator("online", "公网/局域网投屏中");
+    } else if (state === "connecting") {
+      setConnectionIndicator("connecting", "正在建立 WebRTC 连接…");
+    } else if (state === "disconnected" || state === "failed") {
+      setConnectionIndicator("error", "网络波动，正在重新协商 TURN…");
+    }
+  },
+  onChannelsReady: () => {
+    enterCastView();
+    webrtc.sendControl({ type: CTRL_CMD.REQUEST_ALL_APPS });
+    // Auto-open phone launcher on slot 0
+    if (!slots.some((s) => s.isPlaying)) {
+      slots[0].startApp(LAUNCHER_PKG, "手机主屏");
+    }
+    showToast("音视频与反控通道已就绪", "success");
+  },
+  onDiagnostics: (diag) => updateDiagnosticsUI(diag),
+  getActiveSlotCount: () =>
+    Math.max(1, slots.filter((s) => s.isPlaying).length),
+  consumeRecentDrops: () =>
+    slots.reduce((acc, s) => acc + s.consumeDroppedCount(), 0),
+});
+
+const mediaKeyCtrl = new SteeringWheelMediaController(() =>
+  slots.map((s) => ({
+    displayName: s.displayName,
+    packageName: s.packageName,
+    isPlaying: s.isPlaying,
+    isFocused: s.isFocused,
+    sendHardKey: (kc) => s.sendHardKey(kc),
+    sendSwipe: (dir) => s.sendSwipe(dir),
+    sendPageScroll: (dir) => s.sendPageScroll(dir),
+  })),
+);
+
+function initDisplaySlots(): void {
+  slotsWrapper.innerHTML = "";
+  slots = DISPLAY_NAMES.map(
+    (name, idx) =>
+      new DisplaySlot(idx, name, {
+        sendControl: (m) => webrtc.sendControl(m),
+        onFocusChanged: (target) => {
+          slots.forEach((s) => s.setFocused(s === target));
+        },
+        onSlotStateChanged: () => {
+          relayoutSlots();
+          renderSidebarPinned();
+          const activeNames = slots
+            .filter((s) => s.isPlaying)
+            .map((s) => s.appLabel || s.packageName);
+          if (activeNames.length > 0) {
+            mediaKeyCtrl.activate(activeNames);
+          } else {
+            mediaKeyCtrl.release();
+          }
+        },
+        onNeedKeyFrame: () => webrtc.requestKeyFrame(),
+        onFullscreenToggle: (target, wantFull) => {
+          slots.forEach((s) => {
+            if (s === target) {
+              s.setFullscreen(wantFull, false);
+              s.rootEl.style.display = "flex";
+            } else if (s.isPlaying) {
+              s.setFullscreen(false, false);
+              s.rootEl.style.display = wantFull ? "none" : "flex";
+            }
+          });
+          // Relayout FIRST so target slot has its exact final CSS width/height before requesting Android resize
+          relayoutSlots();
+          target.notifyFullscreenSize();
+        },
+      }),
+  );
+  slots.forEach((s) => slotsWrapper.appendChild(s.rootEl));
+}
+
+function relayoutSlots(): void {
+  for (const s of slots) {
+    if (!s.isPlaying) {
+      s.rootEl.style.display = "none";
+    }
+  }
+
+  const active = slots.filter((s) => s.isPlaying);
+  if (active.length === 0) return;
+
+  if (!active.some((s) => s.isFocused)) {
+    slots.forEach((s) => s.setFocused(s === active[0]));
+  }
+
+  const fullSlot = active.find((s) => s.isFullscreen);
+  if (fullSlot) {
+    for (const s of active) {
+      s.rootEl.style.display = s === fullSlot ? "flex" : "none";
+    }
+    fullSlot.updateSlotWidth(slotsWrapper.clientWidth);
+    return;
+  }
+
+  const availW = Math.max(320, slotsWrapper.clientWidth - (active.length - 1) * 16);
+  const availH = Math.max(400, slotsWrapper.clientHeight - 44);
+  const idealPortraitW = Math.round(availH * (9 / 19.5));
+  const totalUnits = active.reduce((sum, s) => sum + s.space, 0);
+  const maxUnitW = Math.floor(availW / totalUnits);
+  const baseUnitW = Math.min(idealPortraitW, maxUnitW);
+
+  for (const s of active) {
+    s.rootEl.style.display = "flex";
+    s.updateSlotWidth(baseUnitW);
+  }
+}
+
+function openAppInBestSlot(pkg: string, label?: string): void {
+  if (castView.style.display === "none") {
+    showToast("请先连接手机并开始投屏", "warn");
+    return;
+  }
+  recordRecentApp(pkg);
+  const existing = slots.find((s) => s.isPlaying && s.packageName === pkg);
+  if (existing) {
+    slots.forEach((s) => s.setFocused(s === existing));
+    showToast(`${label ?? pkg} 已在槽位 ${existing.index + 1} 运行`, "info");
+    return;
+  }
+  const free = slots.find((s) => !s.isPlaying) ?? slots[slots.length - 1];
+  free.startApp(pkg, label);
+}
+
+function updateAudioRouteUI(): void {
+  btnAudioRoute.textContent =
+    audioRouteTarget === "web" ? "🔊 输出: 车机网页" : "📱 输出: 手机/蓝牙";
+  btnMuteAudio.style.display =
+    castView.style.display !== "none" && audioRouteTarget === "web"
+      ? "inline-block"
+      : "none";
+}
+
+function enterCastView(): void {
+  pairingView.style.display = "none";
+  castView.style.display = "flex";
+  audioRouteTarget = "web";
+  btnAudioRoute.style.display = "inline-block";
+  updateAudioRouteUI();
+  btnStopCast.style.display = "inline-block";
+  relayoutSlots();
+}
+
+function exitCastView(): void {
+  slots.forEach((s) => s.closeSlot(false));
+  mediaKeyCtrl.release();
+  webrtc.close();
+  castView.style.display = "none";
+  pairingView.style.display = "flex";
+  btnAudioRoute.style.display = "none";
+  btnMuteAudio.style.display = "none";
+  btnStopCast.style.display = "none";
+  transportBadge.style.display = "none";
+  metricsBadge.style.display = "none";
+}
+
+async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
+  switch (msg.type) {
+    case "roomJoined": {
+      const hasPhone = msg.peers.some((p) => p.role === "phone");
+      phoneOnline = hasPhone;
+      btnTakeover.style.display = "none";
+      updatePhoneStatusCard();
+      if (hasPhone) {
+        signaling.send({
+          type: "cmd",
+          cmdType: "activationProbe",
+          payload: { action: "query" },
+        });
+      }
+      break;
+    }
+    case "peerJoined": {
+      if (msg.role === "phone") {
+        phoneOnline = true;
+        showToast(`手机 ${msg.name} 已进入房间`, "success");
+        updatePhoneStatusCard();
+        signaling.send({
+          type: "cmd",
+          cmdType: "activationProbe",
+          payload: { action: "query" },
+        });
+      }
+      break;
+    }
+    case "peerLeft": {
+      if (msg.role === "phone") {
+        phoneOnline = false;
+        showToast("手机端已离线", "warn");
+        exitCastView();
+        updatePhoneStatusCard();
+      }
+      break;
+    }
+    case "signal": {
+      await webrtc.handleSignal(msg);
+      break;
+    }
+    case "cmd": {
+      if (msg.cmdType === "activationStatus" && msg.payload) {
+        phoneActivation = msg.payload as unknown as ActivationStatusPayload;
+        updatePhoneStatusCard();
+      } else if (msg.cmdType === "stopCasting") {
+        exitCastView();
+        showToast("手机端已停止投屏", "info");
+      }
+      break;
+    }
+    case "error": {
+      showToast(msg.message, "error");
+      break;
+    }
+  }
+}
+
+function handleControlMessage(msg: ControlMessage): void {
+  switch (msg.type) {
+    case CTRL_CMD.RESPONSE_ALL_APPS: {
+      allApps = msg.listapp ?? [];
+      renderAppsGrid();
+      renderSidebarPinned();
+      break;
+    }
+    case CTRL_CMD.RESPONSE_APP_ICON: {
+      if (msg.packageName && msg.icon) {
+        const pkg = msg.packageName;
+        const iconData = msg.icon;
+        void iconCache.set(pkg, iconData).then(() => {
+          // Patch matching icon slots in-place so scrolling never jumps while icons stream in
+          const tileIcon = appsGrid.querySelector<HTMLElement>(
+            `[data-app-icon="${CSS.escape(pkg)}"]`,
+          );
+          if (tileIcon) {
+            tileIcon.innerHTML = `<img src="${iconData}" alt="" />`;
+          }
+          renderSidebarPinned();
+        });
+      }
+      break;
+    }
+    case CTRL_CMD.AUDIO_ROUTE: {
+      audioRouteTarget = msg.target === "phone" ? "phone" : "web";
+      updateAudioRouteUI();
+      showToast(
+        audioRouteTarget === "web"
+          ? "音频输出已切换至：车机/网页"
+          : "音频输出已切换至：手机扬声器 / 蓝牙",
+        "info",
+      );
+      break;
+    }
+    case CTRL_CMD.DISPLAY_CHANGE: {
+      const slot = slots.find((s) => s.displayName === msg.displayName);
+      if (slot) {
+        slots.forEach((s) => {
+          if (s === slot) s.setFullscreen(msg.needLandscape, true);
+          else if (s.isPlaying) {
+            s.setFullscreen(false, false);
+            s.rootEl.style.display = msg.needLandscape ? "none" : "flex";
+          }
+        });
+        relayoutSlots();
+      }
+      break;
+    }
+  }
+}
+
+function updatePhoneStatusCard(): void {
+  if (!phoneOnline) {
+    phoneStatusBox.style.display = "none";
+    setConnectionIndicator(
+      signaling.isConnected() ? "connecting" : "idle",
+      signaling.isConnected()
+        ? `等待手机扫码或加入房间 (${currentRoomId})`
+        : "等待手机配对",
+    );
+    return;
+  }
+
+  phoneStatusBox.style.display = "block";
+  const act = phoneActivation;
+  const model = act?.model ? `${act.brand ?? ""} ${act.model}`.trim() : "Android 手机";
+  phoneStatusTitle.textContent = `${model} 已就绪`;
+
+  if (!act || act.activeStatus === 3) {
+    const modeLabel =
+      act?.method === "wireless_adb"
+        ? "内置无线调试已激活"
+        : act?.method === "adb_tcpip"
+          ? "ADB 5555 已激活"
+          : "已连接";
+    phoneStatusDesc.textContent = `${modeLabel} · 支持公网穿透与最多 3 路独立虚拟屏`;
+    btnStartCast.disabled = false;
+  } else {
+    phoneStatusDesc.textContent =
+      "手机尚未激活权限（请在手机 App 内点击「无线调试配对」纯本地激活，或使用 WebUSB / ADB 5555，详见左侧「手册」）。";
+    btnStartCast.disabled = false; // Allow click so phone can prompt/fallback
+  }
+  setConnectionIndicator("online", `${model} 在线`);
+}
+
+function updateDiagnosticsUI(diag: TransportDiagnostics): void {
+  transportBadge.style.display = "inline-block";
+  metricsBadge.style.display = "inline-block";
+
+  const pathLabel =
+    diag.transportPath === "host"
+      ? "LAN 直连"
+      : diag.transportPath === "relay"
+        ? "公网 TURN 中继"
+        : diag.transportPath === "srflx" || diag.transportPath === "prflx"
+          ? "公网 STUN P2P"
+          : "协商中";
+
+  transportBadge.textContent = pathLabel;
+  transportBadge.className = `badge badge-transport ${diag.transportPath}`;
+  metricsBadge.textContent = `${diag.rttMs}ms · ${(
+    diag.targetBitrateBps / 1_000_000
+  ).toFixed(1)}Mbps · ${diag.maxFps}fps`;
+
+  $<HTMLElement>("diag-turn-provider").textContent = diag.turnProvider;
+  $<HTMLElement>("diag-ice-path").textContent = `${pathLabel} (${diag.transportPath})`;
+  $<HTMLElement>("diag-ice-addrs").textContent = `${diag.localAddr} ⇄ ${diag.remoteAddr}`;
+  $<HTMLElement>("diag-local-hosts").textContent = diag.localHostSummary;
+  $<HTMLElement>("diag-rtt").textContent = `${diag.rttMs} ms`;
+  $<HTMLElement>("diag-bitrate").textContent = `${(
+    diag.targetBitrateBps / 1_000_000
+  ).toFixed(2)} Mbps @ ${diag.maxFps} fps`;
+  $<HTMLElement>("diag-audio").textContent = `包 ${diag.audioPackets} / 丢包 ${
+    diag.audioLost
+  } / 抖动 ${diag.audioJitterMs ?? "-"} ms`;
+}
+
+async function startPairingFlow(): Promise<void> {
+  if (pairingPollTimer !== null) {
+    clearInterval(pairingPollTimer);
+    pairingPollTimer = null;
+  }
+  qrBox.innerHTML = `<div class="qr-loading">正在生成公网配对码…</div>`;
+  try {
+    const grant = await api.startPairing();
+    pairCodeEl.textContent = grant.code;
+    const qrPayload = JSON.stringify({
+      v: 1,
+      server: location.origin,
+      code: grant.code,
+      roomId: grant.roomId,
+    });
+    qrBox.innerHTML = await QRCode.toString(qrPayload, {
+      type: "svg",
+      margin: 1,
+      width: 204,
+      color: { dark: "#0f172a", light: "#ffffff" },
+    });
+
+    // Connect immediately to the freshly generated roomId so phone can join straight away
+    connectToRoom(grant.roomId, false);
+
+    pairingPollTimer = window.setInterval(async () => {
+      try {
+        const st = await api.pollPairing(grant.code);
+        if (st.status === "approved") {
+          if (pairingPollTimer !== null) clearInterval(pairingPollTimer);
+          pairingPollTimer = null;
+          showToast(`已与 ${st.deviceName ?? "手机"} 配对成功`, "success");
+        } else if (st.status === "expired") {
+          if (pairingPollTimer !== null) clearInterval(pairingPollTimer);
+          pairingPollTimer = null;
+          pairCodeEl.textContent = "已过期";
+        }
+      } catch {
+        // ignore transient poll failure
+      }
+    }, 2500);
+  } catch (err) {
+    qrBox.innerHTML = `<div class="qr-loading">无法连接信令服务</div>`;
+    showToast(`生成配对码失败：${String(err)}`, "error");
+  }
+}
+
+function connectToRoom(roomId: string, takeover: boolean): void {
+  const clean = roomId.trim();
+  if (clean.length < 4) {
+    showToast("房间号至少需要 4 位字母或数字", "warn");
+    return;
+  }
+  currentRoomId = clean;
+  localStorage.setItem("cast_last_room", clean);
+  manualRoomInput.value = clean;
+  signaling.connect(clean, getDeviceLabel(), api.getPasscode(), takeover);
+}
+
+function createDockAppButton(app: AppInfo, isPinned: boolean): HTMLButtonElement {
+  const isRunning = slots.some((s) => s.isPlaying && s.packageName === app.packageName);
+  const btn = document.createElement("button");
+  btn.className = `sb-btn${isRunning ? " active" : ""}`;
+  btn.title = isPinned
+    ? `${app.name}（已固定 · 右键取消固定）`
+    : `${app.name}（最近使用 · 右键固定到 Dock）`;
+
+  const shortName = app.name.slice(0, 3);
+  const pinDotHtml = isPinned ? `<span class="sb-pin-dot" aria-hidden="true"></span>` : "";
+  btn.innerHTML = `${pinDotHtml}<span>${shortName}</span>`;
+
+  void iconCache.get(app.packageName).then((icon) => {
+    if (icon) {
+      btn.innerHTML = `${pinDotHtml}<img src="${icon}" alt="${app.name}" /><span>${shortName}</span>`;
+    } else if (app.icon) {
+      void iconCache.set(app.packageName, app.icon);
+      btn.innerHTML = `${pinDotHtml}<img src="${app.icon}" alt="${app.name}" /><span>${shortName}</span>`;
+    } else if (castView.style.display !== "none" && !requestedIcons.has(app.packageName)) {
+      requestedIcons.add(app.packageName);
+      webrtc.sendControl({
+        type: CTRL_CMD.GET_APP_ICON,
+        packageName: app.packageName,
+      });
+    }
+  });
+
+  btn.addEventListener("click", () => openAppInBestSlot(app.packageName, app.name));
+  btn.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    togglePinApp(app.packageName, app.name);
+  });
+  return btn;
+}
+
+function renderSidebarPinned(): void {
+  sidebarPinned.innerHTML = "";
+
+  const launcherRunning = slots.some((s) => s.isPlaying && s.packageName === LAUNCHER_PKG);
+  const launcherBtn = document.createElement("button");
+  launcherBtn.className = `sb-btn${launcherRunning ? " active" : ""}`;
+  launcherBtn.title = "打开手机主屏";
+  launcherBtn.innerHTML = `<span>主屏</span>`;
+  launcherBtn.addEventListener("click", () =>
+    openAppInBestSlot(LAUNCHER_PKG, "手机主屏"),
+  );
+  sidebarPinned.appendChild(launcherBtn);
+
+  const appByPkg = new Map(allApps.map((a) => [a.packageName, a]));
+  const pinnedSet = new Set(pinnedPackages);
+
+  // 1. Pinned apps (preserving user's pin order)
+  for (const pkg of pinnedPackages) {
+    const app = appByPkg.get(pkg);
+    if (!app) continue;
+    sidebarPinned.appendChild(createDockAppButton(app, true));
+  }
+
+  // 2. Dynamic recently used apps (excluding already-pinned apps)
+  const recentApps: AppInfo[] = [];
+  for (const pkg of recentPackages) {
+    if (pinnedSet.has(pkg)) continue;
+    const app = appByPkg.get(pkg);
+    if (app) recentApps.push(app);
+    if (recentApps.length >= MAX_RECENT_APPS) break;
+  }
+
+  if (recentApps.length > 0) {
+    const divider = document.createElement("div");
+    divider.className = "sidebar-divider";
+    divider.textContent = "最近";
+    sidebarPinned.appendChild(divider);
+
+    for (const app of recentApps) {
+      sidebarPinned.appendChild(createDockAppButton(app, false));
+    }
+  }
+}
+
+let alphaBubbleTimer: number | null = null;
+let currentAvailableLetters: string[] = [];
+
+function setActiveAlphaLetter(letter: string): void {
+  const items = appsAlphaIndex.querySelectorAll<HTMLElement>(".alpha-item");
+  items.forEach((el) => {
+    el.classList.toggle("active", el.dataset.letter === letter);
+  });
+}
+
+function scrollToAlphaLetter(letter: string, showBubble: boolean): void {
+  if (showBubble) {
+    appsAlphaBubble.textContent = letter;
+    appsAlphaBubble.style.display = "flex";
+    if (alphaBubbleTimer !== null) clearTimeout(alphaBubbleTimer);
+    alphaBubbleTimer = window.setTimeout(() => {
+      appsAlphaBubble.style.display = "none";
+      alphaBubbleTimer = null;
+    }, 500);
+  }
+
+  // Jump directly to requested section, or nearest available letter if empty
+  let targetLetter = letter;
+  if (!currentAvailableLetters.includes(targetLetter) && currentAvailableLetters.length > 0) {
+    const reqIdx = ALPHA_INDEX_LETTERS.indexOf(
+      letter as (typeof ALPHA_INDEX_LETTERS)[number],
+    );
+    let best = currentAvailableLetters[0];
+    let bestDist = Infinity;
+    for (const avail of currentAvailableLetters) {
+      const dist = Math.abs(
+        ALPHA_INDEX_LETTERS.indexOf(avail as (typeof ALPHA_INDEX_LETTERS)[number]) - reqIdx,
+      );
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = avail;
+      }
+    }
+    targetLetter = best;
+  }
+
+  const section = appsGrid.querySelector<HTMLElement>(
+    `.app-section[data-letter="${CSS.escape(targetLetter)}"]`,
+  );
+  if (section) {
+    appsGrid.scrollTop = Math.max(0, section.offsetTop - 8);
+    setActiveAlphaLetter(targetLetter);
+  }
+}
+
+function renderAlphaIndex(availableLetters: Set<string>): void {
+  currentAvailableLetters = ALPHA_INDEX_LETTERS.filter((l) => availableLetters.has(l));
+  appsAlphaIndex.innerHTML = "";
+  for (const letter of ALPHA_INDEX_LETTERS) {
+    const item = document.createElement("div");
+    item.className = `alpha-item${availableLetters.has(letter) ? "" : " empty"}`;
+    item.dataset.letter = letter;
+    item.textContent = letter;
+    appsAlphaIndex.appendChild(item);
+  }
+  if (currentAvailableLetters.length > 0) {
+    setActiveAlphaLetter(currentAvailableLetters[0]);
+  }
+}
+
+function syncAlphaIndexOnScroll(): void {
+  const sections = appsGrid.querySelectorAll<HTMLElement>(".app-section");
+  if (sections.length === 0) return;
+  const scrollTop = appsGrid.scrollTop + 20;
+  let active = sections[0].dataset.letter ?? "A";
+  for (const sec of sections) {
+    if (sec.offsetTop <= scrollTop) {
+      active = sec.dataset.letter ?? active;
+    } else {
+      break;
+    }
+  }
+  setActiveAlphaLetter(active);
+}
+
+function initAlphaIndexInteraction(): void {
+  let dragging = false;
+
+  const pickLetterAtY = (clientY: number) => {
+    const rect = appsAlphaIndex.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const ratio = Math.min(0.9999, Math.max(0, (clientY - rect.top) / rect.height));
+    const idx = Math.floor(ratio * ALPHA_INDEX_LETTERS.length);
+    const letter = ALPHA_INDEX_LETTERS[idx];
+    if (letter) {
+      scrollToAlphaLetter(letter, true);
+    }
+  };
+
+  appsAlphaIndex.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    dragging = true;
+    try {
+      appsAlphaIndex.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    pickLetterAtY(e.clientY);
+  });
+
+  appsAlphaIndex.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    e.preventDefault();
+    pickLetterAtY(e.clientY);
+  });
+
+  const endDrag = (e: PointerEvent) => {
+    if (!dragging) return;
+    dragging = false;
+    try {
+      appsAlphaIndex.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  appsAlphaIndex.addEventListener("pointerup", endDrag);
+  appsAlphaIndex.addEventListener("pointercancel", endDrag);
+  appsGrid.addEventListener("scroll", syncAlphaIndexOnScroll, { passive: true });
+}
+
+function renderAppsGrid(): void {
+  const prevScrollTop = appsGrid.scrollTop;
+  const kw = appsSearchInput.value.trim().toLowerCase();
+  const pinnedSet = new Set(pinnedPackages);
+  const filtered = allApps.filter(
+    (a) =>
+      !kw ||
+      a.name.toLowerCase().includes(kw) ||
+      a.packageName.toLowerCase().includes(kw),
+  );
+
+  appsGrid.innerHTML = "";
+  if (filtered.length === 0) {
+    renderAlphaIndex(new Set());
+    appsGrid.innerHTML = `<div style="text-align:center;color:var(--text-muted);padding:32px;">${
+      allApps.length === 0 ? "连接手机后将自动同步应用列表" : "没有匹配的应用"
+    }</div>`;
+    return;
+  }
+
+  const groups = groupAppsAlphabetically(filtered);
+  renderAlphaIndex(new Set(groups.map((g) => g.letter)));
+
+  for (const group of groups) {
+    const section = document.createElement("div");
+    section.className = "app-section";
+    section.dataset.letter = group.letter;
+
+    const header = document.createElement("div");
+    header.className = "app-section-header";
+    header.textContent = group.letter;
+    section.appendChild(header);
+
+    const grid = document.createElement("div");
+    grid.className = "apps-section-grid";
+
+    for (const app of group.apps) {
+      const isPinned = pinnedSet.has(app.packageName);
+      const tile = document.createElement("div");
+      tile.className = `app-tile${isPinned ? " pinned" : ""}`;
+      tile.setAttribute("role", "button");
+      tile.tabIndex = 0;
+      tile.innerHTML = `
+        <button class="app-pin-btn${isPinned ? " pinned" : ""}" type="button" title="${
+          isPinned ? "取消固定到 Dock" : "固定到左侧 Dock"
+        }">📌</button>
+        <div class="app-tile-icon" data-app-icon="${app.packageName}">${app.name.slice(0, 1).toUpperCase()}</div>
+        <div class="app-tile-name">${app.name}</div>
+      `;
+
+      const pinBtn = tile.querySelector<HTMLButtonElement>(".app-pin-btn")!;
+      pinBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        togglePinApp(app.packageName, app.name);
+      });
+
+      const iconWrap = tile.querySelector<HTMLElement>(".app-tile-icon")!;
+      void iconCache.get(app.packageName).then((cached) => {
+        if (cached) {
+          iconWrap.innerHTML = `<img src="${cached}" alt="${app.name}" />`;
+        } else if (app.icon) {
+          void iconCache.set(app.packageName, app.icon);
+          iconWrap.innerHTML = `<img src="${app.icon}" alt="${app.name}" />`;
+        } else if (!requestedIcons.has(app.packageName)) {
+          requestedIcons.add(app.packageName);
+          webrtc.sendControl({
+            type: CTRL_CMD.GET_APP_ICON,
+            packageName: app.packageName,
+          });
+        }
+      });
+      tile.addEventListener("click", () => {
+        $<HTMLElement>("apps-modal").style.display = "none";
+        openAppInBestSlot(app.packageName, app.name);
+      });
+      grid.appendChild(tile);
+    }
+
+    section.appendChild(grid);
+    appsGrid.appendChild(section);
+  }
+
+  appsGrid.scrollTop = prevScrollTop;
+  syncAlphaIndexOnScroll();
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "--";
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.round(bytes / 1024)} KB`;
+}
+
+function formatReleaseTime(iso?: string): string {
+  if (!iso) return "--";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return dt.toLocaleString("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+let cachedApkInfo: LatestApkInfo | null = null;
+
+async function refreshApkDownloadUI(): Promise<void> {
+  const heroMeta = $<HTMLElement>("hero-apk-meta");
+  const versionBadge = $<HTMLElement>("apk-version-badge");
+  const statusDesc = $<HTMLElement>("apk-status-desc");
+  const fileNameEl = $<HTMLElement>("apk-filename");
+  const abiEl = $<HTMLElement>("apk-abi");
+  const sizeEl = $<HTMLElement>("apk-size");
+  const updatedEl = $<HTMLElement>("apk-updated");
+  const shaEl = $<HTMLElement>("apk-sha256");
+  const notesWrap = $<HTMLElement>("apk-notes-wrap");
+  const notesEl = $<HTMLElement>("apk-notes");
+  const directLink = $<HTMLAnchorElement>("btn-apk-download-direct");
+  const apkQrBox = $<HTMLElement>("apk-qr-box");
+
+  try {
+    cachedApkInfo = await api.fetchLatestApk();
+  } catch {
+    cachedApkInfo = {
+      available: false,
+      downloadUrl: "/download/niocast-latest.apk",
+    };
+  }
+
+  const info = cachedApkInfo;
+  const targetPath = info.downloadUrl || "/download/niocast-latest.apk";
+  const fullDownloadUrl = new URL(targetPath, location.origin).toString();
+  directLink.href = targetPath;
+
+  if (info.available) {
+    const verLabel = `v${info.versionName ?? "1.0.0"}`;
+    const sizeLabel = info.size ? formatBytes(info.size) : "";
+    heroMeta.textContent = `${verLabel}${sizeLabel ? ` · ${sizeLabel}` : ""} · Cloudflare 高速直链`;
+    versionBadge.textContent = `${verLabel} (Build ${info.versionCode ?? 1})`;
+    statusDesc.textContent =
+      "由 Cloudflare 边缘网络直链托管，手机浏览器或电脑均可直接下载安装（支持 Android 8.0+）。";
+    fileNameEl.textContent = info.fileName ?? "niocast-latest.apk";
+    abiEl.textContent = info.abi ?? "arm64-v8a / armeabi-v7a";
+    sizeEl.textContent = sizeLabel || "--";
+    updatedEl.textContent = formatReleaseTime(info.updatedAt);
+    shaEl.textContent = info.sha256
+      ? `${info.sha256.slice(0, 16)}…${info.sha256.slice(-8)}`
+      : "--";
+    shaEl.title = info.sha256 ?? "";
+    if (info.releaseNotes) {
+      notesWrap.style.display = "block";
+      notesEl.textContent = info.releaseNotes;
+    } else {
+      notesWrap.style.display = "none";
+    }
+    directLink.setAttribute("download", info.fileName ?? "niocast-latest.apk");
+    directLink.classList.remove("disabled");
+    directLink.textContent = `立即下载 ${verLabel} (${sizeLabel || "APK"})`;
+  } else {
+    heroMeta.textContent = "等待首次构建发布 · 点击查看详情";
+    versionBadge.textContent = "暂未发布";
+    statusDesc.textContent =
+      "当前 Cloudflare KV 尚未上传 APK，请触发 GitHub Actions 的 Android Release 工作流完成首次构建发布。";
+    fileNameEl.textContent = "niocast-latest.apk";
+    abiEl.textContent = "arm64-v8a / armeabi-v7a";
+    sizeEl.textContent = "--";
+    updatedEl.textContent = "--";
+    shaEl.textContent = "--";
+    notesWrap.style.display = "none";
+    directLink.classList.add("disabled");
+    directLink.textContent = "等待首次 APK 发布";
+  }
+
+  try {
+    apkQrBox.innerHTML = await QRCode.toString(fullDownloadUrl, {
+      type: "svg",
+      margin: 1,
+      width: 164,
+      color: { dark: "#0f172a", light: "#ffffff" },
+    });
+  } catch {
+    apkQrBox.textContent = "二维码生成失败";
+  }
+}
+
+function openDownloadModal(): void {
+  $<HTMLElement>("download-modal").style.display = "flex";
+  void refreshApkDownloadUI();
+}
+
+function switchManualTab(tabKey: string): void {
+  document.querySelectorAll<HTMLElement>(".manual-tab").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.manualTab === tabKey);
+  });
+  document.querySelectorAll<HTMLElement>(".manual-panel").forEach((panel) => {
+    panel.classList.toggle("active", panel.dataset.manualPanel === tabKey);
+  });
+}
+
+function openManualModal(tabKey = "quickstart"): void {
+  switchManualTab(tabKey);
+  $<HTMLElement>("manual-modal").style.display = "flex";
+}
+
+function bindUI(): void {
+  $<HTMLButtonElement>("btn-home-view").addEventListener("click", () => {
+    if (castView.style.display !== "none") {
+      openAppInBestSlot(LAUNCHER_PKG, "手机主屏");
+    }
+  });
+
+  $<HTMLButtonElement>("btn-all-apps").addEventListener("click", () => {
+    renderAppsGrid();
+    $<HTMLElement>("apps-modal").style.display = "flex";
+    appsSearchInput.focus();
+  });
+
+  $<HTMLButtonElement>("btn-screen-toggle").addEventListener("click", () => {
+    phoneScreenOn = !phoneScreenOn;
+    const sent = webrtc.sendControl({
+      type: CTRL_CMD.SCREEN_SWITCH,
+      screenOn: phoneScreenOn,
+    });
+    if (sent) {
+      showToast(phoneScreenOn ? "已请求恢复手机亮屏" : "已请求手机熄屏投屏", "info");
+    } else {
+      showToast("请先开始投屏", "warn");
+    }
+  });
+
+  $<HTMLButtonElement>("btn-diagnostics").addEventListener("click", () => {
+    $<HTMLElement>("diag-modal").style.display = "flex";
+  });
+
+  $<HTMLButtonElement>("btn-webusb").addEventListener("click", () => {
+    $<HTMLElement>("webusb-modal").style.display = "flex";
+  });
+
+  $<HTMLButtonElement>("btn-download-app").addEventListener("click", () => {
+    openDownloadModal();
+  });
+
+  $<HTMLButtonElement>("btn-hero-download").addEventListener("click", () => {
+    openDownloadModal();
+  });
+
+  $<HTMLButtonElement>("btn-manual").addEventListener("click", () => {
+    openManualModal("quickstart");
+  });
+
+  $<HTMLButtonElement>("btn-hero-manual").addEventListener("click", () => {
+    openManualModal("wireless");
+  });
+
+  $<HTMLButtonElement>("btn-download-to-manual").addEventListener("click", () => {
+    $<HTMLElement>("download-modal").style.display = "none";
+    openManualModal("wireless");
+  });
+
+  $<HTMLButtonElement>("btn-webusb-to-manual").addEventListener("click", () => {
+    $<HTMLElement>("webusb-modal").style.display = "none";
+    openManualModal("wireless");
+  });
+
+  $<HTMLButtonElement>("btn-manual-open-download").addEventListener("click", () => {
+    $<HTMLElement>("manual-modal").style.display = "none";
+    openDownloadModal();
+  });
+
+  const openWebUsbFromManual = () => {
+    $<HTMLElement>("manual-modal").style.display = "none";
+    $<HTMLElement>("webusb-modal").style.display = "flex";
+  };
+  $<HTMLButtonElement>("btn-manual-open-webusb").addEventListener(
+    "click",
+    openWebUsbFromManual,
+  );
+  $<HTMLButtonElement>("btn-manual-open-webusb-2").addEventListener(
+    "click",
+    openWebUsbFromManual,
+  );
+
+  document.querySelectorAll<HTMLElement>(".manual-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.manualTab;
+      if (key) switchManualTab(key);
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-jump-manual]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.jumpManual;
+      if (key) switchManualTab(key);
+    });
+  });
+
+  $<HTMLButtonElement>("btn-theme").addEventListener("click", () =>
+    themeCtrl.toggle(),
+  );
+
+  $<HTMLButtonElement>("btn-refresh-pair").addEventListener("click", () => {
+    void startPairingFlow();
+  });
+
+  $<HTMLButtonElement>("btn-join-room").addEventListener("click", () => {
+    api.setPasscode(passcodeInput.value);
+    connectToRoom(manualRoomInput.value, false);
+  });
+
+  btnStartCast.addEventListener("click", async () => {
+    if (!signaling.isConnected()) {
+      showToast("信令尚未连接", "warn");
+      return;
+    }
+    // Must request getUserMedia inside direct click gesture so Chrome/Safari prompts
+    // and exposes real LAN host IP candidates instead of *.local mDNS masks.
+    const unmask = await webrtc.unmaskLocalIpCandidates();
+    if (!unmask.ok) {
+      showToast(
+        `未获取局域网 IP 权限（${unmask.error ?? "已拒绝"}），将尝试公网 STUN/TURN 连接`,
+        "warn",
+      );
+    }
+    setConnectionIndicator("connecting", "正在请求手机发起 WebRTC Offer…");
+    signaling.send({
+      type: "cmd",
+      cmdType: "startOffer",
+      payload: {
+        webWidth: Math.round(window.innerWidth),
+        webHeight: Math.round(window.innerHeight),
+      },
+    });
+  });
+
+  btnTakeover.addEventListener("click", () => {
+    connectToRoom(currentRoomId, true);
+  });
+
+  btnAudioRoute.addEventListener("click", () => {
+    audioRouteTarget = audioRouteTarget === "web" ? "phone" : "web";
+    updateAudioRouteUI();
+    webrtc.sendControl({
+      type: CTRL_CMD.AUDIO_ROUTE,
+      target: audioRouteTarget,
+    });
+    showToast(
+      audioRouteTarget === "web"
+        ? "已切换音频至车机/网页播放"
+        : "已释放音频采集，声音切回手机扬声器 / 蓝牙",
+      "info",
+    );
+  });
+
+  btnMuteAudio.addEventListener("click", () => {
+    const nextMuted = !webrtc.isAudioMuted();
+    webrtc.setAudioMuted(nextMuted);
+    btnMuteAudio.textContent = nextMuted ? "🔇 已静音" : "静音";
+  });
+
+  btnStopCast.addEventListener("click", () => {
+    signaling.send({
+      type: "cmd",
+      cmdType: "stopCasting",
+      payload: { reason: "web_user_stop" },
+    });
+    exitCastView();
+  });
+
+  qualitySelect.addEventListener("change", () => {
+    webrtc.setQualityPreset(qualitySelect.value as QualityPreset);
+  });
+
+  appsSearchInput.addEventListener("input", () => renderAppsGrid());
+
+  $<HTMLButtonElement>("btn-unmask-lan").addEventListener("click", async () => {
+    const res = await webrtc.unmaskLocalIpCandidates();
+    if (res.ok) {
+      showToast("已解除 mDNS 隐藏，正在重建连接以切换 LAN 直连…", "success");
+      webrtc.close();
+      signaling.send({
+        type: "cmd",
+        cmdType: "startOffer",
+        payload: { iceRestart: false },
+      });
+    } else {
+      showToast(`无法获取麦克风权限：${res.error ?? "请检查浏览器地址栏权限设置"}`, "error");
+    }
+  });
+
+  $<HTMLButtonElement>("btn-force-idr").addEventListener("click", () => {
+    webrtc.requestKeyFrame();
+    showToast("已请求手机发送关键帧", "info");
+  });
+
+  $<HTMLButtonElement>("btn-ice-restart").addEventListener("click", () => {
+    signaling.send({
+      type: "cmd",
+      cmdType: "startOffer",
+      payload: { iceRestart: true },
+    });
+    showToast("已触发公网 ICE Restart 重新协商", "info");
+  });
+
+  $<HTMLButtonElement>("btn-webusb-run").addEventListener("click", async () => {
+    const statusEl = $<HTMLElement>("webusb-status");
+    const mod = await import("./core/webusbActivate.ts");
+    const result = await mod.activateAdbTcpip5555((msg) => {
+      statusEl.textContent = msg;
+    });
+    statusEl.textContent = result.message;
+    showToast(result.message, result.ok ? "success" : "warn");
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-close]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetId = btn.dataset.close;
+      if (targetId) $<HTMLElement>(targetId).style.display = "none";
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>(".modal-overlay").forEach((overlay) => {
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) overlay.style.display = "none";
+    });
+  });
+
+  window.addEventListener("resize", () => relayoutSlots());
+}
+
+async function bootstrap(): Promise<void> {
+  initDisplaySlots();
+  bindUI();
+  initAlphaIndexInteraction();
+  setupCarFullscreenBanner();
+  renderSidebarPinned();
+  void refreshApkDownloadUI();
+
+  passcodeInput.value = api.getPasscode();
+  try {
+    const health = await api.health();
+    if (health.passcodeRequired) {
+      passcodeRow.style.display = "block";
+    }
+    if (!health.turnConfigured) {
+      showToast(
+        "提示：当前尚未配置 Cloudflare TURN 密钥，仅支持局域网/STUN，公网车机热点隔离场景请配置 TURN_KEY_ID",
+        "warn",
+      );
+    }
+  } catch {
+    // dev server offline or standalone preview
+  }
+
+  const urlRoom = new URLSearchParams(location.search).get("room");
+  if (urlRoom) {
+    connectToRoom(urlRoom, false);
+  } else {
+    void startPairingFlow();
+  }
+}
+
+void bootstrap();

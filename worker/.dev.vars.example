@@ -1,0 +1,14 @@
+# Copy to .dev.vars for local wrangler dev (never commit real secrets)
+# Production: run `wrangler secret put TURN_KEY_ID` and `wrangler secret put TURN_KEY_API_TOKEN`
+
+# Cloudflare Realtime TURN credentials (Dashboard -> Calls / Realtime -> TURN)
+TURN_KEY_ID=
+TURN_KEY_API_TOKEN=
+
+# Optional fallback custom TURN (e.g. self-hosted Coturn)
+CUSTOM_TURN_URL=
+CUSTOM_TURN_USERNAME=
+CUSTOM_TURN_CREDENTIAL=
+
+# Optional shared access passcode to protect public TURN quota
+ACCESS_PASSCODE=

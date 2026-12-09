@@ -1,0 +1,184 @@
+import type { Env } from "./env.ts";
+import { handleApkDownload, handleLatestApkMetadata } from "./releases.ts";
+import { resolveIceServers, verifyPasscode } from "./turn.ts";
+
+export { SignalingRoom } from "./signaling-room.ts";
+export { PairingGrant } from "./pairing-grant.ts";
+
+const ROOM_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
+const PAIR_CODE_RE = /^[A-Z0-9]{6}$/;
+
+function generatePairingCode(): string {
+  const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"; // Omit ambiguous 0/O/1/I
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return out;
+}
+
+function generateRoomId(): string {
+  return `room_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+}
+
+function corsHeaders(request: Request): Record<string, string> {
+  const origin = request.headers.get("Origin");
+  return {
+    "Access-Control-Allow-Origin": origin ?? "*",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, X-Access-Passcode",
+    "Cache-Control": "no-store",
+  };
+}
+
+function jsonResponse(
+  request: Request,
+  body: unknown,
+  status = 200,
+): Response {
+  return Response.json(body, {
+    status,
+    headers: corsHeaders(request),
+  });
+}
+
+function extractPasscode(request: Request, url: URL): string | null {
+  return (
+    request.headers.get("X-Access-Passcode") ??
+    url.searchParams.get("passcode")
+  );
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: corsHeaders(request) });
+    }
+
+    // 1. Health check (public)
+    if (url.pathname === "/api/health" && request.method === "GET") {
+      return jsonResponse(request, {
+        ok: true,
+        service: "niocast-edge",
+        turnConfigured: Boolean(
+          (env.TURN_KEY_ID && env.TURN_KEY_API_TOKEN) || env.CUSTOM_TURN_URL,
+        ),
+        passcodeRequired: Boolean(env.ACCESS_PASSCODE?.trim()),
+        ts: Date.now(),
+      });
+    }
+
+    // 1b. Android APK release metadata & direct Cloudflare KV download (public)
+    if (url.pathname === "/api/app/latest" && request.method === "GET") {
+      return handleLatestApkMetadata(env, corsHeaders(request));
+    }
+
+    if (
+      url.pathname === "/download/niocast-latest.apk" ||
+      (url.pathname.startsWith("/download/") && url.pathname.endsWith(".apk"))
+    ) {
+      return handleApkDownload(request, env);
+    }
+
+    // Optional passcode check for API and WS routes
+    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/ws/")) {
+      const ok = await verifyPasscode(
+        extractPasscode(request, url),
+        env.ACCESS_PASSCODE,
+      );
+      if (!ok) {
+        return jsonResponse(
+          request,
+          { error: "INVALID_PASSCODE", message: "访问口令错误或缺失" },
+          401,
+        );
+      }
+    }
+
+    // 2. Dynamic Cloudflare TURN / STUN ICE credentials
+    if (
+      url.pathname === "/api/ice-servers" &&
+      (request.method === "GET" || request.method === "POST")
+    ) {
+      const roomId = url.searchParams.get("roomId") || "anonymous";
+      const result = await resolveIceServers(env, `cast:${roomId}`);
+      return jsonResponse(request, result);
+    }
+
+    // 3. Pairing flow: start -> QR / 6-digit code
+    if (url.pathname === "/api/pairing/start" && request.method === "POST") {
+      const code = generatePairingCode();
+      const roomId = generateRoomId();
+      const stub = env.PAIRING_GRANT.getByName(code);
+      const state = await stub.start(code, roomId);
+      return jsonResponse(request, state);
+    }
+
+    // 4. Pairing flow: phone scans QR / enters 6-digit code to approve
+    if (url.pathname === "/api/pairing/approve" && request.method === "POST") {
+      let body: { code?: string; deviceName?: string; deviceModel?: string };
+      try {
+        body = (await request.json()) as {
+          code?: string;
+          deviceName?: string;
+          deviceModel?: string;
+        };
+      } catch {
+        return jsonResponse(request, { ok: false, reason: "invalid_json" }, 400);
+      }
+      const code = (body.code ?? "").trim().toUpperCase();
+      if (!PAIR_CODE_RE.test(code)) {
+        return jsonResponse(request, { ok: false, reason: "invalid_code" }, 400);
+      }
+      const stub = env.PAIRING_GRANT.getByName(code);
+      const res = await stub.approve(
+        (body.deviceName ?? "Android").slice(0, 64),
+        (body.deviceModel ?? "").slice(0, 64),
+      );
+      return jsonResponse(request, res, res.ok ? 200 : 404);
+    }
+
+    // 5. Pairing flow: web polls status until phone approves
+    if (url.pathname === "/api/pairing/poll" && request.method === "GET") {
+      const code = (url.searchParams.get("code") ?? "").trim().toUpperCase();
+      if (!PAIR_CODE_RE.test(code)) {
+        return jsonResponse(request, { status: "invalid" }, 400);
+      }
+      const stub = env.PAIRING_GRANT.getByName(code);
+      const state = await stub.poll();
+      if (!state) {
+        return jsonResponse(request, { status: "expired" }, 404);
+      }
+      return jsonResponse(request, state);
+    }
+
+    // 6. WebSocket Signaling Room (Durable Object per roomId)
+    if (url.pathname.startsWith("/ws/room/")) {
+      const roomId = decodeURIComponent(
+        url.pathname.slice("/ws/room/".length),
+      ).trim();
+      if (!ROOM_ID_RE.test(roomId)) {
+        return jsonResponse(
+          request,
+          { error: "INVALID_ROOM_ID", message: "Invalid roomId format" },
+          400,
+        );
+      }
+      const stub = env.SIGNALING_ROOM.getByName(roomId);
+      const forwardUrl = new URL(request.url);
+      forwardUrl.searchParams.set("roomId", roomId);
+      return stub.fetch(new Request(forwardUrl.toString(), request));
+    }
+
+    // 7. Static frontend assets (Vite SPA)
+    if (env.ASSETS) {
+      return env.ASSETS.fetch(request);
+    }
+
+    return new Response("Not Found", { status: 404 });
+  },
+} satisfies ExportedHandler<Env>;

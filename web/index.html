@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>NIO Cast — 公网多屏车机投屏中控</title>
+  <script>
+    (function () {
+      try {
+        var f = new URLSearchParams(location.search).get("theme");
+        var t = (f === "light" || f === "dark")
+          ? f
+          : (new Date().getHours() >= 6 && new Date().getHours() < 18 ? "light" : "dark");
+        document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {
+        document.documentElement.setAttribute("data-theme", "dark");
+      }
+    })();
+  </script>
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Left Cockpit Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-top">
+        <button class="sb-btn sb-brand" id="btn-home-view" title="投屏状态 / 扫码配对">
+          <svg viewBox="0 0 24 24"><path d="M4 5h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-6v2h3v2H7v-2h3v-2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm0 2v8h16V7H4z"/></svg>
+        </button>
+        <button class="sb-btn" id="btn-all-apps" title="所有手机应用">
+          <svg viewBox="0 0 24 24"><path d="M4 4h4v4H4V4zm6 0h4v4h-4V4zm6 0h4v4h-4V4zM4 10h4v4H4v-4zm6 0h4v4h-4v-4zm6 0h4v4h-4v-4zM4 16h4v4H4v-4zm6 0h4v4h-4v-4zm6 0h4v4h-4v-4z"/></svg>
+          <span>应用</span>
+        </button>
+        <div class="sidebar-pinned" id="sidebar-pinned"></div>
+      </div>
+
+      <div class="sidebar-bottom">
+        <button class="sb-btn" id="btn-screen-toggle" title="切换手机熄屏/亮屏">
+          <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.389 5.389 0 0 1-4.4 2.26 5.403 5.403 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"/></svg>
+          <span>熄屏</span>
+        </button>
+        <button class="sb-btn" id="btn-diagnostics" title="公网链路与画质调节">
+          <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/></svg>
+          <span>网络</span>
+        </button>
+        <button class="sb-btn" id="btn-webusb" title="WebUSB 激活手机 ADB 5555">
+          <svg viewBox="0 0 24 24"><path d="M15 7v4h1v2h-3V5h2l-3-4-3 4h2v8H8v-2.07c.7-.37 1.2-1.08 1.2-1.93 0-1.21-.99-2.2-2.2-2.2S4.8 7.79 4.8 9c0 .85.5 1.56 1.2 1.93V13c0 1.11.89 2 2 2h3v3.05c-.71.37-1.2 1.1-1.2 1.95 0 1.22.99 2.2 2.2 2.2s2.2-.98 2.2-2.2c0-.85-.49-1.58-1.2-1.95V15h3c1.11 0 2-.89 2-2v-2h1V7h-4z"/></svg>
+          <span>激活</span>
+        </button>
+        <button class="sb-btn" id="btn-download-app" title="下载 Android 手机端 App">
+          <svg viewBox="0 0 24 24"><path d="M5 20h14v-2H5v2zm7-18v10.17l3.59-3.58L17 10l-5 5-5-5 1.41-1.41L11 12.17V2h1z"/></svg>
+          <span>下载</span>
+        </button>
+        <button class="sb-btn" id="btn-manual" title="用户手册与 App 激活指南">
+          <svg viewBox="0 0 24 24"><path d="M18 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zM6 4h5v8l-2.5-1.5L6 12V4zm0 16v-5.5l2.5-1.5L11 14.5V16h7v4H6zm12-6h-5V4h5v10z"/></svg>
+          <span>手册</span>
+        </button>
+        <button class="sb-btn" id="btn-theme" title="切换白天/黑夜主题">
+          <svg viewBox="0 0 24 24"><path d="M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0-5h-1v3h2V2h-1zm0 17h-1v3h2v-3h-1zM4.22 5.64l-1.41 1.41 2.12 2.12 1.41-1.41-2.12-2.12zm14.85 11.31l-1.41 1.41 2.12 2.12 1.41-1.41-2.12-2.12zM2 12v1h3v-2H2v1zm17 0v1h3v-2h-3v1zM4.93 19.07l1.41 1.41 2.12-2.12-1.41-1.41-2.12 2.12zm12.73-12.73l1.41 1.41 2.12-2.12-1.41-1.41-2.12 2.12z"/></svg>
+          <span>主题</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Stage -->
+    <main class="main-stage">
+      <!-- Top Status Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="status-dot" id="conn-dot"></span>
+          <span class="status-text" id="conn-status">等待手机配对</span>
+          <span class="badge badge-transport" id="transport-badge" style="display:none;">--</span>
+          <span class="badge badge-metrics" id="metrics-badge" style="display:none;">--</span>
+        </div>
+        <div class="topbar-right">
+          <select id="quality-select" class="quality-select" title="公网自适应画质模式">
+            <option value="auto">画质: 公网自适应</option>
+            <option value="saver">画质: 省流 1.2M / 30fps</option>
+            <option value="balanced">画质: 均衡 2.5M / 45fps</option>
+            <option value="hd">画质: 高清 5M / 60fps</option>
+          </select>
+          <button class="top-btn" id="btn-audio-route" style="display:none;" title="在车机网页与手机扬声器/蓝牙之间切换音频输出">🔊 输出: 车机网页</button>
+          <button class="top-btn" id="btn-mute-audio" style="display:none;" title="网页端静音/取消静音">静音</button>
+          <button class="top-btn" id="btn-stop-cast" style="display:none;">断开投屏</button>
+        </div>
+      </header>
+
+      <!-- Pairing / Pre-Cast View -->
+      <section class="pairing-view" id="pairing-view">
+        <div class="pairing-card">
+          <div class="pairing-hero">
+            <div class="qr-box" id="qr-box">
+              <div class="qr-loading">正在生成配对码…</div>
+            </div>
+            <div class="pair-code-wrap">
+              <span class="pair-label">6 位配对码</span>
+              <span class="pair-code" id="pair-code">------</span>
+              <button class="link-btn" id="btn-refresh-pair">刷新配对码</button>
+            </div>
+          </div>
+
+          <div class="pairing-info">
+            <h1>NIO Cast</h1>
+            <p class="subtitle">公网直连 / Cloudflare TURN 穿透 · 车机热点隔离也能连</p>
+
+            <div class="feature-pills">
+              <span class="pill">公网 STUN + Cloudflare TURN</span>
+              <span class="pill">3 路独立虚拟屏并行</span>
+              <span class="pill">WebCodecs 低延迟硬解</span>
+              <span class="pill">方向盘切歌 / 刷短视频</span>
+            </div>
+
+            <div class="home-quick-actions">
+              <button class="quick-action-btn primary" id="btn-hero-download" type="button">
+                <span class="qa-icon">📥</span>
+                <span class="qa-text">
+                  <strong>下载 Android App</strong>
+                  <small id="hero-apk-meta">Cloudflare 高速直链 · 扫码或直接下载</small>
+                </span>
+              </button>
+              <button class="quick-action-btn" id="btn-hero-manual" type="button">
+                <span class="qa-icon">📖</span>
+                <span class="qa-text">
+                  <strong>用户激活手册</strong>
+                  <small>免电脑无线调试 / WebUSB 详细图文指南</small>
+                </span>
+              </button>
+            </div>
+
+            <div class="manual-room">
+              <label for="manual-room-input">或直接输入固定房间号（便于车机收藏）</label>
+              <div class="manual-room-row">
+                <input id="manual-room-input" type="text" placeholder="例如 mycar2026" autocomplete="off" />
+                <button class="primary-btn" id="btn-join-room">进入房间</button>
+              </div>
+            </div>
+
+            <div class="passcode-row" id="passcode-row" style="display:none;">
+              <label for="passcode-input">访问口令</label>
+              <input id="passcode-input" type="password" placeholder="输入部署时配置的 ACCESS_PASSCODE" />
+            </div>
+
+            <div class="phone-status-box" id="phone-status-box" style="display:none;">
+              <div class="phone-status-title" id="phone-status-title">手机已上线</div>
+              <div class="phone-status-desc" id="phone-status-desc"></div>
+              <div class="phone-status-actions">
+                <button class="primary-btn" id="btn-start-cast">开始投屏</button>
+                <button class="ghost-btn" id="btn-takeover" style="display:none;">接管当前投屏</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Multi-Display Cast Stage (Up to 3 Virtual Displays) -->
+      <section class="cast-view" id="cast-view" style="display:none;">
+        <div class="slots-wrapper" id="slots-wrapper"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- All Apps Modal -->
+  <div class="modal-overlay" id="apps-modal" style="display:none;">
+    <div class="modal-card modal-apps">
+      <div class="modal-header">
+        <h2>选择手机应用（点图标打开 · 点右上角 📌 固定到左侧 Dock）</h2>
+        <button class="modal-close" data-close="apps-modal">✕</button>
+      </div>
+      <div class="modal-search">
+        <input id="apps-search-input" type="text" placeholder="搜索应用名称或包名…" autocomplete="off" />
+      </div>
+      <div class="apps-body">
+        <div class="apps-scroll" id="apps-grid"></div>
+        <div class="alpha-index" id="apps-alpha-index" aria-label="字母索引"></div>
+        <div class="alpha-bubble" id="apps-alpha-bubble" style="display:none;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Network & TURN Diagnostics Modal -->
+  <div class="modal-overlay" id="diag-modal" style="display:none;">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>公网连接与传输诊断</h2>
+        <button class="modal-close" data-close="diag-modal">✕</button>
+      </div>
+      <div class="diag-body" id="diag-body">
+        <div class="diag-row"><span>信令房间</span><strong id="diag-room">--</strong></div>
+        <div class="diag-row"><span>TURN 服务提供方</span><strong id="diag-turn-provider">--</strong></div>
+        <div class="diag-row"><span>当前 ICE 传输路径</span><strong id="diag-ice-path">--</strong></div>
+        <div class="diag-row"><span>本地 / 远端地址</span><strong id="diag-ice-addrs">--</strong></div>
+        <div class="diag-row"><span>本地 Host 候选</span><strong id="diag-local-hosts">--</strong></div>
+        <div class="diag-row"><span>实时 RTT 延迟</span><strong id="diag-rtt">--</strong></div>
+        <div class="diag-row"><span>当前自适应码率</span><strong id="diag-bitrate">--</strong></div>
+        <div class="diag-row"><span>音频接收统计</span><strong id="diag-audio">--</strong></div>
+      </div>
+      <div class="modal-footer">
+        <button class="ghost-btn" id="btn-unmask-lan">授权局域网直连</button>
+        <button class="ghost-btn" id="btn-force-idr">请求关键帧</button>
+        <button class="primary-btn" id="btn-ice-restart">重新协商连接</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- WebUSB ADB Activation Modal -->
+  <div class="modal-overlay" id="webusb-modal" style="display:none;">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>激活手机虚拟屏权限（无线调试 / WebUSB ADB）</h2>
+        <button class="modal-close" data-close="webusb-modal">✕</button>
+      </div>
+      <div class="activate-body">
+        <div class="activate-option">
+          <h3>方式一：手机内置无线调试激活（推荐，Android 11+ 免电脑）</h3>
+          <p>无需数据线和电脑！在手机打开「开发者选项 → 无线调试」，进入 NIO Cast App 点击「无线调试配对」即可纯手机本地完成激活。重启后点「一键无线激活」3 秒恢复。</p>
+          <div class="webusb-actions" style="margin-top:10px;">
+            <button class="ghost-btn" id="btn-webusb-to-manual" type="button">查看详细激活手册 →</button>
+          </div>
+        </div>
+        <div class="activate-option">
+          <h3>方式二：浏览器 WebUSB 一键开启 5555 端口</h3>
+          <p>用数据线将手机连接到电脑 Chrome / Edge，开启「USB 调试」（小米/红米需同时开启「USB 调试（安全设置）」），点击下方按钮直接执行 <code>adb tcpip 5555</code>：</p>
+          <div class="webusb-status" id="webusb-status">准备就绪（需在支持 WebUSB 的桌面浏览器使用）</div>
+          <div class="webusb-actions">
+            <button class="primary-btn" id="btn-webusb-run">连接手机并激活 tcpip 5555</button>
+          </div>
+        </div>
+        <div class="activate-option">
+          <h3>方式三：电脑终端命令</h3>
+          <pre class="code-box">adb tcpip 5555</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Download Android App Modal -->
+  <div class="modal-overlay" id="download-modal" style="display:none;">
+    <div class="modal-card modal-download">
+      <div class="modal-header">
+        <h2>下载 NIO Cast Android 手机端</h2>
+        <button class="modal-close" data-close="download-modal">✕</button>
+      </div>
+      <div class="download-body">
+        <div class="download-grid">
+          <div class="download-qr-col">
+            <div class="apk-qr-box" id="apk-qr-box">
+              <div class="qr-loading">正在生成下载二维码…</div>
+            </div>
+            <p class="apk-qr-caption">用 Android 手机扫码直接下载安装包</p>
+          </div>
+          <div class="download-info-col">
+            <div class="apk-title-row">
+              <strong>NIO Cast for Android</strong>
+              <span class="badge" id="apk-version-badge">检测版本中…</span>
+            </div>
+            <p class="apk-subtitle" id="apk-status-desc">由 Cloudflare 边缘网络直链托管，无需科学上网，支持 Android 8.0+ 手机安装。</p>
+            <div class="apk-meta-list">
+              <div class="apk-meta-row"><span>安装包文件</span><strong id="apk-filename">niocast-latest.apk</strong></div>
+              <div class="apk-meta-row"><span>支持架构</span><strong id="apk-abi">arm64-v8a / armeabi-v7a</strong></div>
+              <div class="apk-meta-row"><span>文件大小</span><strong id="apk-size">--</strong></div>
+              <div class="apk-meta-row"><span>发布时间</span><strong id="apk-updated">--</strong></div>
+              <div class="apk-meta-row"><span>SHA-256</span><strong class="mono-hash" id="apk-sha256">--</strong></div>
+            </div>
+            <div class="apk-release-notes" id="apk-notes-wrap" style="display:none;">
+              <span>更新说明：</span><span id="apk-notes"></span>
+            </div>
+            <div class="download-cta-row">
+              <a class="primary-btn download-cta" id="btn-apk-download-direct" href="/download/niocast-latest.apk" download>
+                立即下载 APK 安装包
+              </a>
+              <button class="ghost-btn" id="btn-download-to-manual" type="button">安装后如何激活？</button>
+            </div>
+          </div>
+        </div>
+        <div class="manual-callout info">
+          <strong>安装提示：</strong>
+          若使用微信扫一扫打开，请点击右上角 <strong>「··· → 在浏览器打开」</strong> 再下载；系统提示「未知来源应用」时请允许当前浏览器安装（安装包由 GitHub Actions 自动签名编译）。
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- User Manual & Activation Guide Modal -->
+  <div class="modal-overlay" id="manual-modal" style="display:none;">
+    <div class="modal-card modal-manual">
+      <div class="modal-header">
+        <h2>NIO Cast 用户手册与 App 激活指南</h2>
+        <button class="modal-close" data-close="manual-modal">✕</button>
+      </div>
+      <div class="manual-tabs" role="tablist">
+        <button class="manual-tab active" data-manual-tab="quickstart" type="button">快速上手</button>
+        <button class="manual-tab" data-manual-tab="wireless" type="button">无线调试激活（推荐）</button>
+        <button class="manual-tab" data-manual-tab="webusb" type="button">WebUSB / 电脑激活</button>
+        <button class="manual-tab" data-manual-tab="brands" type="button">品牌必看设置</button>
+        <button class="manual-tab" data-manual-tab="faq" type="button">车机连接与排查</button>
+      </div>
+      <div class="manual-body">
+        <!-- Tab 1: Quickstart -->
+        <div class="manual-panel active" data-manual-panel="quickstart">
+          <div class="manual-callout success">
+            <strong>为什么需要激活？</strong> NIO Cast 通过 Android 系统调试权限（Shell UID）在手机端创建独立虚拟屏、注入触控并支持物理熄屏投屏，无需 Root，重启前激活一次即可持续使用。
+          </div>
+          <div class="manual-steps">
+            <div class="manual-step">
+              <div class="step-num">1</div>
+              <div class="step-content">
+                <h3>下载并安装手机端 App</h3>
+                <p>在 Android 8.0 及以上手机上下载安装 NIO Cast APK，并授予通知权限（用于无线调试配对码回复）与相机权限（用于扫码连接车机）。</p>
+                <div class="step-actions">
+                  <button class="primary-btn" id="btn-manual-open-download" type="button">打开下载弹窗 / 扫码下载</button>
+                </div>
+              </div>
+            </div>
+            <div class="manual-step">
+              <div class="step-num">2</div>
+              <div class="step-content">
+                <h3>激活手机虚拟屏与反控权限（二选一）</h3>
+                <ul>
+                  <li><strong>Android 11+（推荐，免电脑）</strong>：使用 App 内置「无线调试配对」纯本地激活，无需安装任何第三方工具，无需插数据线。</li>
+                  <li><strong>Android 8–10 或无 Wi-Fi 环境</strong>：使用电脑 Chrome / Edge 浏览器的 <strong>WebUSB</strong> 一键激活 <code>adb tcpip 5555</code>。</li>
+                </ul>
+                <div class="step-actions">
+                  <button class="ghost-btn" data-jump-manual="wireless" type="button">看无线调试详细步骤 →</button>
+                  <button class="ghost-btn" id="btn-manual-open-webusb" type="button">打开 WebUSB 一键激活</button>
+                </div>
+              </div>
+            </div>
+            <div class="manual-step">
+              <div class="step-num">3</div>
+              <div class="step-content">
+                <h3>连接车机 / 电脑大屏开始投屏</h3>
+                <p>在车机浏览器打开本网页，使用手机 App 点击 <strong>「扫码连接」</strong> 或输入 6 位配对码（也支持收藏固定房间号链接如 <code>?room=mycar2026</code>），手机上线后点击网页上的 <strong>「开始投屏」</strong> 即可同时开启最多 3 个独立虚拟屏。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Wireless Debugging Activation -->
+        <div class="manual-panel" data-manual-panel="wireless">
+          <div class="manual-callout info">
+            <strong>适用条件：</strong> Android 11 及以上系统，手机在<strong>激活时</strong>需连接任意 Wi-Fi（家里、公司或临时热点均可）。激活成功后，上车切换 4G/5G 移动网络或关闭无线调试仍可正常投屏，直到手机重启。
+          </div>
+
+          <h3 class="manual-section-title">第一步：开启「开发者选项」</h3>
+          <div class="manual-steps">
+            <div class="manual-step">
+              <div class="step-num">1</div>
+              <div class="step-content">
+                <p>打开手机 <strong>设置 → 关于手机</strong>（部分机型在「版本信息 / 全部参数与信息」中）。</p>
+              </div>
+            </div>
+            <div class="manual-step">
+              <div class="step-num">2</div>
+              <div class="step-content">
+                <p>连续快速点击 <strong>版本号 / MIUI 版本 / HyperOS 版本 / 操作系统版本</strong> 7 次，按提示输入锁屏密码，直到提示「您已处于开发者模式」。</p>
+              </div>
+            </div>
+          </div>
+
+          <h3 class="manual-section-title">第二步：首次无线调试配对并激活（仅需一次）</h3>
+          <div class="manual-steps">
+            <div class="manual-step">
+              <div class="step-num">1</div>
+              <div class="step-content">
+                <h3>在 App 中发起配对监听</h3>
+                <p>打开手机端 <strong>NIO Cast App</strong>，在顶部「1. 虚拟屏与反控权限状态」卡片点击 <strong>「无线调试配对」</strong>。若弹出通知权限请求，请点<strong>允许</strong>；App 会自动跳转到系统「开发者选项」。</p>
+              </div>
+            </div>
+            <div class="manual-step">
+              <div class="step-num">2</div>
+              <div class="step-content">
+                <h3>打开「无线调试」并点击「使用配对码配对设备」</h3>
+                <p>在「开发者选项」中向下滚动，打开 <strong>「无线调试」</strong> 开关（弹窗勾选「始终允许在此网络上进行调试」），然后点击「无线调试」文字进入详情页，点击 <strong>「使用配对码配对设备」</strong>。</p>
+                <p class="step-tip">⚠️ 屏幕上会出现 <strong>6 位配对码</strong> 与 <strong>IP 地址和端口</strong>，此时请<strong>保持此弹窗停留在屏幕上不要关闭</strong>！</p>
+              </div>
+            </div>
+            <div class="manual-step">
+              <div class="step-num">3</div>
+              <div class="step-content">
+                <h3>在顶部通知栏直接回复 6 位配对码</h3>
+                <p>约 1–2 秒后顶部会弹出 <strong>NIO Cast「已找到配对服务」</strong> 通知 → 下拉通知栏点击 <strong>「输入配对码」</strong> → 输入屏幕上的 6 位数字并点发送 → 等待 2–3 秒提示 <strong>「NIO Cast 无线调试激活成功」</strong> 即可返回 App！</p>
+              </div>
+            </div>
+            <div class="manual-step">
+              <div class="step-num">4</div>
+              <div class="step-content">
+                <h3>备用方案：如果通知栏被折叠或未出现输入框</h3>
+                <p>用手机<strong>分屏</strong>或<strong>悬浮小窗</strong>同时打开系统「无线调试」和 NIO Cast App → 在 App 中点击展开 <strong>「通知栏被折叠？点此手动输入配对码/端口」</strong> → 填入弹窗显示的 <strong>配对端口</strong>（冒号后的 5 位数字）和 <strong>6 位配对码</strong> → 点击 <strong>「手动配对并激活」</strong>。</p>
+              </div>
+            </div>
+          </div>
+
+          <h3 class="manual-section-title">第三步：手机重启后快速恢复激活（无需重新配对）</h3>
+          <div class="manual-callout warn">
+            手机重启后后台进程会被系统清理。恢复只需 3 秒：连接任意 Wi-Fi → 在「开发者选项」重新打开 <strong>「无线调试」</strong> 开关 → 打开 NIO Cast App 点击 <strong>「一键无线激活」</strong> 即可！（如自动搜索超时，可在展开区填入无线调试页显示的「IP 地址和端口」后半段端口号，点「用指定端口激活」。）
+          </div>
+        </div>
+
+        <!-- Tab 3: WebUSB / PC Activation -->
+        <div class="manual-panel" data-manual-panel="webusb">
+          <div class="manual-callout info">
+            <strong>适用场景：</strong> Android 8.0 / 9 / 10 设备（系统无原生无线调试），或当前无法连接 Wi-Fi 时。通过电脑数据线开启 <code>adb tcpip 5555</code>，拔线后即可无线使用直到手机重启。
+          </div>
+          <div class="manual-steps">
+            <div class="manual-step">
+              <div class="step-num">1</div>
+              <div class="step-content">
+                <h3>手机开启「USB 调试」</h3>
+                <p>先按「无线调试激活」中的第一步开启开发者选项，然后进入 <strong>设置 → 开发者选项</strong>，打开 <strong>「USB 调试」</strong>（小米/红米手机必须同时打开 <strong>「USB 调试（安全设置）」</strong>）。</p>
+              </div>
+            </div>
+            <div class="manual-step">
+              <div class="step-num">2</div>
+              <div class="step-content">
+                <h3>用数据线连接电脑并使用 Chrome / Edge 激活</h3>
+                <p>用支持数据传输的 USB 线将手机连到电脑，手机选择「传输文件（MTP）」。在电脑 Chrome 或 Edge 浏览器打开本网页，点击左侧 <strong>「激活」</strong> → 点击 <strong>「连接手机并激活 tcpip 5555」</strong>。</p>
+                <p class="step-tip">首次连接时手机会弹出「允许 USB 调试吗？」对话框，勾选「一律允许」并点确定。</p>
+                <div class="step-actions">
+                  <button class="primary-btn" id="btn-manual-open-webusb-2" type="button">立即打开 WebUSB 激活弹窗</button>
+                </div>
+              </div>
+            </div>
+            <div class="manual-step">
+              <div class="step-num">3</div>
+              <div class="step-content">
+                <h3>电脑终端命令备用方式</h3>
+                <p>如果电脑已安装 Android Platform Tools（<code>adb</code>），也可以直接在终端执行：</p>
+                <pre class="code-box">adb tcpip 5555</pre>
+                <p class="step-tip">提示：如果浏览器 WebUSB 提示 <code>USB 接口被占用</code>，说明本机 adb 服务占用了手机接口，先在电脑终端执行 <code>adb kill-server</code> 后再点 WebUSB 激活即可。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 4: Brand Settings -->
+        <div class="manual-panel" data-manual-panel="brands">
+          <div class="manual-callout warn">
+            <strong>重要提醒：</strong> 部分国产手机系统默认禁止 ADB 模拟触控或会严格查杀熄屏后台进程，请按你的手机品牌完成以下一次性设置，可显著提升稳定性和反控成功率。
+          </div>
+          <div class="brand-grid">
+            <div class="brand-card">
+              <h3>小米 / 红米 / POCO（MIUI / HyperOS）</h3>
+              <ul>
+                <li><strong>必须开启</strong>：开发者选项 → <strong>「USB 调试（安全设置）」</strong>，否则车机大屏只能看画面无法点击滑动。</li>
+                <li>应用设置 → NIO Cast → 省电策略设为 <strong>「无限制」</strong>，并开启「自启动」。</li>
+                <li>若无线调试通知栏无法直接回复，可使用系统小窗模式手动输入配对码。</li>
+              </ul>
+            </div>
+            <div class="brand-card">
+              <h3>华为 / 荣耀（HarmonyOS / MagicOS）</h3>
+              <ul>
+                <li>开发者选项中开启 <strong>「仅充电模式下允许 ADB 调试」</strong>，避免切换 USB 模式后权限失效。</li>
+                <li>设置 → 应用和服务 → 应用启动管理 → 将 NIO Cast 改为<strong>手动管理</strong>（全选允许自启动/关联启动/后台活动）。</li>
+              </ul>
+            </div>
+            <div class="brand-card">
+              <h3>OPPO / 一加 / 真我（ColorOS）</h3>
+              <ul>
+                <li>开发者选项滑到最底部，开启 <strong>「禁止权限监控」</strong>，确保虚拟屏触控注入正常。</li>
+                <li>电池设置中将 NIO Cast 设为允许完全后台行为，并在多任务卡片右上角加锁。</li>
+              </ul>
+            </div>
+            <div class="brand-card">
+              <h3>vivo / iQOO（OriginOS）</h3>
+              <ul>
+                <li>开发者选项开启 <strong>「USB 调试」</strong> 与 <strong>「USB 模拟点击 / 安全设置」</strong>。</li>
+                <li>设置 → 电池 → 后台耗电管理 → NIO Cast 选择<strong>允许后台高耗电</strong>。</li>
+              </ul>
+            </div>
+          </div>
+          <div class="manual-callout info" style="margin-top:12px;">
+            <strong>一键保活入口：</strong> 在 NIO Cast App 首页点击 <strong>「省电策略『无限制』」</strong> 按钮可直接跳转到系统电池白名单设置；熄屏投屏前建议在手机多任务界面给 NIO Cast <strong>加锁</strong>。
+          </div>
+        </div>
+
+        <!-- Tab 5: Car Connection & FAQ -->
+        <div class="manual-panel" data-manual-panel="faq">
+          <h3 class="manual-section-title">车机高效连接技巧</h3>
+          <div class="manual-steps">
+            <div class="manual-step">
+              <div class="step-num">1</div>
+              <div class="step-content">
+                <h3>固定房间号书签（上车秒连）</h3>
+                <p>在车机浏览器地址栏输入 <code>?room=你的房间号</code>（例如 <code>/?room=mycar2026</code>）并加入书签；手机 App 填入相同的房间号。以后上车只需点开书签，无需每次扫码。</p>
+              </div>
+            </div>
+            <div class="manual-step">
+              <div class="step-num">2</div>
+              <div class="step-content">
+                <h3>方向盘切歌与声音路由</h3>
+                <p>投屏后可在顶部栏随时切换 <strong>「🔊 输出: 车机网页」</strong> 或 <strong>「📱 输出: 手机/蓝牙」</strong>；手机下拉快捷开关也可添加「NIO Cast 声音」磁贴。方向盘上一曲/下一曲会自动适配音乐切歌或抖音/小红书上下滑屏。</p>
+              </div>
+            </div>
+          </div>
+
+          <h3 class="manual-section-title">常见问题排查</h3>
+          <div class="faq-list">
+            <div class="faq-item">
+              <h4>Q1：点击「一键无线激活」提示「未发现本机无线调试端口」？</h4>
+              <p>请确认手机当前已连接 Wi-Fi 且「开发者选项 → 无线调试」处于开启状态。如果仍搜索不到，请点击展开 App 内的手动输入区，将系统「无线调试」页面上显示的「IP 地址和端口」冒号后的端口号填入「无线调试连接端口」，点击「用指定端口激活」。</p>
+            </div>
+            <div class="faq-item">
+              <h4>Q2：配对时提示「配对码不正确」或「TLS 握手失败」？</h4>
+              <p>系统每次关闭再打开「使用配对码配对设备」弹窗都会刷新端口号与 6 位配对码。请保持弹窗不要关闭，重新在通知栏回复或通过分屏填写当前弹窗显示的最新端口和 6 位数字。</p>
+            </div>
+            <div class="faq-item">
+              <h4>Q3：画面可以正常投屏，但在车机屏幕上点击没有反应？</h4>
+              <p>小米/红米/vivo/OPPO 手机请检查开发者选项是否开启了「USB 调试（安全设置）」或「禁止权限监控」（详见「品牌必看设置」标签页）。</p>
+            </div>
+            <div class="faq-item">
+              <h4>Q4：手机连着车机热点，网页一直转圈或提示连接失败？</h4>
+              <p>车机热点常开启 AP 隔离，系统会自动切换至 Cloudflare 公网 TURN 中继穿透。点击左侧「网络」按钮可查看当前路径（<code>LAN 直连</code> / <code>公网 STUN</code> / <code>公网 TURN 中继</code>），并可点击「重新协商连接」或切换「省流」画质。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast notification -->
+  <div class="toast-container" id="toast-container"></div>
+
+  <!-- Hidden Opus WebRTC Audio Element -->
+  <audio id="phoneAudio" autoplay playsinline style="display:none;"></audio>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

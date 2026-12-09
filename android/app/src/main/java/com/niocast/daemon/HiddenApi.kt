@@ -1,0 +1,559 @@
+package com.niocast.daemon
+
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.hardware.display.VirtualDisplayConfig
+import android.os.Build
+import android.os.IBinder
+import android.os.SystemClock
+import android.util.Log
+import android.view.InputDevice
+import android.view.InputEvent
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.Surface
+
+/**
+ * Reflection bridge for Android hidden/system APIs executed inside CastDaemon
+ * under shell privileges (UID 2000 via built-in Wireless Debugging or local ADB tcpip 5555).
+ * Supports Android 8 through Android 17 (API 37).
+ */
+object HiddenApi {
+    private const val TAG = "NioHiddenApi"
+
+    private const val VIRTUAL_DISPLAY_FLAG_PUBLIC = 1 shl 0
+    private const val VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY = 1 shl 3
+    private const val VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH = 1 shl 6
+    private const val VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT = 1 shl 7
+    private const val VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 shl 8
+    private const val VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS = 1 shl 9
+    private const val VIRTUAL_DISPLAY_FLAG_TRUSTED = 1 shl 10
+    private const val VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP = 1 shl 11
+    private const val VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED = 1 shl 12
+
+    private const val POWER_MODE_OFF = 0
+    private const val POWER_MODE_NORMAL = 2
+
+    private var inputManagerInstance: Any? = null
+    private var injectInputMethod: java.lang.reflect.Method? = null
+    private var setDisplayIdMethod: java.lang.reflect.Method? = null
+
+    /**
+     * Queries the true logical size (respecting current rotation) of a display via DisplayManagerGlobal.
+     * Essential for display 0 where physical logical size (e.g. 1440x3200) differs from mirror encoder size,
+     * and for virtual displays whose logical size is overridden to match display 0's density.
+     */
+    fun getDisplayLogicalSize(displayId: Int): Pair<Int, Int>? {
+        val info = getDisplayLogicalMetrics(displayId) ?: return null
+        return Pair(info.first, info.second)
+    }
+
+    /**
+     * Returns (logicalWidth, logicalHeight, logicalDensityDpi) for the given displayId.
+     */
+    fun getDisplayLogicalMetrics(displayId: Int): Triple<Int, Int, Int>? {
+        return try {
+            val dmgClass = Class.forName("android.hardware.display.DisplayManagerGlobal")
+            val dmg = dmgClass.getMethod("getInstance").invoke(null)
+            val info = dmgClass.getMethod("getDisplayInfo", Int::class.javaPrimitiveType)
+                .invoke(dmg, displayId) ?: return null
+            val infoClass = info.javaClass
+            val w = infoClass.getField("logicalWidth").getInt(info)
+            val h = infoClass.getField("logicalHeight").getInt(info)
+            val dpi = infoClass.getField("logicalDensityDpi").getInt(info)
+            if (w > 0 && h > 0) Triple(w, h, if (dpi > 0) dpi else 320) else null
+        } catch (t: Throwable) {
+            Log.w(TAG, "getDisplayLogicalMetrics($displayId) failed: ${t.cause?.message ?: t.message}")
+            null
+        }
+    }
+
+    /**
+     * Overrides the logical size & density of a virtual display (displayId > 0) while keeping
+     * the underlying MediaCodec physical surface compact. This ensures single-process apps that
+     * cache display 0's density (e.g. WeChat compat={600dpi}) render at 1:1 native proportions
+     * and SurfaceFlinger cleanly hardware-downscales to the encoder surface.
+     */
+    fun setVirtualDisplayLogicalMetrics(displayId: Int, width: Int, height: Int, dpi: Int): Boolean {
+        if (displayId <= 0) return false
+        try {
+            val wmgClass = Class.forName("android.view.WindowManagerGlobal")
+            val wm = wmgClass.getMethod("getWindowManagerService").invoke(null)
+            if (wm != null) {
+                val wmClass = wm.javaClass
+                wmClass.getMethod(
+                    "setForcedDisplaySize",
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                ).invoke(wm, displayId, width, height)
+                wmClass.getMethod(
+                    "setForcedDisplayDensityForUser",
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                ).invoke(wm, displayId, dpi, 0)
+                // Keep virtual displays strictly upright (ROTATION_0) so portrait-locked apps
+                // (e.g. iQIYI home / Douyin) never rotate a landscape car/fullscreen display 90° sideways.
+                runCatching {
+                    wmClass.getMethod(
+                        "setFixedToUserRotation",
+                        Int::class.javaPrimitiveType,
+                        Int::class.javaPrimitiveType,
+                    ).invoke(wm, displayId, 2) // FIXED_TO_USER_ROTATION_ENABLED
+                }
+                runCatching {
+                    wmClass.getMethod(
+                        "setIgnoreOrientationRequest",
+                        Int::class.javaPrimitiveType,
+                        Boolean::class.javaPrimitiveType,
+                    ).invoke(wm, displayId, true)
+                }
+                runCatching {
+                    val m3 = wmClass.methods.firstOrNull {
+                        it.name == "freezeDisplayRotation" && it.parameterTypes.size == 3
+                    }
+                    val m2 = wmClass.methods.firstOrNull {
+                        it.name == "freezeDisplayRotation" && it.parameterTypes.size == 2
+                    }
+                    when {
+                        m3 != null -> m3.invoke(wm, displayId, 0, "niocast")
+                        m2 != null -> m2.invoke(wm, displayId, 0)
+                    }
+                }
+                Log.i(TAG, "setVirtualDisplayLogicalMetrics(d=$displayId) -> ${width}x${height} @ ${dpi}dpi (upright locked) via IWindowManager")
+                return true
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "IWindowManager display override failed, falling back to wm CLI: ${t.cause?.message ?: t.message}")
+        }
+        return try {
+            val proc = Runtime.getRuntime().exec(
+                arrayOf(
+                    "sh",
+                    "-c",
+                    "wm size ${width}x${height} -d $displayId && " +
+                        "wm density $dpi -d $displayId && " +
+                        "wm fixed-to-user-rotation -d $displayId enabled 2>/dev/null; " +
+                        "wm user-rotation -d $displayId lock 0 2>/dev/null; " +
+                        "wm set-ignore-orientation-request -d $displayId true 2>/dev/null; true",
+                ),
+            )
+            val code = proc.waitFor()
+            Log.i(TAG, "setVirtualDisplayLogicalMetrics(d=$displayId) -> ${width}x${height} @ ${dpi}dpi via wm CLI (exit=$code)")
+            code == 0
+        } catch (t: Throwable) {
+            Log.e(TAG, "wm CLI override failed: ${t.message}")
+            false
+        }
+    }
+
+    fun clearVirtualDisplayLogicalMetrics(displayId: Int) {
+        if (displayId <= 0) return
+        try {
+            val wmgClass = Class.forName("android.view.WindowManagerGlobal")
+            val wm = wmgClass.getMethod("getWindowManagerService").invoke(null)
+            if (wm != null) {
+                val wmClass = wm.javaClass
+                wmClass.getMethod("clearForcedDisplaySize", Int::class.javaPrimitiveType)
+                    .invoke(wm, displayId)
+                wmClass.getMethod(
+                    "clearForcedDisplayDensityForUser",
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                ).invoke(wm, displayId, 0)
+                return
+            }
+        } catch (_: Throwable) {
+        }
+        try {
+            Runtime.getRuntime().exec(
+                arrayOf("sh", "-c", "wm size reset -d $displayId; wm density reset -d $displayId")
+            ).waitFor()
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Mirrors physical main display (displayId = 0) onto the MediaCodec input Surface.
+     * On Android 11..17 uses `DisplayManager.createVirtualDisplay(name, w, h, displayIdToMirror, surface)`
+     * (same API used by scrcpy 2.4+/3.x after SurfaceControl.createDisplay was removed in Android 14).
+     */
+    fun createMainScreenMirrorVirtualDisplay(
+        name: String,
+        width: Int,
+        height: Int,
+        surface: Surface,
+    ): VirtualDisplay? {
+        // Path 1: Static hidden DisplayManager.createVirtualDisplay(String, int, int, int displayIdToMirror, Surface)
+        try {
+            val dmClass = DisplayManager::class.java
+            val staticMethod = dmClass.getMethod(
+                "createVirtualDisplay",
+                String::class.java,
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                Surface::class.java,
+            )
+            val vd = staticMethod.invoke(null, name, width, height, 0, surface) as? VirtualDisplay
+            if (vd != null) {
+                Log.i(TAG, "Main mirror created via DisplayManager.createVirtualDisplay(5-arg), id=${vd.display?.displayId}")
+                return vd
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "5-arg DisplayManager.createVirtualDisplay failed: ${t.cause?.message ?: t.message}")
+        }
+
+        // Path 2: DisplayManagerGlobal + VirtualDisplayConfig (Android 14..17 fallback)
+        return createVirtualDisplayWithConfig(name, width, height, 280, surface, ownContentOnly = false)
+    }
+
+    /**
+     * Creates an independent privileged VirtualDisplay (for slot 1 / slot 2) that can host
+     * separate Android apps with independent touch injection and rotation.
+     */
+    fun createIndependentVirtualDisplay(
+        name: String,
+        width: Int,
+        height: Int,
+        dpi: Int,
+        surface: Surface,
+    ): VirtualDisplay? {
+        val vd = createVirtualDisplayWithConfig(name, width, height, dpi, surface, ownContentOnly = true)
+        if (vd != null) return vd
+
+        // Legacy DisplayManager.createVirtualDisplay(name, w, h, dpi, surface, flags)
+        return try {
+            val appCtx = getSystemContext()
+            val dm = appCtx?.getSystemService(DisplayManager::class.java)
+            val flags = VIRTUAL_DISPLAY_FLAG_PUBLIC or
+                VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+                VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH or
+                VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL or
+                VIRTUAL_DISPLAY_FLAG_TRUSTED
+            dm?.createVirtualDisplay(name, width, height, dpi, surface, flags)
+        } catch (t: Throwable) {
+            Log.e(TAG, "createIndependentVirtualDisplay failed: ${t.cause?.message ?: t.message}")
+            null
+        }
+    }
+
+    private fun createVirtualDisplayWithConfig(
+        name: String,
+        width: Int,
+        height: Int,
+        dpi: Int,
+        surface: Surface,
+        ownContentOnly: Boolean,
+    ): VirtualDisplay? {
+        if (Build.VERSION.SDK_INT < 30) return null
+        return try {
+            // Intentionally omit VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT so portrait-locked apps
+            // never rotate a landscape fullscreen virtual display 90° sideways on the car browser.
+            var flags = VIRTUAL_DISPLAY_FLAG_PUBLIC or
+                VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH or
+                VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL or
+                VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS or
+                VIRTUAL_DISPLAY_FLAG_TRUSTED or
+                VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED
+            if (ownContentOnly) {
+                flags = flags or VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP
+            }
+
+            val builder = VirtualDisplayConfig.Builder(name, width, height, dpi)
+                .setSurface(surface)
+                .setFlags(flags)
+            val config = builder.build()
+
+            val dmgClass = Class.forName("android.hardware.display.DisplayManagerGlobal")
+            val dmg = dmgClass.getMethod("getInstance").invoke(null)
+            val ctx = getSystemContext()
+
+            // Try 5-arg createVirtualDisplay(Context, MediaProjection, VirtualDisplayConfig, Callback, Executor)
+            for (m in dmgClass.methods) {
+                if (m.name != "createVirtualDisplay") continue
+                val p = m.parameterTypes
+                if (p.size == 5 && p[2].name.endsWith("VirtualDisplayConfig")) {
+                    val vd = m.invoke(dmg, ctx, null, config, null, null) as? VirtualDisplay
+                    if (vd != null) {
+                        Log.i(TAG, "VirtualDisplay created via DisplayManagerGlobal (${p.size}-arg), id=${vd.display?.displayId}")
+                        return vd
+                    }
+                } else if (p.size == 6 && p[2].name.endsWith("VirtualDisplayConfig")) {
+                    val vd = m.invoke(dmg, ctx, null, config, null, null, null) as? VirtualDisplay
+                    if (vd != null) {
+                        Log.i(TAG, "VirtualDisplay created via DisplayManagerGlobal (${p.size}-arg), id=${vd.display?.displayId}")
+                        return vd
+                    }
+                }
+            }
+            null
+        } catch (t: Throwable) {
+            Log.w(TAG, "createVirtualDisplayWithConfig failed: ${t.cause?.message ?: t.message}")
+            null
+        }
+    }
+
+    /**
+     * Legacy Android 8..13 SurfaceControl mirror fallback.
+     */
+    fun createLegacyMainScreenMirror(
+        name: String,
+        width: Int,
+        height: Int,
+        layerStack: Int,
+        surface: Surface,
+    ): IBinder? {
+        return try {
+            val scClass = Class.forName("android.view.SurfaceControl")
+            val createDisplay = scClass.getMethod(
+                "createDisplay",
+                String::class.java,
+                Boolean::class.javaPrimitiveType,
+            )
+            val displayToken = createDisplay.invoke(null, name, false) as IBinder
+            val openTx = scClass.getMethod("openTransaction")
+            val closeTx = scClass.getMethod("closeTransaction")
+            val setSurface = scClass.getMethod("setDisplaySurface", IBinder::class.java, Surface::class.java)
+            val setProjection = scClass.getMethod(
+                "setDisplayProjection",
+                IBinder::class.java,
+                Int::class.javaPrimitiveType,
+                android.graphics.Rect::class.java,
+                android.graphics.Rect::class.java,
+            )
+            val setLayerStack = scClass.getMethod(
+                "setDisplayLayerStack",
+                IBinder::class.java,
+                Int::class.javaPrimitiveType,
+            )
+            val rect = android.graphics.Rect(0, 0, width, height)
+            openTx.invoke(null)
+            try {
+                setSurface.invoke(null, displayToken, surface)
+                setProjection.invoke(null, displayToken, 0, rect, rect)
+                setLayerStack.invoke(null, displayToken, layerStack)
+            } finally {
+                closeTx.invoke(null)
+            }
+            displayToken
+        } catch (t: Throwable) {
+            Log.w(TAG, "createLegacyMainScreenMirror unavailable: ${t.message}")
+            null
+        }
+    }
+
+    fun destroyMirrorDisplay(token: IBinder?) {
+        if (token == null) return
+        try {
+            val scClass = Class.forName("android.view.SurfaceControl")
+            scClass.getMethod("destroyDisplay", IBinder::class.java).invoke(null, token)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Turns physical screen off/on without locking the device or stopping encoders.
+     */
+    fun setPhysicalScreenPower(screenOn: Boolean): Boolean {
+        return try {
+            val scClass = Class.forName("android.view.SurfaceControl")
+            val token: IBinder? = getPhysicalDisplayToken(scClass)
+            if (token != null) {
+                val setPower = scClass.getMethod(
+                    "setDisplayPowerMode",
+                    IBinder::class.java,
+                    Int::class.javaPrimitiveType,
+                )
+                setPower.invoke(null, token, if (screenOn) POWER_MODE_NORMAL else POWER_MODE_OFF)
+                true
+            } else {
+                false
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "setPhysicalScreenPower failed: ${t.cause?.message ?: t.message}")
+            false
+        }
+    }
+
+    private fun getPhysicalDisplayToken(scClass: Class<*>): IBinder? {
+        // Android 14+ moved physical display token lookup to DisplayControl
+        try {
+            val dcClass = Class.forName("com.android.server.display.DisplayControl")
+            val ids = dcClass.getMethod("getPhysicalDisplayIds").invoke(null) as? LongArray
+            if (ids != null && ids.isNotEmpty()) {
+                return dcClass.getMethod("getPhysicalDisplayToken", Long::class.javaPrimitiveType)
+                    .invoke(null, ids[0]) as? IBinder
+            }
+        } catch (_: Throwable) {
+        }
+        return try {
+            val ids = scClass.getMethod("getPhysicalDisplayIds").invoke(null) as? LongArray
+            if (ids != null && ids.isNotEmpty()) {
+                scClass.getMethod("getPhysicalDisplayToken", Long::class.javaPrimitiveType)
+                    .invoke(null, ids[0]) as? IBinder
+            } else {
+                scClass.getMethod("getInternalDisplayToken").invoke(null) as? IBinder
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun injectMotionEvent(
+        displayId: Int,
+        action: Int,
+        x: Float,
+        y: Float,
+        downTime: Long,
+        eventTime: Long = SystemClock.uptimeMillis(),
+    ): Boolean {
+        val ev = MotionEvent.obtain(
+            downTime,
+            eventTime,
+            action,
+            x,
+            y,
+            if (action == MotionEvent.ACTION_UP) 0f else 1f,
+            1f,
+            0,
+            1f,
+            1f,
+            0,
+            0,
+        )
+        ev.source = InputDevice.SOURCE_TOUCHSCREEN
+        return try {
+            setDisplayId(ev, displayId)
+            injectEvent(ev)
+        } finally {
+            ev.recycle()
+        }
+    }
+
+    fun injectKeyCode(displayId: Int, keyCode: Int): Boolean {
+        val now = SystemClock.uptimeMillis()
+        val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, 0, -1, 0, 0, InputDevice.SOURCE_KEYBOARD)
+        val up = KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, 0, -1, 0, 0, InputDevice.SOURCE_KEYBOARD)
+        setDisplayId(down, displayId)
+        setDisplayId(up, displayId)
+        return injectEvent(down) && injectEvent(up)
+    }
+
+    fun launchAppOnDisplay(
+        packageName: String,
+        displayId: Int,
+        logicalWidth: Int = 0,
+        logicalHeight: Int = 0,
+        logicalDpi: Int = 0,
+    ) {
+        Thread({
+            try {
+                // Allow WindowManagerService to finish attaching DisplayContent before configuring/moving tasks
+                Thread.sleep(160)
+                if (logicalWidth > 0 && logicalHeight > 0 && logicalDpi > 0) {
+                    setVirtualDisplayLogicalMetrics(displayId, logicalWidth, logicalHeight, logicalDpi)
+                    Thread.sleep(80)
+                }
+                // 1. If the app already has a running RootTask on display 0 (e.g. Douyin/WeChat/Maps),
+                //    move that existing task directly onto the target virtual display so it isn't
+                //    delivered back to display 0.
+                val moveCmd = arrayOf(
+                    "sh",
+                    "-c",
+                    "TASK_ID=\$(am stack list | grep ' $packageName/' | head -n 1 | sed -n 's/.*taskId=\\([0-9]*\\):.*/\\1/p'); " +
+                        "if [ -n \"\$TASK_ID\" ]; then am display move-stack \"\$TASK_ID\" $displayId; fi; " +
+                        "COMP=\$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER $packageName | tail -n 1); " +
+                        "if [ -n \"\$COMP\" ] && [ \"\$COMP\" != \"No activity found\" ]; then " +
+                        "am start --display $displayId -f 0x10000000 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\"; fi",
+                )
+                val proc = Runtime.getRuntime().exec(moveCmd)
+                val out = proc.inputStream.bufferedReader().readText().trim()
+                val err = proc.errorStream.bufferedReader().readText().trim()
+                proc.waitFor()
+                Log.i(TAG, "launchAppOnDisplay($packageName -> display $displayId): out=$out err=$err")
+            } catch (t: Throwable) {
+                Log.e(TAG, "launchAppOnDisplay failed: ${t.message}")
+            }
+        }, "launch-$packageName").start()
+    }
+
+    fun injectText(displayId: Int, text: String) {
+        try {
+            val escaped = text.replace("'", "'\\''")
+            val proc = Runtime.getRuntime().exec(
+                arrayOf("sh", "-c", "cmd clipboard set-text '$escaped' 2>/dev/null || input text '$escaped'")
+            )
+            proc.waitFor()
+            injectKeyCode(displayId, KeyEvent.KEYCODE_PASTE)
+        } catch (t: Throwable) {
+            Log.e(TAG, "injectText failed: ${t.message}")
+        }
+    }
+
+    private fun setDisplayId(event: InputEvent, displayId: Int) {
+        if (displayId <= 0) return
+        try {
+            if (setDisplayIdMethod == null) {
+                setDisplayIdMethod = InputEvent::class.java.getMethod(
+                    "setDisplayId",
+                    Int::class.javaPrimitiveType,
+                )
+            }
+            setDisplayIdMethod?.invoke(event, displayId)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun injectEvent(event: InputEvent): Boolean {
+        return try {
+            if (inputManagerInstance == null) {
+                val cls = try {
+                    Class.forName("android.hardware.input.InputManagerGlobal")
+                } catch (_: ClassNotFoundException) {
+                    Class.forName("android.hardware.input.InputManager")
+                }
+                inputManagerInstance = cls.getMethod("getInstance").invoke(null)
+                injectInputMethod = cls.getMethod(
+                    "injectInputEvent",
+                    InputEvent::class.java,
+                    Int::class.javaPrimitiveType,
+                )
+            }
+            (injectInputMethod?.invoke(inputManagerInstance, event, 0) as? Boolean) ?: false
+        } catch (t: Throwable) {
+            Log.e(TAG, "injectInputEvent failed: ${t.cause?.message ?: t.message}")
+            false
+        }
+    }
+
+    fun getShellContext(): android.content.Context? = getSystemContext()
+
+    private fun getSystemContext(): android.content.Context? {
+        return try {
+            val atClass = Class.forName("android.app.ActivityThread")
+            val at = atClass.getMethod("currentActivityThread").invoke(null)
+                ?: atClass.getMethod("systemMain").invoke(null)
+            val base = atClass.getMethod("getSystemContext").invoke(at) as? android.content.Context
+                ?: return null
+            // CastDaemon runs under UID 2000 (shell), so packageName/opPackageName/AttributionSource
+            // MUST be "com.android.shell" to satisfy DisplayManager & AudioRecord UID checks.
+            object : android.content.ContextWrapper(base) {
+                override fun getPackageName(): String = "com.android.shell"
+                override fun getOpPackageName(): String = "com.android.shell"
+                override fun getAttributionSource(): android.content.AttributionSource {
+                    return if (Build.VERSION.SDK_INT >= 31) {
+                        android.content.AttributionSource.Builder(android.os.Process.myUid())
+                            .setPackageName("com.android.shell")
+                            .build()
+                    } else {
+                        super.getAttributionSource()
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+}
