@@ -20,6 +20,12 @@ import {
   pickAlphaIndexLetter,
 } from "./core/appSort.ts";
 import {
+  formatCompactBuildBadge,
+  formatDetailedBuildInfo,
+  formatPairingBuildBadge,
+  getWebBuildInfo,
+} from "./core/buildInfo.ts";
+import {
   formatCastStatusText,
   formatNetworkMismatchGuidance,
   shouldIgnoreSignalingPeerOffline,
@@ -1767,6 +1773,18 @@ function bindUI(): void {
     $<HTMLElement>("diag-modal").style.display = "flex";
   });
 
+  const openDiagFromVersion = () => {
+    $<HTMLElement>("diag-modal").style.display = "flex";
+  };
+  $<HTMLButtonElement>("topbar-version-badge")?.addEventListener(
+    "click",
+    openDiagFromVersion,
+  );
+  $<HTMLButtonElement>("pairing-version-badge")?.addEventListener(
+    "click",
+    openDiagFromVersion,
+  );
+
   $<HTMLButtonElement>("btn-webusb").addEventListener("click", () => {
     $<HTMLElement>("webusb-modal").style.display = "flex";
   });
@@ -2063,7 +2081,34 @@ async function checkServiceHealthInBackground(): Promise<void> {
   }
 }
 
+function renderWebBuildInfo(): void {
+  const info = getWebBuildInfo();
+  const compact = formatCompactBuildBadge(info);
+  const hero = formatPairingBuildBadge(info);
+  const detailed = formatDetailedBuildInfo(info);
+
+  const topbarBadge = $<HTMLButtonElement>("topbar-version-badge");
+  if (topbarBadge) {
+    topbarBadge.textContent = compact;
+    topbarBadge.title = `前端版本：${detailed}（点击查看诊断详情）`;
+  }
+
+  const pairingBadge = $<HTMLButtonElement>("pairing-version-badge");
+  if (pairingBadge) {
+    pairingBadge.textContent = hero;
+    pairingBadge.title = `前端版本：${detailed}（点击查看诊断详情）`;
+  }
+
+  const diagVersion = $<HTMLElement>("diag-web-version");
+  if (diagVersion) {
+    diagVersion.textContent = detailed;
+  }
+
+  console.info("[NIO Cast Web]", detailed);
+}
+
 async function bootstrap(): Promise<void> {
+  renderWebBuildInfo();
   initDisplaySlots();
   bindUI();
   initAlphaIndexInteraction();

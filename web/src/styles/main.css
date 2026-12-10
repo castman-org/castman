@@ -260,6 +260,34 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.version-pill {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.version-pill:hover {
+  color: var(--text);
+  border-color: rgba(59, 130, 246, 0.45);
+  background: rgba(59, 130, 246, 0.1);
+}
+
+@media (max-width: 640px) {
+  .topbar .version-pill {
+    display: none;
+  }
+}
+
 .quality-select {
   background: var(--bg-card);
   color: var(--text);
@@ -406,9 +434,22 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.pairing-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
 .pairing-info h1 {
   font-size: 26px;
-  margin-bottom: 6px;
+  margin-bottom: 0;
+}
+
+.version-pill-hero {
+  font-size: 12px;
+  padding: 4px 10px;
 }
 
 .subtitle {

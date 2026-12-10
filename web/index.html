@@ -83,6 +83,7 @@
           <button class="top-btn" id="btn-audio-route" style="display:none;" title="在车机网页与手机扬声器/蓝牙之间切换音频输出">🔊 输出: 车机网页</button>
           <button class="top-btn" id="btn-mute-audio" style="display:none;" title="网页端静音/取消静音">静音</button>
           <button class="top-btn" id="btn-stop-cast" style="display:none;">断开投屏</button>
+          <button class="version-pill" id="topbar-version-badge" type="button" title="前端版本与构建信息">v--</button>
         </div>
       </header>
 
@@ -105,7 +106,10 @@
           </div>
 
           <div class="pairing-info">
-            <h1>NIO Cast</h1>
+            <div class="pairing-title-row">
+              <h1>NIO Cast</h1>
+              <button class="version-pill version-pill-hero" id="pairing-version-badge" type="button" title="前端版本与构建信息">v--</button>
+            </div>
             <p class="subtitle">手机连车机 Wi-Fi 热点 · 零中继局域网超低延迟直连</p>
 
             <div class="feature-pills">
@@ -200,6 +204,7 @@
         <div class="diag-row"><span>视频码率 / 帧率 / 硬解</span><strong id="diag-bitrate">--</strong></div>
         <div class="diag-row"><span>手机温控与发送背压</span><strong id="diag-sender">--</strong></div>
         <div class="diag-row"><span>音频接收与缓冲</span><strong id="diag-audio">--</strong></div>
+        <div class="diag-row"><span>前端版本</span><strong class="mono-hash" id="diag-web-version">--</strong></div>
       </div>
       <div class="modal-footer">
         <button class="ghost-btn" id="btn-unmask-lan">授权局域网直连</button>
