@@ -1897,6 +1897,7 @@ function bindUI(): void {
       );
     }
     setConnectionIndicator("connecting", "正在请求手机建立热点 LAN 直连…");
+    webrtc.close();
     webrtc.armConnectWatchdog();
     signaling.send({
       type: "command",
@@ -1931,15 +1932,14 @@ function bindUI(): void {
   });
 
   btnStopCast.addEventListener("click", () => {
-    // Notify phone over hotspot LAN DataChannel FIRST so stopping works even when cloud signaling is offline
-    const sentOverDc = webrtc.sendControl({
-      cmd: NC_CMD.SESSION_TERMINATE,
-      reason: "web_user_stop",
-    });
-    signaling.send({
+    const sentOverSignaling = phoneOnline && signaling.send({
       type: "command",
       cmdType: "session.end",
       payload: { reason: "web_user_stop" },
+    });
+    const sentOverDc = !sentOverSignaling && webrtc.sendControl({
+      cmd: NC_CMD.SESSION_TERMINATE,
+      reason: "web_user_stop",
     });
     if (sentOverDc) {
       window.setTimeout(() => {

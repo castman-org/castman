@@ -87,6 +87,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val sessionCommands = Dispatchers.IO.limitedParallelism(1)
     private lateinit var privilege: PrivilegeManager
     private lateinit var appCatalog: AppCatalogManager
     private lateinit var networkGuard: HotspotNetworkGuard
@@ -232,10 +233,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         } catch (_: Throwable) {
             false
         }
-        try {
-            signaling.sendCommand("session.end", JSONObject().put("reason", reason))
-        } catch (_: Throwable) {
-        }
+        if (!sentOverDc) signaling.sendCommand("session.end", JSONObject().put("reason", reason))
         return sentOverDc
     }
 
@@ -522,7 +520,8 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     override fun onCommandMessage(cmdType: String, payload: JSONObject?) {
         when (cmdType) {
             "device.probe" -> publishReadiness()
-            "session.negotiate" -> scope.launch {
+            "session.negotiate" -> scope.launch(sessionCommands) {
+                if (stopping) return@launch
                 val iceRestart = payload?.optBoolean("iceRestart", false) == true
                 val wifi = networkGuard.refresh()
                 if (!wifi.wifiConnected || wifi.links.isEmpty()) {
@@ -548,7 +547,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 }
                 webrtc.startOffer(iceRestart)
             }
-            "session.end" -> {
+            "session.end" -> scope.launch(sessionCommands) {
                 webrtc.close()
                 closeDaemonSocket()
                 _state.value = _state.value.copy(
@@ -632,7 +631,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
             }
             NcCmd.SESSION_TERMINATE -> {
                 Log.i(TAG, "Received session.terminate over nc.control")
-                scope.launch {
+                scope.launch(sessionCommands) {
                     webrtc.close()
                     closeDaemonSocket()
                     _state.value = _state.value.copy(
@@ -656,6 +655,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     // --- DisplayHostDaemon Loopback IPC ("NC" 20 B Fixed Header) ---
 
+    @Synchronized
     private fun ensureDaemonConnected(): Boolean {
         if (daemonSocket != null) return true
         val sock = privilege.ensureDaemonAndConnect() ?: return false
@@ -666,8 +666,9 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     private fun forwardControlToDaemon(json: JSONObject) {
+        val sock = daemonSocket ?: return
         daemonWriteExecutor.execute {
-            val sock = daemonSocket ?: return@execute
+            if (daemonSocket !== sock) return@execute
             try {
                 val payload = json.toString().toByteArray(Charsets.UTF_8)
                 val packet = NioCastProtocol.encodeLoopbackFrame(
@@ -678,7 +679,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 sock.outputStream.flush()
             } catch (t: Throwable) {
                 Log.w(TAG, "forwardControlToDaemon failed: ${t.message}")
-                closeDaemonSocket()
+                closeDaemonSocket(sock)
             }
         }
     }
@@ -690,6 +691,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
             val dataIn = DataInputStream(BufferedInputStream(sock.inputStream, 65_536))
             while (true) {
                 val frame = NioCastProtocol.readLoopbackFrame(dataIn, headerBuf) ?: break
+                if (daemonSocket !== sock) break
                 val h = frame.header
                 when (h.streamType) {
                     LoopbackStreamType.VIDEO_0,
@@ -720,9 +722,9 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
             Log.w(TAG, "readDaemonLoop ended with error: ${t.message}")
         } finally {
             Log.i(TAG, "readDaemonLoop exited, closing daemonSocket")
-            val unexpected = !stopping && webrtc.isDataPlaneActive() && daemonSocket === sock
-            closeDaemonSocket()
-            if (unexpected) {
+            val unexpected = !stopping && webrtc.isDataPlaneActive()
+            val wasCurrent = closeDaemonSocket(sock)
+            if (wasCurrent && unexpected) {
                 val detail = disconnectError?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
                 _state.value = _state.value.copy(
                     lastError = "后台显示守护进程已断开$detail，请重新开始投屏或重新激活",
@@ -786,9 +788,13 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         }
     }
 
-    private fun closeDaemonSocket() {
-        runCatching { daemonSocket?.close() }
+    @Synchronized
+    private fun closeDaemonSocket(expected: Socket? = null): Boolean {
+        val current = daemonSocket ?: return false
+        if (expected != null && current !== expected) return false
         daemonSocket = null
+        runCatching { current.close() }
+        return true
     }
 
     private fun ensureNotificationChannel() {

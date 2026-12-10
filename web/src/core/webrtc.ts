@@ -833,30 +833,18 @@ export class WebRtcManager {
 
   private async handleOffer(remoteSdp: string): Promise<void> {
     remoteSdp = filterHotspotSdp(remoteSdp);
-    // Reuse existing PeerConnection for ICE Restart when still alive
-    if (
-      this.pc &&
-      this.pc.connectionState !== "closed" &&
-      this.pc.signalingState !== "closed"
-    ) {
+    const previous = this.pc;
+    const originId = (sdp: string) => /^o=\S+ (\d+) /m.exec(sdp)?.[1];
+    const sessionId = originId(remoteSdp);
+    if (previous?.remoteDescription && sessionId &&
+        originId(previous.remoteDescription.sdp) === sessionId &&
+        previous.signalingState !== "closed") {
       try {
-        this.answerSent = false;
-        await this.pc.setRemoteDescription({ type: "offer", sdp: remoteSdp });
-        const answer = await this.pc.createAnswer();
-        await this.pc.setLocalDescription(answer);
-        if (this.pc.localDescription?.sdp) {
-          this.signaling.send({
-            type: "answer",
-            sdp: filterHotspotSdp(this.pc.localDescription.sdp),
-          });
-        }
-        this.answerSent = true;
-        while (this.pendingLocalCandidates.length > 0) {
-          this.emitCandidate(this.pendingLocalCandidates.shift()!);
-        }
-        this.armConnectWatchdog();
+        await this.answerOffer(previous, remoteSdp);
+        if (this.pc === previous) this.armConnectWatchdog();
         return;
       } catch (err) {
+        if (this.pc !== previous) return;
         console.warn("[WebRTC] ICE restart reuse failed, rebuilding PC:", err);
       }
     }
@@ -934,15 +922,23 @@ export class WebRtcManager {
     pc.onconnectionstatechange = handleState;
     pc.oniceconnectionstatechange = handleState;
 
+    await this.answerOffer(pc, remoteSdp);
+  }
+
+  private async answerOffer(pc: RTCPeerConnection, remoteSdp: string): Promise<void> {
+    this.answerSent = false;
     await pc.setRemoteDescription({ type: "offer", sdp: remoteSdp });
 
-    while (this.pendingRemoteCandidates.length > 0) {
+    while (this.pc === pc && this.pendingRemoteCandidates.length > 0) {
       const cand = this.pendingRemoteCandidates.shift()!;
       await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
     }
 
+    if (this.pc !== pc) return;
     const answer = await pc.createAnswer();
+    if (this.pc !== pc) return;
     await pc.setLocalDescription(answer);
+    if (this.pc !== pc) return;
     if (pc.localDescription?.sdp) {
       this.signaling.send({
         type: "answer",
