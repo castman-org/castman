@@ -1,6 +1,8 @@
 package com.niocast.webrtc
 
 import com.niocast.network.HotspotNetworkGuard
+import java.net.InetAddress
+import com.niocast.network.WifiLink
 import com.niocast.network.HotspotWifiSnapshot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -61,29 +63,29 @@ class WebRtcSessionPolicyTest {
         val mdnsCand = "candidate:7 1 udp 2122260223 e3b0c442.local 54326 typ host"
         val relayCand = "candidate:8 1 udp 41885439 192.168.43.88 54327 typ relay"
 
-        // Outbound with active Wi-Fi IPv4 192.168.43.88/24
-        assertTrue(WebRtcSessionPolicy.isLanHostCandidate(wifiCand, wifiIpv4 = "192.168.43.88", wifiPrefixLength = 24))
-        assertTrue(WebRtcSessionPolicy.isLanHostCandidate(tcpWifiCand, wifiIpv4 = "192.168.43.88", wifiPrefixLength = 24))
-        assertFalse(WebRtcSessionPolicy.isLanHostCandidate(cellularTenCand, wifiIpv4 = "192.168.43.88", wifiPrefixLength = 24))
-        assertFalse(WebRtcSessionPolicy.isLanHostCandidate(cellularCgnatCand, wifiIpv4 = "192.168.43.88", wifiPrefixLength = 24))
-        assertFalse(WebRtcSessionPolicy.isLanHostCandidate(loopbackCand, wifiIpv4 = "192.168.43.88", wifiPrefixLength = 24))
-        assertFalse(WebRtcSessionPolicy.isLanHostCandidate(publicCand, wifiIpv4 = "192.168.43.88", wifiPrefixLength = 24))
-        assertFalse(WebRtcSessionPolicy.isLanHostCandidate(mdnsCand, wifiIpv4 = "192.168.43.88", allowMdns = false))
-        assertFalse(WebRtcSessionPolicy.isLanHostCandidate(relayCand, wifiIpv4 = "192.168.43.88"))
-
-        val carCand = "candidate:9 1 udp 2122260223 192.168.43.1 54321 typ host"
-        assertTrue(WebRtcSessionPolicy.isWifiInterfaceCandidate(wifiCand, "192.168.43.88"))
-        assertFalse(WebRtcSessionPolicy.isWifiInterfaceCandidate(carCand, "192.168.43.88"))
-        assertFalse(WebRtcSessionPolicy.isWifiInterfaceCandidate(wifiCand, null))
+        val wifi = HotspotWifiSnapshot(wifiConnected = true, links = listOf(
+            WifiLink(InetAddress.getByName("192.168.43.88"), 24),
+            WifiLink(InetAddress.getByName("100.72.1.9"), 27),
+            WifiLink(InetAddress.getByName("fd00::2"), 64),
+        ))
+        val carCand = wifiCand.replace("192.168.43.88", "192.168.43.1")
+        for (line in listOf(wifiCand, tcpWifiCand, wifiCand.replace("192.168.43.88", "fd00:0:0:0:0:0:0:2"))) {
+            assertTrue(wifi.allowsCandidate(line, local = true))
+        }
+        for (line in listOf(carCand, cellularTenCand, cellularCgnatCand, loopbackCand, publicCand, mdnsCand, relayCand)) {
+            assertFalse(wifi.allowsCandidate(line, local = true))
+        }
+        assertFalse(wifi.copy(wifiConnected = false).allowsCandidate(wifiCand, local = true))
+        for (host in listOf("192.168.43.1", "100.72.1.30", "fd00::1", "e3b0c442.local")) {
+            assertTrue(wifi.allowsCandidate(wifiCand.replace("192.168.43.88", host), local = false))
+        }
+        for (host in listOf("100.72.1.32", "fd00:1::1", "8.8.8.8", "127.0.0.1")) {
+            assertFalse(wifi.allowsCandidate(wifiCand.replace("192.168.43.88", host), local = false))
+        }
         val sdp = "v=0\r\na=$wifiCand\r\na=$relayCand\r\na=$carCand\r\na=mid:0\r\n"
         assertEquals("v=0\r\na=$wifiCand\r\na=mid:0\r\n", WebRtcSessionPolicy.filterSdpCandidates(sdp) {
-            WebRtcSessionPolicy.isWifiInterfaceCandidate(it, "192.168.43.88")
+            wifi.allowsCandidate(it, local = true)
         })
-
-        // Inbound browser candidates allow private IPv4 and .local mDNS host
-        assertTrue(WebRtcSessionPolicy.isLanHostCandidate(mdnsCand, wifiIpv4 = null, allowMdns = true))
-        assertTrue(WebRtcSessionPolicy.isLanHostCandidate(wifiCand, wifiIpv4 = null, allowMdns = true))
-        assertFalse(WebRtcSessionPolicy.isLanHostCandidate(publicCand, wifiIpv4 = null, allowMdns = true))
     }
 
     @Test

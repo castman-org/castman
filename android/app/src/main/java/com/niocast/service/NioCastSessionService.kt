@@ -525,7 +525,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
             "session.negotiate" -> scope.launch {
                 val iceRestart = payload?.optBoolean("iceRestart", false) == true
                 val wifi = networkGuard.refresh()
-                if (!wifi.wifiConnected || wifi.wifiIp == null) {
+                if (!wifi.wifiConnected || wifi.links.isEmpty()) {
                     val diagnosis = HotspotNetworkGuard.diagnoseNetworkMismatch(wifi, emptyList(), false)
                     _state.value = _state.value.copy(wifi = wifi)
                     onNetworkMismatch(diagnosis)
@@ -541,9 +541,9 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                     lastError = null,
                 )
                 if (!ensureDaemonConnected()) {
-                    _state.value = _state.value.copy(
-                        lastError = "未激活无线调试或 ADB 5555，请先在 App 首页完成激活",
-                    )
+                    val detail = "手机投屏服务未启动。请在手机 App 内重新激活无线调试或 ADB 后重试。"
+                    _state.value = _state.value.copy(lastError = detail)
+                    signaling.sendCommand("session.unavailable", JSONObject().put("detail", detail))
                     return@launch
                 }
                 webrtc.startOffer(iceRestart)

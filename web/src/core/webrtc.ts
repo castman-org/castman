@@ -105,8 +105,7 @@ export function parseIceCandidateLine(
  */
 export function isAllowedHotspotHostCandidate(candidateStr: string): boolean {
   const parsed = parseIceCandidateLine(candidateStr);
-  return parsed !== null && parsed.type === "host" &&
-    (isPrivateIpv4(parsed.address) || isMdnsLocalAddress(parsed.address));
+  return parsed?.type === "host";
 }
 
 export function filterHotspotSdp(sdp: string): string {
@@ -119,23 +118,13 @@ export function isMdnsLocalAddress(addr: string): boolean {
   return addr.trim().toLowerCase().endsWith(".local");
 }
 
-export function isPrivateIpv4(ip: string): boolean {
-  const m = IPV4_RE.exec(ip.trim());
-  if (!m) return false;
-  const a = Number(m[1]);
-  const b = Number(m[2]);
-  const c = Number(m[3]);
-  const d = Number(m[4]);
-  if (a > 255 || b > 255 || c > 255 || d > 255) return false;
-  if (a === 10) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 169 && b === 254) return true;
-  return false;
+export function isIpv4(ip: string): boolean {
+  const match = IPV4_RE.exec(ip.trim());
+  return match !== null && match.slice(1).every((octet) => Number(octet) <= 255);
 }
 
 export function isSameIpv4Subnet(ipA: string, ipB: string, prefixLength = 24): boolean {
-  if (!isPrivateIpv4(ipA) || !isPrivateIpv4(ipB)) return false;
+  if (!isIpv4(ipA) || !isIpv4(ipB)) return false;
   if (!Number.isInteger(prefixLength) || prefixLength < 1 || prefixLength > 32) return false;
   const toInt = (ip: string) => ip.trim().split(".").reduce((value, octet) =>
     (value << 8) | Number(octet), 0);
@@ -188,13 +177,13 @@ export interface WebRtcCallbacks {
   onDiagnostics: (diag: TransportDiagnostics) => void;
   getActiveSlotSnapshots: () => ActiveSlotSnapshot[];
   onRttUpdate?: (rttMs: number) => void;
+  onLocalCandidatesChanged?: (summary: string) => void;
   onNetworkMismatch?: (payload: NetworkMismatchPayload) => void;
-  onLateUnmaskRestart?: () => void;
 }
 
 export interface UnmaskLocalIpResult {
   ok: boolean;
-  state: "granted" | "denied" | "timeout" | "unsupported" | "error";
+  state: "granted" | "denied" | "unsupported" | "error";
   error?: string;
 }
 
@@ -245,7 +234,6 @@ export class WebRtcManager {
   // mDNS unmasking & host candidate tracking
   private localIpUnmasked = false;
   private localIpPermissionDenied = false;
-  private unmaskPromptPending = false;
   private unmaskInFlight: Promise<UnmaskLocalIpResult> | null = null;
   private localHostCandidates = new Set<string>();
   private localIpv4Candidates = new Set<string>();
@@ -330,6 +318,10 @@ export class WebRtcManager {
     this.connectWatchdogTimer = window.setTimeout(() => {
       this.connectWatchdogTimer = null;
       if (this.isClosing || this.isTransportHealthy()) return;
+      if (!this.pc) {
+        this.callbacks.onFatalDisconnect("手机尚未发出连接邀请。请查看手机端投屏服务状态并确认已激活。");
+        return;
+      }
       const mismatch = this.diagnoseHotspotMismatch();
       this.callbacks.onNetworkMismatch?.(mismatch);
       if (this.signaling.isConnected()) {
@@ -352,7 +344,7 @@ export class WebRtcManager {
         return;
       }
       const parsed = parseIceCandidateLine(msg.candidate);
-      if (parsed && isPrivateIpv4(parsed.address)) {
+      if (parsed && isIpv4(parsed.address)) {
         this.remoteIpv4Candidates.add(parsed.address);
       }
       const candidateInit: RTCIceCandidateInit = {
@@ -529,6 +521,7 @@ export class WebRtcManager {
     this.pendingRemoteCandidates = [];
     this.pendingLocalCandidates = [];
     this.localHostCandidates.clear();
+    this.callbacks.onLocalCandidatesChanged?.(this.getLocalHostSummary());
     this.localIpv4Candidates.clear();
     this.remoteIpv4Candidates.clear();
     this.answerSent = false;
@@ -558,157 +551,41 @@ export class WebRtcManager {
     this.isClosing = false;
   }
 
-  /**
-   * Requests microphone permission solely to unmask browser mDNS (`*.local`) host candidates
-   * into real local LAN IPv4 addresses (stops tracks immediately; records nothing).
-   *
-   * Key guarantees:
-   * - Queries `navigator.permissions.query({ name: "microphone" })` first:
-   *   - `"granted"` -> immediate fast unmask
-   *   - `"denied"` -> non-blocking immediate return
-   *   - `"prompt"` -> waits up to `6_000 ms` without permanently locking out retries on timeout
-   * - If user clicks Allow AFTER the timeout while still negotiating, automatically triggers
-   *   `session.negotiate { iceRestart: true }`.
-   */
-  async unmaskLocalIpCandidates(options?: {
-    force?: boolean;
-    timeoutMs?: number;
-  }): Promise<UnmaskLocalIpResult> {
-    const force = options?.force ?? false;
-    if (this.localIpUnmasked) {
-      return { ok: true, state: "granted" };
+  // Start capture from the user's gesture, before the browser gathers ICE candidates.
+  async unmaskLocalIpCandidates(force = false): Promise<UnmaskLocalIpResult> {
+    if (this.localIpUnmasked) return { ok: true, state: "granted" };
+    if (this.localIpPermissionDenied && !force) {
+      return { ok: false, state: "denied", error: "麦克风权限已被拒绝" };
     }
-    if (!force && this.localIpPermissionDenied) {
-      return {
-        ok: false,
-        state: "denied",
-        error: "麦克风权限已被拒绝，将尝试通过手机局域网候选被动直连",
-      };
+    if (this.unmaskInFlight) return this.unmaskInFlight;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      return { ok: false, state: "unsupported", error: "浏览器不支持麦克风授权" };
     }
-    if (this.unmaskInFlight) {
-      return this.unmaskInFlight;
-    }
-    if (!force && this.unmaskPromptPending) {
-      return {
-        ok: false,
-        state: "timeout",
-        error: "浏览器麦克风授权弹窗仍在等待确认（确认后将自动触发重连）",
-      };
-    }
-
-    if (
-      typeof navigator === "undefined" ||
-      !navigator.mediaDevices?.getUserMedia
-    ) {
-      return {
-        ok: false,
-        state: "unsupported",
-        error: "当前浏览器不支持 getUserMedia（可能非 HTTPS 安全上下文）",
-      };
-    }
-
-    let permState: PermissionState | "unknown" = "unknown";
+    this.unmaskInFlight = this.requestLocalIpPermission();
     try {
-      if (navigator.permissions?.query) {
-        const status = await navigator.permissions.query({
-          name: "microphone" as PermissionName,
-        });
-        permState = status.state;
-      }
-    } catch {
-      permState = "unknown";
+      return await this.unmaskInFlight;
+    } finally {
+      this.unmaskInFlight = null;
     }
+  }
 
-    if (permState === "denied" && !force) {
-      this.localIpPermissionDenied = true;
-      return {
-        ok: false,
-        state: "denied",
-        error: "浏览器已拒绝麦克风权限（可在地址栏重新授权）",
-      };
+  private async requestLocalIpPermission(): Promise<UnmaskLocalIpResult> {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((track) => track.stop());
+      this.localIpUnmasked = true;
+      this.localIpPermissionDenied = false;
+      return { ok: true, state: "granted" };
+    } catch (err) {
+      const name = (err as Error)?.name;
+      this.localIpPermissionDenied = name === "NotAllowedError" || name === "PermissionDeniedError";
+      return { ok: false, state: this.localIpPermissionDenied ? "denied" : "error", error: name };
     }
-
-    const defaultTimeout =
-      permState === "granted" ? 1_500 : force ? 8_000 : 6_000;
-    const timeoutMs = options?.timeoutMs ?? defaultTimeout;
-
-    let timedOut = false;
-    let timer: number | null = null;
-    this.unmaskPromptPending = true;
-
-    const runPromise = (async (): Promise<UnmaskLocalIpResult> => {
-      try {
-        const mediaPromise = navigator.mediaDevices
-          .getUserMedia({ audio: true })
-          .then(
-            (stream): UnmaskLocalIpResult => {
-              this.unmaskPromptPending = false;
-              stream.getTracks().forEach((t) => t.stop());
-              this.localIpUnmasked = true;
-              this.localIpPermissionDenied = false;
-              if (timedOut) {
-                this.handleLateUnmaskGranted();
-              }
-              return { ok: true, state: "granted" };
-            },
-            (err): UnmaskLocalIpResult => {
-              this.unmaskPromptPending = false;
-              const name = (err as Error)?.name || "";
-              const msg = (err as Error)?.message || String(err);
-              const isDenied =
-                name === "NotAllowedError" || name === "PermissionDeniedError";
-              if (isDenied) {
-                this.localIpPermissionDenied = true;
-              }
-              return {
-                ok: false,
-                state: isDenied ? "denied" : "error",
-                error: name && name !== "Error" ? `${name}: ${msg}` : msg,
-              };
-            },
-          );
-
-        const timeoutPromise = new Promise<UnmaskLocalIpResult>((resolve) => {
-          timer = window.setTimeout(() => {
-            timedOut = true;
-            resolve({
-              ok: false,
-              state: "timeout",
-              error: "等待浏览器授权本地 IP 超时（稍后点「允许」将自动触发重连）",
-            });
-          }, timeoutMs);
-        });
-
-        return await Promise.race([mediaPromise, timeoutPromise]);
-      } finally {
-        if (timer !== null) {
-          clearTimeout(timer);
-        }
-        // Clear in-flight handle ONLY after race finishes so timeout never permanently locks retries
-        this.unmaskInFlight = null;
-      }
-    })();
-
-    this.unmaskInFlight = runPromise;
-    return runPromise;
   }
 
   getLocalHostSummary(): string {
     if (this.localHostCandidates.size === 0) return "尚未收集";
     return Array.from(this.localHostCandidates).join(", ");
-  }
-
-  private handleLateUnmaskGranted(): void {
-    if (this.isClosing) return;
-    if (!this.isTransportHealthy() && this.signaling.isConnected()) {
-      this.signaling.send({
-        type: "command",
-        cmdType: "session.negotiate",
-        payload: { iceRestart: true },
-      });
-      this.armConnectWatchdog();
-      this.callbacks.onLateUnmaskRestart?.();
-    }
   }
 
   private diagnoseHotspotMismatch(): NetworkMismatchPayload {
@@ -737,8 +614,7 @@ export class WebRtcManager {
 
     const hasOnlyMdns =
       this.localHostCandidates.size > 0 &&
-      this.localIpv4Candidates.size === 0 &&
-      !this.localIpUnmasked;
+      Array.from(this.localHostCandidates).every((entry) => isMdnsLocalAddress(entry.split(" ")[0]));
     if (hasOnlyMdns) {
       return {
         reason: "mdns_masked",
@@ -755,7 +631,7 @@ export class WebRtcManager {
     };
   }
 
-  private clearConnectWatchdog(): void {
+  clearConnectWatchdog(): void {
     if (this.connectWatchdogTimer !== null) {
       clearTimeout(this.connectWatchdogTimer);
       this.connectWatchdogTimer = null;
@@ -798,6 +674,10 @@ export class WebRtcManager {
     // If initial handshake failed before ever connecting, surface hotspot mismatch immediately
     if (isHard && !this.hasEverConnected) {
       this.clearConnectWatchdog();
+      if (!this.pc) {
+        this.callbacks.onFatalDisconnect("手机尚未发出连接邀请。请查看手机端投屏服务状态并确认已激活。");
+        return;
+      }
       const mismatch = this.diagnoseHotspotMismatch();
       this.callbacks.onNetworkMismatch?.(mismatch);
     }
@@ -988,15 +868,6 @@ export class WebRtcManager {
     this.activeTransportPath = "unknown";
     this.lastEffectiveState = "connecting";
 
-    // Opportunistically unmask local LAN IPv4 without double-blocking if a prompt is already open
-    if (
-      !this.localIpUnmasked &&
-      !this.localIpPermissionDenied &&
-      !this.unmaskPromptPending
-    ) {
-      await this.unmaskLocalIpCandidates({ force: false, timeoutMs: 2_000 });
-    }
-
     // Zero-TURN / Zero-STUN pure hotspot LAN PeerConnection
     const pc = new RTCPeerConnection({
       iceServers: [],
@@ -1093,7 +964,8 @@ export class WebRtcManager {
       ? `${parsed.protocol}/${parsed.tcpType}`
       : parsed.protocol;
     this.localHostCandidates.add(`${parsed.address} (${protoTag})`);
-    if (!isMdnsLocalAddress(parsed.address) && isPrivateIpv4(parsed.address)) {
+    this.callbacks.onLocalCandidatesChanged?.(this.getLocalHostSummary());
+    if (!isMdnsLocalAddress(parsed.address) && isIpv4(parsed.address)) {
       this.localIpv4Candidates.add(parsed.address);
     }
 
@@ -1132,6 +1004,7 @@ export class WebRtcManager {
           // ignore malformed control JSON
         }
       };
+      this.checkChannelsReady();
       return;
     }
 
@@ -1157,6 +1030,7 @@ export class WebRtcManager {
           frame.flags,
         );
       };
+      this.checkChannelsReady();
       return;
     }
 

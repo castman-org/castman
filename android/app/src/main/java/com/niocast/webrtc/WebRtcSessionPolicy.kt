@@ -89,11 +89,6 @@ object WebRtcSessionPolicy {
             .filter { !it.startsWith("a=candidate:", ignoreCase = true) || allowCandidate(it) }
             .joinToString("\n")
 
-    fun isWifiInterfaceCandidate(sdpLine: String, wifiIpv4: String?): Boolean {
-        val address = parseHostCandidateIp(sdpLine) ?: return false
-        return address == wifiIpv4 && isPrivateIpv4(address)
-    }
-
     fun isMdnsHostname(address: String): Boolean {
         val clean = address.trim().lowercase()
         return clean.endsWith(".local") && clean.length > 6
@@ -152,43 +147,6 @@ object WebRtcSessionPolicy {
         val b = parseIpv4ToInt(ipB) ?: return false
         val mask = if (prefixLength == 0) 0 else (-1 shl (32 - prefixLength))
         return (a and mask) == (b and mask)
-    }
-
-    /**
-     * Validates that an ICE candidate is a hotspot-LAN `typ host` candidate.
-     *
-     * When [wifiIpv4] is provided (outbound Android filtering while Wi-Fi is up), IPv4 host
-     * candidates from non-Wi-Fi interfaces (e.g. cellular `rmnet`/`ccmni`) are strictly excluded
-     * by requiring either an exact IP match or same-subnet match with [wifiIpv4]/[wifiPrefixLength].
-     * When [allowMdns] is true (inbound browser candidates), `.local` mDNS host candidates are allowed.
-     */
-    fun isLanHostCandidate(
-        sdpLine: String,
-        wifiIpv4: String? = null,
-        wifiPrefixLength: Int = 24,
-        allowMdns: Boolean = false,
-    ): Boolean {
-        val parsed = parseIceCandidate(sdpLine) ?: return false
-        if (parsed.type != "host") return false
-        val addr = parsed.address.trim()
-        if (isLoopbackOrUnspecified(addr)) return false
-
-        if (isMdnsHostname(addr)) {
-            return allowMdns
-        }
-
-        val isV4 = parseIpv4ToInt(addr) != null
-        if (!wifiIpv4.isNullOrBlank()) {
-            return if (isV4) {
-                isPrivateIpv4(addr) && (addr == wifiIpv4 || isSameSubnet(addr, wifiIpv4, wifiPrefixLength))
-            } else {
-                // Exclude IPv6 cellular addresses when an active Wi-Fi IPv4 interface is known;
-                // only link-local / ULA could ever be local LAN, and car hotspots are IPv4-first.
-                false
-            }
-        }
-
-        return isPrivateIp(addr)
     }
 
     /**

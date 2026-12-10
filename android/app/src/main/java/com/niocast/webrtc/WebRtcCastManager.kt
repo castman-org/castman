@@ -238,13 +238,13 @@ class WebRtcCastManager(
             override fun onIceCandidate(candidate: IceCandidate) {
                 if (sessionGen.get() != gen) return
                 val wifi = networkGuard.snapshot.value.let { snap ->
-                    if (snap.wifiConnected && !snap.wifiIp.isNullOrBlank()) snap else networkGuard.refresh()
+                    if (snap.wifiConnected && snap.links.isNotEmpty()) snap else networkGuard.refresh()
                 }
                 if (!wifi.wifiConnected) {
                     Log.d(TAG, "Dropped outbound candidate while Wi-Fi is disconnected: ${candidate.sdp}")
                     return
                 }
-                val allowed = WebRtcSessionPolicy.isWifiInterfaceCandidate(candidate.sdp, wifi.wifiIp)
+                val allowed = wifi.allowsCandidate(candidate.sdp, local = true)
                 if (!allowed) {
                     Log.d(TAG, "Filtered outbound non-Wi-Fi/non-host candidate: ${candidate.sdp}")
                     return
@@ -376,11 +376,7 @@ class WebRtcCastManager(
     }
 
     private fun isRemoteHotspotCandidate(candidateSdp: String): Boolean {
-        val wifi = networkGuard.snapshot.value
-        val address = wifi.wifiIp ?: return false
-        return wifi.wifiConnected && WebRtcSessionPolicy.isLanHostCandidate(
-            candidateSdp, address, wifi.prefixLength, allowMdns = true,
-        )
+        return networkGuard.snapshot.value.allowsCandidate(candidateSdp, local = false)
     }
 
     /**
@@ -766,9 +762,9 @@ class WebRtcCastManager(
                 pc.setLocalDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() {
                         if (sessionGen.get() != gen) return
-                        val wifiIp = networkGuard.snapshot.value.wifiIp
+                        val wifi = networkGuard.snapshot.value
                         signaling.sendOffer(WebRtcSessionPolicy.filterSdpCandidates(sdp.description) {
-                            WebRtcSessionPolicy.isWifiInterfaceCandidate(it, wifiIp)
+                            wifi.allowsCandidate(it, local = true)
                         })
                     }
                 }, sdp)

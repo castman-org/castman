@@ -443,10 +443,10 @@ const webrtc = new WebRtcManager(signaling, {
       if (s.isPlaying) s.setRttMs(rttMs);
     }
   },
-  onNetworkMismatch: (payload) => handleNetworkMismatch(payload),
-  onLateUnmaskRestart: () => {
-    showToast("已获本地 IP 权限，正在自动重新协商热点直连…", "info");
+  onLocalCandidatesChanged: (summary) => {
+    $<HTMLElement>("diag-local-hosts").textContent = summary;
   },
+  onNetworkMismatch: (payload) => handleNetworkMismatch(payload),
 });
 
 const mediaKeyCtrl = new SteeringWheelMediaController(() =>
@@ -723,7 +723,14 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
         exitCastView();
         updatePhoneStatusCard();
         showToast("手机端已停止投屏", "info");
+      } else if (msg.cmdType === "session.unavailable") {
+        webrtc.clearConnectWatchdog();
+        const detail = String(msg.payload?.detail ?? "请在手机 App 内检查投屏服务状态");
+        setConnectionIndicator("error", "手机投屏服务未就绪");
+        phoneStatusDesc.textContent = detail;
+        showToast(detail, "error");
       } else if (msg.cmdType === "network.mismatch" && msg.payload) {
+        webrtc.clearConnectWatchdog();
         handleNetworkMismatch(msg.payload as unknown as NetworkMismatchPayload);
       }
       break;
@@ -1857,7 +1864,12 @@ function bindUI(): void {
     void ensurePairingForRoom(clean, { forceNewCode: false });
   });
 
+  let skipPendingPermission: (() => void) | undefined;
   btnStartCast.addEventListener("click", async () => {
+    if (skipPendingPermission) {
+      skipPendingPermission();
+      return;
+    }
     if (!signaling.isConnected()) {
       showToast("信令尚未连接", "warn");
       return;
@@ -1868,12 +1880,16 @@ function bindUI(): void {
       showToast("提示：检测到手机未连接 Wi-Fi 热点，请先将手机连入车机热点", "warn");
     }
 
-    // Request microphone permission inside user gesture to unmask browser mDNS (*.local)
-    // candidates into real LAN IPv4 addresses. Continue ICE if the prompt stays open.
-    const unmask = await webrtc.unmaskLocalIpCandidates({
-      force: false,
-      timeoutMs: 1_000,
+    const room = currentRoomId;
+    btnStartCast.textContent = "跳过授权，尝试直连";
+    const skip = new Promise<{ ok: false; error: string }>((resolve) => {
+      skipPendingPermission = () => resolve({ ok: false, error: "已跳过" });
     });
+    setConnectionIndicator("connecting", "请在车机浏览器允许麦克风，以获取热点地址；拒绝后将尝试直接连接");
+    const unmask = await Promise.race([webrtc.unmaskLocalIpCandidates(), skip]);
+    skipPendingPermission = undefined;
+    btnStartCast.textContent = "开始投屏";
+    if (room !== currentRoomId || !signaling.isConnected() || !phoneOnline) return;
     if (!unmask.ok) {
       showToast(
         `本地 IP 授权未完成（${unmask.error ?? "已跳过"}），正在尝试热点被动直连…`,
@@ -1943,10 +1959,7 @@ function bindUI(): void {
   appsSearchInput.addEventListener("input", () => renderAppsGrid());
 
   $<HTMLButtonElement>("btn-unmask-lan").addEventListener("click", async () => {
-    const res = await webrtc.unmaskLocalIpCandidates({
-      force: true,
-      timeoutMs: 8_000,
-    });
+    const res = await webrtc.unmaskLocalIpCandidates(true);
     if (res.ok) {
       diagMismatchAlert.style.display = "none";
       showToast("已解除 mDNS 隐藏，正在重建热点 LAN 直连…", "success");

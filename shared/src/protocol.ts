@@ -309,6 +309,7 @@ export type SignalingCmdType =
   | "session.end"
   | "device.probe"
   | "device.readiness"
+  | "session.unavailable"
   | "network.mismatch";
 
 /**

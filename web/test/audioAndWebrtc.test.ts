@@ -12,7 +12,8 @@ import {
   filterHotspotSdp,
   isAllowedHotspotHostCandidate,
   isMdnsLocalAddress,
-  isPrivateIpv4,
+  WebRtcManager,
+  isIpv4,
   isSameIpv4Subnet,
   parseIceCandidateLine,
 } from "../src/core/webrtc.ts";
@@ -120,20 +121,41 @@ test("parseIceCandidateLine and isAllowedHotspotHostCandidate enforce strict typ
   assert.equal(isAllowedHotspotHostCandidate(relay), false);
   assert.equal(isAllowedHotspotHostCandidate(prflx), false);
   const publicHost = "candidate:7 1 udp 2122260223 203.0.113.9 54325 typ host";
-  assert.equal(isAllowedHotspotHostCandidate(publicHost), false);
+  assert.equal(isAllowedHotspotHostCandidate(publicHost), true);
   assert.equal(isAllowedHotspotHostCandidate("not a candidate"), false);
 
   const sdp = ["v=0", hostTcp, `a=${relay}`, `a=${publicHost}`, "a=mid:0", ""].join("\r\n");
-  assert.equal(filterHotspotSdp(sdp), ["v=0", hostTcp, "a=mid:0", ""].join("\r\n"));
+  assert.equal(filterHotspotSdp(sdp), ["v=0", hostTcp, `a=${publicHost}`, "a=mid:0", ""].join("\r\n"));
 
   assert.equal(isMdnsLocalAddress("abcdef12-3456.local"), true);
   assert.equal(isMdnsLocalAddress("192.168.43.1"), false);
-  assert.equal(isPrivateIpv4("192.168.43.15"), true);
-  assert.equal(isPrivateIpv4("10.0.0.5"), true);
-  assert.equal(isPrivateIpv4("172.20.10.2"), true);
-  assert.equal(isPrivateIpv4("8.8.8.8"), false);
+  assert.equal(isIpv4("192.168.43.15"), true);
+  assert.equal(isIpv4("10.0.0.5"), true);
+  assert.equal(isIpv4("172.20.10.2"), true);
+  assert.equal(isIpv4("8.8.8.8"), true);
   assert.equal(isSameIpv4Subnet("192.168.43.1", "192.168.43.25"), true);
   assert.equal(isSameIpv4Subnet("192.168.43.1", "192.168.1.25"), false);
   assert.equal(isSameIpv4Subnet("172.20.10.1", "172.20.10.15", 28), true);
   assert.equal(isSameIpv4Subnet("172.20.10.1", "172.20.10.16", 28), false);
+});
+
+test("slow mic authorization is shared and releases the track before negotiation", async (t) => {
+  let grant!: (stream: MediaStream) => void;
+  const capture = new Promise<MediaStream>((resolve) => { grant = resolve; });
+  const getUserMedia = t.mock.fn(() => capture);
+  const stop = t.mock.fn();
+  const previous = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia } });
+  t.after(() => {
+    if (previous) Object.defineProperty(navigator, "mediaDevices", previous);
+    else Reflect.deleteProperty(navigator, "mediaDevices");
+  });
+  const client = new WebRtcManager({} as never, {} as never);
+  const first = client.unmaskLocalIpCandidates();
+  const retry = client.unmaskLocalIpCandidates(true);
+  assert.equal(getUserMedia.mock.callCount(), 1);
+  grant({ getTracks: () => [{ stop }] } as unknown as MediaStream);
+  assert.equal((await first).state, "granted");
+  assert.equal((await retry).state, "granted");
+  assert.equal(stop.mock.callCount(), 1);
 });

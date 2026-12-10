@@ -13,8 +13,27 @@ import android.util.Log
 import com.niocast.webrtc.WebRtcSessionPolicy
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import java.net.InetAddress
 import java.net.Inet4Address
 import java.net.NetworkInterface
+
+/** An address assigned to the Wi-Fi interface and the prefix reachable on that link. */
+data class WifiLink(val address: InetAddress, val prefix: Int) {
+    fun matches(peer: InetAddress, local: Boolean): Boolean {
+        val own = address.address
+        val other = peer.address
+        if (own.size != other.size || prefix !in 1..(own.size * 8)) return false
+        if (local) return own.contentEquals(other)
+        for (i in 0 until prefix / 8) {
+            if (own[i] != other[i]) return false
+        }
+        val remaining = prefix % 8
+        if (remaining == 0) return true
+        val i = prefix / 8
+        val mask = 0xff and (0xff shl (8 - remaining))
+        return ((own[i].toInt() xor other[i].toInt()) and mask) == 0
+    }
+}
 
 data class HotspotWifiSnapshot(
     val wifiConnected: Boolean = false,
@@ -26,7 +45,24 @@ data class HotspotWifiSnapshot(
     val wifiLinkMbps: Int? = null,
     val hasInternet: Boolean = false,
     val interfaceName: String? = null,
-)
+    val links: List<WifiLink> = emptyList(),
+) {
+    fun allowsCandidate(line: String, local: Boolean): Boolean {
+        if (!wifiConnected || links.isEmpty()) return false
+        val host = WebRtcSessionPolicy.parseHostCandidateIp(line) ?: return false
+        if (!local && WebRtcSessionPolicy.isMdnsHostname(host)) return true
+        val literal = host.substringBefore('%')
+        if (WebRtcSessionPolicy.parseIpv4ToInt(literal) == null &&
+            (':' !in literal || !literal.matches(IPV6_LITERAL))) return false
+        val peer = runCatching { InetAddress.getByName(literal) }.getOrNull() ?: return false
+        if (peer.isAnyLocalAddress || peer.isMulticastAddress || peer.isLoopbackAddress) return false
+        return links.any { it.matches(peer, local) }
+    }
+
+    private companion object {
+        val IPV6_LITERAL = Regex("[0-9a-fA-F:.]+")
+    }
+}
 
 data class NetworkMismatchDiagnosis(
     val reason: String, // "no_wifi" | "subnet_mismatch" | "mdns_masked" | "lan_blocked"
@@ -63,7 +99,7 @@ class HotspotNetworkGuard(context: Context) {
             remoteHostIps: Collection<String>,
             sawMdnsCandidate: Boolean,
         ): NetworkMismatchDiagnosis {
-            if (!phoneSnapshot.wifiConnected || phoneSnapshot.wifiIp.isNullOrBlank()) {
+            if (!phoneSnapshot.wifiConnected || (phoneSnapshot.wifiIp == null && phoneSnapshot.links.isEmpty())) {
                 return NetworkMismatchDiagnosis(
                     reason = "no_wifi",
                     phoneWifiIp = null,
@@ -73,7 +109,7 @@ class HotspotNetworkGuard(context: Context) {
             }
 
             val ipv4Remotes = remoteHostIps.filter { WebRtcSessionPolicy.parseIpv4ToInt(it) != null }
-            if (ipv4Remotes.isNotEmpty()) {
+            if (ipv4Remotes.isNotEmpty() && phoneSnapshot.wifiIp != null) {
                 val anySameSubnet = ipv4Remotes.any { remoteIp ->
                     WebRtcSessionPolicy.isSameSubnet(
                         phoneSnapshot.wifiIp,
@@ -134,11 +170,11 @@ class HotspotNetworkGuard(context: Context) {
      */
     fun probeWifiStatus(): HotspotWifiSnapshot {
         val cmWifi = findWifiNetworkFromConnectivityManager()
-        if (cmWifi != null) {
+        if (cmWifi != null && cmWifi.links.isNotEmpty()) {
             return cmWifi
         }
 
-        val ifaceFallback = findWifiFromNetworkInterfaces()
+        val ifaceFallback = findWifiFromNetworkInterfaces(cmWifi?.interfaceName)
         if (ifaceFallback != null) {
             val radio = readWifiRadioMetrics(null)
             return ifaceFallback.copy(
@@ -149,7 +185,7 @@ class HotspotNetworkGuard(context: Context) {
             )
         }
 
-        return HotspotWifiSnapshot(wifiConnected = false)
+        return cmWifi ?: HotspotWifiSnapshot(wifiConnected = false)
     }
 
     /**
@@ -231,7 +267,7 @@ class HotspotNetworkGuard(context: Context) {
             var best: HotspotWifiSnapshot? = null
             for (net in networks) {
                 val caps = connectivityManager.getNetworkCapabilities(net) ?: continue
-                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
                 val lp = connectivityManager.getLinkProperties(net)
                 val v4Link = lp?.linkAddresses?.firstOrNull { la ->
                     val addr = la.address
@@ -251,8 +287,10 @@ class HotspotNetworkGuard(context: Context) {
                     hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
                     interfaceName = lp?.interfaceName,
+                    links = lp?.linkAddresses.orEmpty().map { WifiLink(it.address, it.prefixLength) },
                 )
-                if (best == null || (!candidate.wifiIp.isNullOrBlank() && best.wifiIp.isNullOrBlank())) {
+                if (best == null || (best.links.isEmpty() && candidate.links.isNotEmpty()) ||
+                    (best.wifiIp == null && candidate.wifiIp != null)) {
                     best = candidate
                 }
             }
@@ -282,31 +320,23 @@ class HotspotNetworkGuard(context: Context) {
         return WifiRadioMetrics(freqMhz = freq, rssiDbm = rssi, linkMbps = link)
     }
 
-    private fun findWifiFromNetworkInterfaces(): HotspotWifiSnapshot? {
+    private fun findWifiFromNetworkInterfaces(expectedName: String?): HotspotWifiSnapshot? {
         return try {
             val ifaces = NetworkInterface.getNetworkInterfaces() ?: return null
             while (ifaces.hasMoreElements()) {
                 val iface = ifaces.nextElement()
                 if (!iface.isUp || iface.isLoopback) continue
                 val name = iface.name?.lowercase() ?: continue
-                if (!name.startsWith("wlan") && !name.startsWith("wifi") && !name.startsWith("swlan")) {
-                    continue
-                }
-                for (ia in iface.interfaceAddresses) {
-                    val addr = ia.address
-                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                        val ip = addr.hostAddress ?: continue
-                        if (WebRtcSessionPolicy.isPrivateIpv4(ip)) {
-                            val prefix = ia.networkPrefixLength.toInt().takeIf { it in 1..32 } ?: 24
-                            return HotspotWifiSnapshot(
-                                wifiConnected = true,
-                                wifiIp = ip,
-                                prefixLength = prefix,
-                                interfaceName = iface.name,
-                            )
-                        }
-                    }
-                }
+                if (expectedName != null && iface.name != expectedName) continue
+                if (expectedName == null && !name.startsWith("wlan") &&
+                    !name.startsWith("wifi") && !name.startsWith("swlan")) continue
+                val links = iface.interfaceAddresses.map { WifiLink(it.address, it.networkPrefixLength.toInt()) }
+                if (links.isEmpty()) continue
+                val ipv4 = links.firstOrNull { it.address is Inet4Address }
+                return HotspotWifiSnapshot(
+                    wifiConnected = true, wifiIp = ipv4?.address?.hostAddress,
+                    prefixLength = ipv4?.prefix ?: 24, interfaceName = iface.name, links = links,
+                )
             }
             null
         } catch (_: Throwable) {
