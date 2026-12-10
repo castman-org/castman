@@ -194,7 +194,7 @@ export function formatNetworkMismatchGuidance(
           payload.detail ||
           `10 秒内未能建立热点 UDP/TCP 直连${ipSuffix}，可能被热点防火墙、VPN 或 AP 隔离拦截。`,
         actionHint:
-          "请关闭手机 VPN / 私人代理，确认手机直连车机 5 GHz 热点，然后点击「授权局域网直连」或「重新协商直连」。",
+          "若手机开启了 VPN，请允许访问局域网或将 NIO Cast 加入 VPN 分流的直连名单。确认手机连上车机热点后，点击「重新协商直连」。",
       };
   }
 }

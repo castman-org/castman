@@ -17,6 +17,14 @@ import java.net.InetAddress
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
+internal fun hotspotWifiRequest(): NetworkRequest = NetworkRequest.Builder()
+    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+    .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    .build()
+
+internal fun NetworkCapabilities.isPhysicalWifi(): Boolean =
+    hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+
 /** An address assigned to the Wi-Fi interface and the prefix reachable on that link. */
 data class WifiLink(val address: InetAddress, val prefix: Int) {
     fun matches(peer: InetAddress, local: Boolean): Boolean {
@@ -141,7 +149,7 @@ class HotspotNetworkGuard(context: Context) {
                 reason = "lan_blocked",
                 phoneWifiIp = phoneSnapshot.wifiIp,
                 carHostIp = ipv4Remotes.firstOrNull(),
-                detail = "热点局域网直连建立超时，请检查车机热点是否关闭了客户端隔离或防火墙",
+                detail = "热点局域网直连建立超时。若手机开启了 VPN，请允许访问局域网或将 NIO Cast 加入 VPN 分流的直连名单。也请检查车机热点的客户端隔离和防火墙设置。",
             )
         }
     }
@@ -198,11 +206,6 @@ class HotspotNetworkGuard(context: Context) {
                 refresh()
                 return
             }
-            val request = NetworkRequest.Builder()
-                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build()
-
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     Log.i(TAG, "Wi-Fi hotspot network available (no process binding)")
@@ -230,7 +233,7 @@ class HotspotNetworkGuard(context: Context) {
             }
 
             runCatching {
-                connectivityManager.requestNetwork(request, callback)
+                connectivityManager.requestNetwork(hotspotWifiRequest(), callback)
                 activeCallback = callback
                 Log.i(TAG, "Acquired TRANSPORT_WIFI hold (without NET_CAPABILITY_INTERNET)")
             }.onFailure { t ->
@@ -267,7 +270,7 @@ class HotspotNetworkGuard(context: Context) {
             var best: HotspotWifiSnapshot? = null
             for (net in networks) {
                 val caps = connectivityManager.getNetworkCapabilities(net) ?: continue
-                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                if (!caps.isPhysicalWifi()) continue
                 val lp = connectivityManager.getLinkProperties(net)
                 val v4Link = lp?.linkAddresses?.firstOrNull { la ->
                     val addr = la.address

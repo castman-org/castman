@@ -13,6 +13,7 @@ import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
+import org.webrtc.NetworkMonitor
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RTCStatsCollectorCallback
@@ -774,6 +775,7 @@ class WebRtcCastManager(
 
     private fun ensureFactory() {
         if (!factoryInitialized) {
+            NetworkMonitor.getInstance().setNetworkChangeDetectorFactory(::HotspotNetworkDetector)
             PeerConnectionFactory.initialize(
                 PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
                     .createInitializationOptions(),

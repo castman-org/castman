@@ -170,5 +170,5 @@ test("formatNetworkMismatchGuidance produces actionable Chinese copy for all 4 m
 
   const blocked = formatNetworkMismatchGuidance({ reason: "lan_blocked" });
   assert.match(blocked.title, /受阻/);
-  assert.match(blocked.actionHint, /VPN/);
+  assert.match(blocked.actionHint, /允许访问局域网.*VPN 分流/);
 });
