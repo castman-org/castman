@@ -33,6 +33,12 @@ data class AudioCaptureStats(
 class AudioCaptureSession(
     private val onOpusPacket: (opusBytes: ByteArray, ptsUs: Long, flags: Int) -> Unit,
 ) {
+    internal data class BuilderAttempt(
+        val useShellContext: Boolean,
+        val useInternalPreset: Boolean,
+        val shellPackageName: String = "com.android.shell",
+    )
+
     companion object {
         private const val TAG = "NioAudioCap"
         const val SAMPLE_RATE = 48_000
@@ -42,12 +48,6 @@ class AudioCaptureSession(
         const val AUDIO_RECORD_BUFFER_BYTES = PCM_FRAME_BYTES * 4 // 80ms ring buffer
         const val SILENCE_GATE_HOLD_FRAMES = 15 // 300ms (15 * 20ms)
         private const val DEQUEUE_TIMEOUT_US = 10_000L
-
-        internal data class BuilderAttempt(
-            val useShellContext: Boolean,
-            val useInternalPreset: Boolean,
-            val shellPackageName: String = "com.android.shell",
-        )
 
         /**
          * Ordered AudioRecord.Builder attempts for REMOTE_SUBMIX across Android 11–16 & OEM ROMs.
