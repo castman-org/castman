@@ -54,7 +54,7 @@ data class CastServiceState(
     val signalingStatus: String = "未连接",
     val webrtcState: String = "IDLE",
     val transportPath: String = "unknown",
-    val audioToCar: Boolean = true,
+    val audioToCar: Boolean = false,
     val activation: ActivationSnapshot? = null,
     val wifi: HotspotWifiSnapshot = HotspotWifiSnapshot(),
     val thermalStatus: Int = 0,
@@ -154,7 +154,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 setAudioRoute(audioToCar = !_state.value.audioToCar, notifyWeb = true)
             }
             ACTION_SET_AUDIO_ROUTE -> {
-                val toCar = intent.getBooleanExtra(EXTRA_AUDIO_TO_CAR, true)
+                val toCar = intent.getBooleanExtra(EXTRA_AUDIO_TO_CAR, false)
                 setAudioRoute(audioToCar = toCar, notifyWeb = true)
             }
             ACTION_CONNECT -> {
@@ -210,7 +210,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 running = true,
                 roomId = roomId,
                 signalingStatus = "正在连接信令…",
-                audioToCar = true,
+                audioToCar = false,
                 activation = act,
                 wifi = wifi,
                 thermalStatus = thermalStatus,
@@ -633,7 +633,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 }
             }
             NcCmd.AUDIO_OUTPUT -> {
-                val toCar = json.optString("route", "car") != "device"
+                val toCar = json.optString("route", "device") == "car"
                 setAudioRoute(audioToCar = toCar, notifyWeb = false)
             }
             NcCmd.SESSION_TERMINATE -> {
@@ -669,6 +669,14 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         runCatching { sock.receiveBufferSize = 512 * 1024 }
         daemonSocket = sock
         scope.launch { readDaemonLoop(sock) }
+        if (_state.value.audioToCar) {
+            forwardControlToDaemon(
+                JSONObject().apply {
+                    put("cmd", NcCmd.AUDIO_OUTPUT)
+                    put("route", "car")
+                },
+            )
+        }
         return true
     }
 

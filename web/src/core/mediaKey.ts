@@ -111,6 +111,8 @@ export class SteeringWheelMediaController {
   private focusAudioEl: HTMLAudioElement | null = null;
   private focusAudioUrl: string | null = null;
   private lastTargetStage: StageId | null = null;
+  private active = false;
+  private gestureUnlockCleanup: (() => void) | null = null;
   private readonly getTargets: () => MediaKeyTarget[];
 
   constructor(getTargets: () => MediaKeyTarget[]) {
@@ -119,6 +121,7 @@ export class SteeringWheelMediaController {
   }
 
   activate(activeAppNames: string[]): void {
+    this.active = true;
     if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
     this.ensureFocusAnchorPlaying();
     try {
@@ -134,6 +137,8 @@ export class SteeringWheelMediaController {
   }
 
   release(): void {
+    this.active = false;
+    this.clearGestureUnlock();
     if (this.focusAudioEl) {
       try {
         this.focusAudioEl.pause();
@@ -185,7 +190,46 @@ export class SteeringWheelMediaController {
       document.body.appendChild(audio);
       this.focusAudioEl = audio;
     }
-    this.focusAudioEl.play().catch(() => {});
+    const playPromise = this.focusAudioEl.play();
+    if (playPromise && typeof playPromise.catch === "function") {
+      playPromise.catch(() => {
+        this.hookGestureUnlock();
+      });
+    }
+  }
+
+  private hookGestureUnlock(): void {
+    if (this.gestureUnlockCleanup || !this.active || typeof document === "undefined") {
+      return;
+    }
+    const events = ["pointerdown", "touchstart", "keydown"] as const;
+    const onGesture = () => {
+      this.clearGestureUnlock();
+      if (!this.active || !this.focusAudioEl) return;
+      this.focusAudioEl.play().catch(() => {});
+      if (typeof navigator !== "undefined" && "mediaSession" in navigator) {
+        try {
+          navigator.mediaSession.playbackState = "playing";
+        } catch {
+          // ignore
+        }
+      }
+    };
+    for (const ev of events) {
+      document.addEventListener(ev, onGesture, { passive: true });
+    }
+    this.gestureUnlockCleanup = () => {
+      for (const ev of events) {
+        document.removeEventListener(ev, onGesture);
+      }
+      this.gestureUnlockCleanup = null;
+    };
+  }
+
+  private clearGestureUnlock(): void {
+    if (this.gestureUnlockCleanup) {
+      this.gestureUnlockCleanup();
+    }
   }
 
   private registerMediaSessionHandlers(): void {

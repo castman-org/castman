@@ -427,7 +427,8 @@ object DisplayHostDaemon {
                 scheduler.enqueueAudio(opusBytes, ptsUs, flags)
             }
         }
-        audioCapture.start()
+        // Default audio route is phone/Bluetooth ("device"); only acquire REMOTE_SUBMIX when
+        // explicitly requested via NcCmd.AUDIO_OUTPUT { route: "car" }.
 
         val lastTelemetryMs = AtomicLong(SystemClock.elapsedRealtime())
         val telemetryTask: ScheduledFuture<*> = telemetryExecutor.scheduleAtFixedRate({

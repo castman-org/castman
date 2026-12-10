@@ -112,7 +112,7 @@ let regeneratingRoom = false;
 let autoRegenerateCount = 0;
 let phoneOnline = false;
 let phoneScreenOn = true;
-let audioRouteTarget: AudioOutputRoute = "car";
+let audioRouteTarget: AudioOutputRoute = "device";
 let phoneReadiness: DeviceReadinessPayload | null = null;
 let allApps: AppEntry[] = [];
 let lastThermalWarnAt = 0;
@@ -612,7 +612,7 @@ function updateAudioRouteUI(): void {
 function enterCastView(): void {
   pairingView.style.display = "none";
   castView.style.display = "flex";
-  audioRouteTarget = "car";
+  audioRouteTarget = "device";
   audioUnsupportedWarned = false;
   btnAudioRoute.style.display = "inline-block";
   updateAudioRouteUI();
@@ -1929,6 +1929,9 @@ function bindUI(): void {
 
   btnAudioRoute.addEventListener("click", () => {
     audioRouteTarget = audioRouteTarget === "car" ? "device" : "car";
+    if (audioRouteTarget === "car") {
+      audioUnsupportedWarned = false;
+    }
     updateAudioRouteUI();
     webrtc.sendControl({
       cmd: NC_CMD.AUDIO_OUTPUT,
