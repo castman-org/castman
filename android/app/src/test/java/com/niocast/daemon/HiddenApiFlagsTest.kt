@@ -83,4 +83,25 @@ class HiddenApiFlagsTest {
         assertTrue(cmd.contains("am start --display 42 -f 0x10000000 "))
         assertFalse(cmd.contains("--windowingMode"))
     }
+
+    @Test
+    fun wechatIndependentVirtualDisplayEnablesSystemDecorationsWhileOtherAppsOmitThem() {
+        assertTrue(HiddenApi.shouldShowSystemDecorationsForApp("com.tencent.mm"))
+        assertFalse(HiddenApi.shouldShowSystemDecorationsForApp("com.ss.android.ugc.aweme"))
+        assertFalse(HiddenApi.shouldShowSystemDecorationsForApp("com.autonavi.minimap"))
+
+        val wechatFlags = HiddenApi.buildVirtualDisplayFlags(
+            ownContentOnly = true,
+            showSystemDecorations = HiddenApi.shouldShowSystemDecorationsForApp("com.tencent.mm"),
+        )
+        assertTrue((wechatFlags and HiddenApi.VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS) != 0)
+        assertTrue((wechatFlags and HiddenApi.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY) != 0)
+        assertTrue((wechatFlags and HiddenApi.VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP) != 0)
+        assertEquals(0, wechatFlags and HiddenApi.VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT)
+
+        val legacyWechatFlags = HiddenApi.buildLegacyIndependentVirtualDisplayFlags(
+            showSystemDecorations = true,
+        )
+        assertTrue((legacyWechatFlags and HiddenApi.VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS) != 0)
+    }
 }

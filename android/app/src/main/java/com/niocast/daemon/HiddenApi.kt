@@ -37,6 +37,10 @@ object HiddenApi {
     internal const val DISPLAY_IME_POLICY_LOCAL = 0
     internal const val WINDOWING_MODE_FULLSCREEN = 1
 
+    private val SYSTEM_DECORATIONS_REQUIRED_PACKAGES = setOf(
+        "com.tencent.mm",
+    )
+
     private const val POWER_MODE_OFF = 0
     private const val POWER_MODE_NORMAL = 2
 
@@ -259,9 +263,23 @@ object HiddenApi {
     }
 
     /**
+     * Returns true for apps whose top bar layout breaks when the virtual display reports a zero
+     * status-bar WindowInset (`VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS` omitted).
+     *
+     * WeChat (`com.tencent.mm`) overlays two header bars in `LauncherUI`: the Activity ActionBar
+     * (positioned by `WindowInsets.top`, which collapses to 0 without system decorations) and the
+     * MainUI/TaskBar header hosting the floating-window `..` indicator (offset by the static
+     * `status_bar_height` resource). When `WindowInsets.top == 0`, the two bars no longer overlap
+     * and render stacked one above the other.
+     */
+    internal fun shouldShowSystemDecorationsForApp(packageName: String): Boolean {
+        return packageName in SYSTEM_DECORATIONS_REQUIRED_PACKAGES
+    }
+
+    /**
      * Creates an independent privileged VirtualDisplay (for app cast slots) that can host
      * separate Android apps with independent touch injection, without rendering a redundant
-     * top status bar / system decoration bar (only the main screen window shows the status bar).
+     * top status bar / system decoration bar unless required for app layout compatibility.
      */
     fun createIndependentVirtualDisplay(
         name: String,
@@ -269,6 +287,7 @@ object HiddenApi {
         height: Int,
         dpi: Int,
         surface: Surface,
+        showSystemDecorations: Boolean = false,
     ): VirtualDisplay? {
         val vd = createVirtualDisplayWithConfig(
             name = name,
@@ -277,7 +296,7 @@ object HiddenApi {
             dpi = dpi,
             surface = surface,
             ownContentOnly = true,
-            showSystemDecorations = false,
+            showSystemDecorations = showSystemDecorations,
         )
         if (vd != null) return vd
 
@@ -285,7 +304,7 @@ object HiddenApi {
         return try {
             val appCtx = getSystemContext()
             val dm = appCtx?.getSystemService(DisplayManager::class.java)
-            val flags = buildLegacyIndependentVirtualDisplayFlags()
+            val flags = buildLegacyIndependentVirtualDisplayFlags(showSystemDecorations)
             dm?.createVirtualDisplay(name, width, height, dpi, surface, flags)
         } catch (t: Throwable) {
             Log.e(TAG, "createIndependentVirtualDisplay failed: ${t.cause?.message ?: t.message}")
@@ -316,12 +335,18 @@ object HiddenApi {
         return flags
     }
 
-    internal fun buildLegacyIndependentVirtualDisplayFlags(): Int {
-        return VIRTUAL_DISPLAY_FLAG_PUBLIC or
+    internal fun buildLegacyIndependentVirtualDisplayFlags(
+        showSystemDecorations: Boolean = false,
+    ): Int {
+        var flags = VIRTUAL_DISPLAY_FLAG_PUBLIC or
             VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
             VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH or
             VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL or
             VIRTUAL_DISPLAY_FLAG_TRUSTED
+        if (showSystemDecorations) {
+            flags = flags or VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS
+        }
+        return flags
     }
 
     private fun createVirtualDisplayWithConfig(
