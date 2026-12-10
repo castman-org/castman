@@ -114,13 +114,13 @@ class HiddenApiTextInjectionTest {
     @Test
     fun resolveTargetDisplayIdMapsActiveSlotsAndBlocksClosedVirtualSlots() {
         val active = mapOf(
-            "display_0" to 0,
-            "display_1" to 4,
+            "stage-0" to 0,
+            "stage-1" to 4,
         )
-        assertEquals(0, CastDaemon.resolveTargetDisplayId("display_0", active))
-        assertEquals(4, CastDaemon.resolveTargetDisplayId("display_1", active))
-        assertNull(CastDaemon.resolveTargetDisplayId("display_2", active))
-        // display_0 still resolves to main display 0 even before mirror session opens
-        assertEquals(0, CastDaemon.resolveTargetDisplayId("display_0", emptyMap()))
+        assertEquals(0, DisplayHostDaemon.resolveTargetDisplayId("stage-0", active))
+        assertEquals(4, DisplayHostDaemon.resolveTargetDisplayId("stage-1", active))
+        assertNull(DisplayHostDaemon.resolveTargetDisplayId("stage-2", active))
+        // stage-0 still resolves to main display 0 even before mirror session opens
+        assertEquals(0, DisplayHostDaemon.resolveTargetDisplayId("stage-0", emptyMap()))
     }
 }

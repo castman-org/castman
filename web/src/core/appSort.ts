@@ -1,4 +1,4 @@
-import type { AppInfo } from "@niocast/shared";
+import type { AppEntry } from "@niocast/shared";
 
 export const ALPHA_INDEX_LETTERS = [
   "A", "B", "C", "D", "E", "F", "G",
@@ -9,7 +9,7 @@ export const ALPHA_INDEX_LETTERS = [
 
 export interface AppLetterGroup {
   letter: string;
-  apps: AppInfo[];
+  apps: AppEntry[];
 }
 
 export interface AlphaIndexItemRect {
@@ -117,8 +117,8 @@ function isLatinStart(name: string): boolean {
  * Groups apps into A -> Z -> '#' sections, sorted alphabetically within each section
  * (English by Latin order, Chinese by Pinyin order).
  */
-export function groupAppsAlphabetically(apps: AppInfo[]): AppLetterGroup[] {
-  const buckets = new Map<string, AppInfo[]>();
+export function groupAppsAlphabetically(apps: AppEntry[]): AppLetterGroup[] {
+  const buckets = new Map<string, AppEntry[]>();
   for (const app of apps) {
     const letter = getAppSortLetter(app.name || app.packageName);
     const list = buckets.get(letter);

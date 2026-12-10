@@ -1,6 +1,6 @@
 import {
   WS_CLOSE_CODE,
-  type IceServersResponse,
+  type HealthResponse,
   type RoomHealthResponse,
   type SignalingMessage,
 } from "@niocast/shared";
@@ -9,6 +9,10 @@ import {
   isFatalRoomCloseCode,
   type RoomHealthProbeStatus,
 } from "./roomPolicy.ts";
+
+export type { HealthResponse };
+
+export const PASSCODE_STORAGE_KEY = "niocast_passcode";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -30,13 +34,6 @@ export interface PairingStartResponse {
   deviceModel?: string;
   createdAt: number;
   expiresAt: number;
-}
-
-export interface HealthResponse {
-  ok: boolean;
-  service?: string;
-  turnConfigured: boolean;
-  passcodeRequired: boolean;
 }
 
 export interface LatestApkInfo {
@@ -109,7 +106,7 @@ async function fetchWithRetry(
 export class EdgeApiClient {
   private passcode: string = (() => {
     try {
-      return localStorage.getItem("cast_passcode") || "";
+      return localStorage.getItem(PASSCODE_STORAGE_KEY) || "";
     } catch {
       return "";
     }
@@ -118,7 +115,7 @@ export class EdgeApiClient {
   setPasscode(code: string): void {
     this.passcode = code.trim();
     try {
-      localStorage.setItem("cast_passcode", this.passcode);
+      localStorage.setItem(PASSCODE_STORAGE_KEY, this.passcode);
     } catch {
       // ignore storage errors
     }
@@ -240,19 +237,6 @@ export class EdgeApiClient {
     }
     return "network_error";
   }
-
-  async fetchIceServers(roomId: string): Promise<IceServersResponse> {
-    const res = await fetchWithRetry(
-      `/api/ice-servers?roomId=${encodeURIComponent(roomId)}`,
-      { method: "POST", headers: this.headers() },
-      6_000,
-      1,
-    );
-    if (!res.ok) {
-      throw await this.toApiError(res, "ICE server fetch failed");
-    }
-    return (await res.json()) as IceServersResponse;
-  }
 }
 
 export interface SignalingCloseMeta {
@@ -268,7 +252,7 @@ export interface SignalingEvents {
 
 /**
  * Native WebSocket signaling client connecting to the Cloudflare Durable Object
- * SignalingRoom (`/ws/room/:roomId?role=web`).
+ * SignalingRoom (`/ws/room/:roomId?role=web`) for pairing and hotspot SDP exchange.
  */
 export class SignalingClient {
   private ws: WebSocket | null = null;

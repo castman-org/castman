@@ -33,10 +33,12 @@ export function getAutoTheme(date: Date = new Date()): "light" | "dark" {
   return nowHours >= sunrise && nowHours < sunset ? "light" : "dark";
 }
 
+export const THEME_STORAGE_KEY = "niocast_theme";
+
 export function initAutoTheme(): { toggle: () => void } {
   let manualOverride =
     new URLSearchParams(location.search).get("theme") ||
-    localStorage.getItem("cast_theme");
+    localStorage.getItem(THEME_STORAGE_KEY);
 
   const apply = (theme: "light" | "dark") => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -56,7 +58,7 @@ export function initAutoTheme(): { toggle: () => void } {
       const curr = document.documentElement.getAttribute("data-theme");
       const next = curr === "dark" ? "light" : "dark";
       manualOverride = next;
-      localStorage.setItem("cast_theme", next);
+      localStorage.setItem(THEME_STORAGE_KEY, next);
       apply(next);
     },
   };

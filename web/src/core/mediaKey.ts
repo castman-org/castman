@@ -1,4 +1,4 @@
-import { LAUNCHER_PKG, type DisplayName } from "@niocast/shared";
+import { HOME_SCREEN_TARGET, type StageId } from "@niocast/shared";
 
 const MUSIC_APPS = new Set([
   "com.netease.cloudmusic",
@@ -16,7 +16,7 @@ const MUSIC_APPS = new Set([
   "com.vivo.music",
 ]);
 
-const LONG_VIDEO_APPS = new Set([
+export const LONG_VIDEO_APPS = new Set([
   "com.tencent.qqlive",
   "com.qiyi.video",
   "com.youku.phone",
@@ -26,7 +26,7 @@ const LONG_VIDEO_APPS = new Set([
   "com.netflix.mediaclient",
 ]);
 
-const SHORT_VIDEO_APPS = new Set([
+export const SHORT_VIDEO_APPS = new Set([
   "com.ss.android.ugc.aweme",
   "com.ss.android.ugc.aweme.lite",
   "com.smile.gifmaker",
@@ -36,6 +36,10 @@ const SHORT_VIDEO_APPS = new Set([
   "com.sina.weibo",
 ]);
 
+export function isCinemaApp(packageName: string): boolean {
+  return LONG_VIDEO_APPS.has(packageName) || SHORT_VIDEO_APPS.has(packageName);
+}
+
 const MEDIA_ACTION_KEYCODE: Record<string, number> = {
   nexttrack: 87,
   previoustrack: 88,
@@ -44,54 +48,70 @@ const MEDIA_ACTION_KEYCODE: Record<string, number> = {
   stop: 86,
 };
 
+export const MEDIA_FOCUS_ELEMENT_ID = "niocast-media-focus";
+export const MEDIA_FOCUS_SAMPLE_RATE = 16_000;
+export const MEDIA_FOCUS_DURATION_SEC = 20;
+export const MEDIA_FOCUS_TONE_HZ = 24;
+export const MEDIA_FOCUS_AMPLITUDE = 8;
+export const MEDIA_FOCUS_VOLUME = 0.01;
+
 export interface MediaKeyTarget {
-  displayName: DisplayName;
+  stageId: StageId;
   packageName: string;
   isPlaying: boolean;
   isFocused: boolean;
   sendHardKey: (keycode: number) => void;
-  sendSwipe: (dir: "ArrowUp" | "ArrowDown") => void;
-  sendPageScroll: (dir: "ArrowUp" | "ArrowDown") => void;
+  sendSwipe: (dir: "up" | "down") => void;
+  sendPageScroll: (dir: "up" | "down") => void;
 }
 
 /**
- * Generates a silent/near-silent 30s 40Hz WAV blob so car head-unit browsers
- * (e.g. NioBrowser, Linux x86_64 car browsers) keep MediaSession focus active
- * and deliver steering-wheel prev/next/play/pause buttons to our handlers.
+ * Generates an inaudible 20s 16kHz PCM WAV keepalive buffer (24Hz, amp 8)
+ * so car head-unit browsers keep MediaSession focus active and route
+ * steering-wheel prev/next/play/pause buttons to NIO Cast.
  */
-function createAnchorWavUrl(durationSeconds = 30): string {
-  const sampleRate = 8000;
-  const numSamples = sampleRate * durationSeconds;
-  const dataBytes = numSamples * 2;
-  const buf = new ArrayBuffer(44 + dataBytes);
-  const view = new DataView(buf);
-  const writeStr = (off: number, s: string) => {
-    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
-  };
-  writeStr(0, "RIFF");
-  view.setUint32(4, 36 + dataBytes, true);
-  writeStr(8, "WAVE");
-  writeStr(12, "fmt ");
+export function buildNioCastFocusWavBytes(
+  durationSeconds = MEDIA_FOCUS_DURATION_SEC,
+  sampleRate = MEDIA_FOCUS_SAMPLE_RATE,
+): Uint8Array<ArrayBuffer> {
+  const frameCount = Math.max(1, Math.floor(sampleRate * durationSeconds));
+  const pcmBytes = frameCount * 2;
+  const out = new Uint8Array(44 + pcmBytes);
+  const view = new DataView(out.buffer);
+
+  // RIFF/WAVE PCM16 mono header
+  out.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+  view.setUint32(4, 36 + pcmBytes, true);
+  out.set([0x57, 0x41, 0x56, 0x45], 8); // WAVE
+  out.set([0x66, 0x6d, 0x74, 0x20], 12); // fmt
   view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
   view.setUint32(24, sampleRate, true);
   view.setUint32(28, sampleRate * 2, true);
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
-  writeStr(36, "data");
-  view.setUint32(40, dataBytes, true);
-  for (let i = 0; i < numSamples; i++) {
-    const sample = Math.round(Math.sin((2 * Math.PI * 40 * i) / sampleRate) * 12);
-    view.setInt16(44 + i * 2, sample, true);
+  out.set([0x64, 0x61, 0x74, 0x61], 36); // data
+  view.setUint32(40, pcmBytes, true);
+
+  const omega = (2 * Math.PI * MEDIA_FOCUS_TONE_HZ) / sampleRate;
+  for (let i = 0; i < frameCount; i++) {
+    const val = Math.round(Math.sin(omega * i) * MEDIA_FOCUS_AMPLITUDE);
+    view.setInt16(44 + i * 2, val, true);
   }
-  return URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+  return out;
+}
+
+function createNioCastFocusUrl(): string {
+  const wavBytes = buildNioCastFocusWavBytes();
+  return URL.createObjectURL(new Blob([wavBytes], { type: "audio/wav" }));
 }
 
 export class SteeringWheelMediaController {
-  private anchorEl: HTMLAudioElement | null = null;
-  private lastTargetDisplay: DisplayName | null = null;
-  private getTargets: () => MediaKeyTarget[];
+  private focusAudioEl: HTMLAudioElement | null = null;
+  private focusAudioUrl: string | null = null;
+  private lastTargetStage: StageId | null = null;
+  private readonly getTargets: () => MediaKeyTarget[];
 
   constructor(getTargets: () => MediaKeyTarget[]) {
     this.getTargets = getTargets;
@@ -99,13 +119,13 @@ export class SteeringWheelMediaController {
   }
 
   activate(activeAppNames: string[]): void {
-    if (!("mediaSession" in navigator)) return;
-    this.ensureAnchorPlaying();
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    this.ensureFocusAnchorPlaying();
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: "NIO Cast",
-        artist: activeAppNames.length ? activeAppNames.join(" · ") : "手机投屏中控",
-        album: "公网车机投屏",
+        artist: activeAppNames.length ? activeAppNames.join(" · ") : "蔚来车机多屏互联",
+        album: "车机热点多屏直连",
       });
       navigator.mediaSession.playbackState = "playing";
     } catch {
@@ -114,15 +134,15 @@ export class SteeringWheelMediaController {
   }
 
   release(): void {
-    if (this.anchorEl) {
+    if (this.focusAudioEl) {
       try {
-        this.anchorEl.pause();
-        this.anchorEl.currentTime = 0;
+        this.focusAudioEl.pause();
+        this.focusAudioEl.currentTime = 0;
       } catch {
         // ignore
       }
     }
-    if ("mediaSession" in navigator) {
+    if (typeof navigator !== "undefined" && "mediaSession" in navigator) {
       try {
         navigator.mediaSession.playbackState = "none";
         navigator.mediaSession.metadata = null;
@@ -132,26 +152,44 @@ export class SteeringWheelMediaController {
     }
   }
 
-  private ensureAnchorPlaying(): void {
-    if (!this.anchorEl) {
+  destroy(): void {
+    this.release();
+    if (this.focusAudioEl) {
+      this.focusAudioEl.remove();
+      this.focusAudioEl = null;
+    }
+    if (this.focusAudioUrl) {
+      try {
+        URL.revokeObjectURL(this.focusAudioUrl);
+      } catch {
+        // ignore
+      }
+      this.focusAudioUrl = null;
+    }
+  }
+
+  private ensureFocusAnchorPlaying(): void {
+    if (!this.focusAudioEl) {
       const audio = document.createElement("audio");
-      audio.id = "mediaAnchor";
-      audio.volume = 0.02;
+      audio.id = MEDIA_FOCUS_ELEMENT_ID;
+      audio.volume = MEDIA_FOCUS_VOLUME;
+      audio.loop = true;
       audio.setAttribute("playsinline", "");
       audio.style.display = "none";
-      audio.src = createAnchorWavUrl(30);
+      this.focusAudioUrl = createNioCastFocusUrl();
+      audio.src = this.focusAudioUrl;
       audio.addEventListener("ended", () => {
         audio.currentTime = 0;
         audio.play().catch(() => {});
       });
       document.body.appendChild(audio);
-      this.anchorEl = audio;
+      this.focusAudioEl = audio;
     }
-    this.anchorEl.play().catch(() => {});
+    this.focusAudioEl.play().catch(() => {});
   }
 
   private registerMediaSessionHandlers(): void {
-    if (!("mediaSession" in navigator)) return;
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
     const actions: MediaSessionAction[] = [
       "nexttrack",
       "previoustrack",
@@ -173,12 +211,12 @@ export class SteeringWheelMediaController {
   private handleAction(action: MediaSessionAction): void {
     const targets = this.getTargets().filter((t) => t.isPlaying);
     const focused = targets.find((t) => t.isFocused);
-    const nonLauncher = targets.filter((t) => t.packageName !== LAUNCHER_PKG);
+    const nonHome = targets.filter((t) => t.packageName !== HOME_SCREEN_TARGET);
     const target =
       focused ??
-      (nonLauncher.length === 1
-        ? nonLauncher[0]
-        : nonLauncher.find((t) => t.displayName === this.lastTargetDisplay)) ??
+      (nonHome.length === 1
+        ? nonHome[0]
+        : nonHome.find((t) => t.stageId === this.lastTargetStage)) ??
       targets[0];
 
     if (!target) {
@@ -190,7 +228,7 @@ export class SteeringWheelMediaController {
     const isTrackNav = action === "nexttrack" || action === "previoustrack";
     const isMediaApp = MUSIC_APPS.has(pkg) || LONG_VIDEO_APPS.has(pkg);
     const isShortVideo = SHORT_VIDEO_APPS.has(pkg);
-    const dir = action === "nexttrack" ? "ArrowDown" : "ArrowUp";
+    const dir: "up" | "down" = action === "nexttrack" ? "down" : "up";
 
     if (!isTrackNav || isMediaApp) {
       const kc = MEDIA_ACTION_KEYCODE[action];
@@ -201,6 +239,6 @@ export class SteeringWheelMediaController {
       target.sendPageScroll(dir);
     }
 
-    this.lastTargetDisplay = target.displayName;
+    this.lastTargetStage = target.stageId;
   }
 }

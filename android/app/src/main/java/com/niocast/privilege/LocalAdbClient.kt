@@ -126,8 +126,8 @@ class LocalAdbClient(private val context: Context) {
                 }
             }
 
-            // Detach CastDaemon into its own session via setsid + sh -c so CLASSPATH=... is parsed
-            // properly and CastDaemon stays alive even if Wireless Debugging is turned off later.
+            // Detach DisplayHostDaemon into its own session via setsid + sh -c so CLASSPATH=... is parsed
+            // properly and DisplayHostDaemon stays alive even if Wireless Debugging is turned off later.
             val escaped = command.replace("'", "'\\''")
             val detached = "(setsid sh -c '$escaped' </dev/null >/dev/null 2>&1 &); sleep 1"
             val dest = "shell:$detached\u0000".toByteArray(Charsets.UTF_8)

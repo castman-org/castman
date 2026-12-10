@@ -7,8 +7,9 @@ import {
 } from "@niocast/shared";
 import type { Env } from "./env.ts";
 import {
+  isRelayableSignalingMessage,
   isSameClientReconnect,
-  shouldNotifyPeerLeft,
+  shouldNotifyPeerOffline,
 } from "./signaling-policy.ts";
 
 interface SocketAttachment {
@@ -23,8 +24,8 @@ interface SocketAttachment {
 /**
  * One Durable Object per casting room (`env.SIGNALING_ROOM.getByName(roomId)`).
  * Uses the WebSocket Hibernation API so idle connections incur minimal cost,
- * while reliably relaying WebRTC offers, answers, ALL ICE candidates
- * (host / srflx / TURN relay), and control/activation status messages.
+ * while relaying car-hotspot LAN WebRTC offers, answers, host ICE candidates,
+ * and session/device readiness commands.
  */
 export class SignalingRoom extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -111,17 +112,17 @@ export class SignalingRoom extends DurableObject<Env> {
       const [client, server] = Object.values(pair);
       server.accept();
       this.sendJson(server, {
-        type: "web:occupied",
-        activeName: activeAttachment?.name ?? "另一个网页端",
+        type: "host.occupied",
+        activeName: activeAttachment?.name ?? "另一个车机端",
       });
-      server.close(WS_CLOSE_CODE.OCCUPIED, "web_occupied");
+      server.close(WS_CLOSE_CODE.OCCUPIED, "host_occupied");
       return new Response(null, { status: 101, webSocket: client });
     }
 
     // Supersede existing peers of the same role (e.g. phone reconnect, same-tab reconnect, or web takeover)
     for (const oldWs of existingSameRole) {
       if (role === "web" && !sameClientReconnect) {
-        this.sendJson(oldWs, { type: "web:superseded", reason: "switched" });
+        this.sendJson(oldWs, { type: "host.superseded", reason: "switched" });
       }
       try {
         if (sameClientReconnect) {
@@ -156,7 +157,7 @@ export class SignalingRoom extends DurableObject<Env> {
       .map((a) => ({ role: a.role, name: a.name }));
 
     this.sendJson(server, {
-      type: "roomJoined",
+      type: "session.joined",
       roomId,
       role,
       peerId,
@@ -167,7 +168,7 @@ export class SignalingRoom extends DurableObject<Env> {
     const oppositeRole: PeerRole = role === "web" ? "phone" : "web";
     for (const peerWs of this.ctx.getWebSockets(oppositeRole)) {
       this.sendJson(peerWs, {
-        type: "peerJoined",
+        type: "peer.online",
         role,
         name,
         roomSize: allSockets.length,
@@ -198,7 +199,11 @@ export class SignalingRoom extends DurableObject<Env> {
       typeof raw === "string" ? raw : new TextDecoder().decode(raw);
     let msg: SignalingMessage;
     try {
-      msg = JSON.parse(text) as SignalingMessage;
+      const parsed: unknown = JSON.parse(text);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("Expected JSON object");
+      }
+      msg = parsed as SignalingMessage;
     } catch {
       this.sendJson(ws, {
         type: "error",
@@ -213,8 +218,8 @@ export class SignalingRoom extends DurableObject<Env> {
       return;
     }
 
-    // Relay signal (offer / answer / candidate) and cmd messages to the opposite peer
-    if (msg.type === "signal" || msg.type === "cmd") {
+    // Relay WebRTC signaling (offer / answer / candidate) and session commands to the opposite peer
+    if (isRelayableSignalingMessage(msg)) {
       const targetRole: PeerRole = sender.role === "web" ? "phone" : "web";
       const outbound: SignalingMessage = {
         ...msg,
@@ -224,30 +229,23 @@ export class SignalingRoom extends DurableObject<Env> {
       for (const target of targets) {
         this.sendJson(target, outbound);
       }
-      return;
-    }
-
-    if (msg.type === "web:takeover-request" && sender.role === "web") {
-      for (const phoneWs of this.ctx.getWebSockets("phone")) {
-        this.sendJson(phoneWs, msg);
-      }
     }
   }
 
   override async webSocketClose(ws: WebSocket): Promise<void> {
-    this.notifyPeerLeft(ws);
+    this.notifyPeerOffline(ws);
   }
 
   override async webSocketError(ws: WebSocket): Promise<void> {
-    this.notifyPeerLeft(ws);
+    this.notifyPeerOffline(ws);
   }
 
-  private notifyPeerLeft(ws: WebSocket): void {
+  private notifyPeerOffline(ws: WebSocket): void {
     const att = this.getAttachment(ws);
     if (!att) return;
     const remaining = this.ctx.getWebSockets().filter((s) => s !== ws);
     const remainingMetas = remaining.map((s) => this.getAttachment(s));
-    if (!shouldNotifyPeerLeft(att.role, remainingMetas)) {
+    if (!shouldNotifyPeerOffline(att.role, remainingMetas)) {
       return;
     }
     const oppositeRole: PeerRole = att.role === "web" ? "phone" : "web";
@@ -255,7 +253,7 @@ export class SignalingRoom extends DurableObject<Env> {
       const targetAtt = remainingMetas[i];
       if (targetAtt?.role === oppositeRole) {
         this.sendJson(remaining[i], {
-          type: "peerLeft",
+          type: "peer.offline",
           role: att.role,
           name: att.name,
           roomSize: remaining.length,

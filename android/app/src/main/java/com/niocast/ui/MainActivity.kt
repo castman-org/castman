@@ -3,6 +3,7 @@ package com.niocast.ui
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -59,11 +60,13 @@ import androidx.core.content.ContextCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.niocast.BuildConfig
+import com.niocast.network.HotspotNetworkGuard
+import com.niocast.network.HotspotWifiSnapshot
 import com.niocast.privilege.ActivationMethod
 import com.niocast.privilege.ActivationSnapshot
 import com.niocast.privilege.PrivilegeManager
 import com.niocast.privilege.WirelessAdbPairingClient
-import com.niocast.service.CastForegroundService
+import com.niocast.service.NioCastSessionService
 import com.niocast.service.WirelessPairingService
 import com.niocast.signaling.EdgeSignalingClient
 import com.niocast.signaling.SignalingListener
@@ -90,16 +93,39 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private const val NIOCAST_PREFS_NAME = "niocast_prefs"
+private const val LEGACY_PREFS_NAME = "cast_prefs"
+private const val KEY_MIGRATED_V2 = "migrated_from_legacy_prefs"
+
+private fun openNioCastPrefs(context: Context): SharedPreferences {
+    val prefs = context.getSharedPreferences(NIOCAST_PREFS_NAME, Context.MODE_PRIVATE)
+    if (!prefs.getBoolean(KEY_MIGRATED_V2, false)) {
+        val legacy = context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+        for (key in listOf("server_url", "passcode", "last_room")) {
+            if (!prefs.contains(key)) {
+                val oldVal = legacy.getString(key, null)
+                if (!oldVal.isNullOrBlank()) {
+                    editor.putString(key, oldVal)
+                }
+            }
+        }
+        editor.putBoolean(KEY_MIGRATED_V2, true).apply()
+    }
+    return prefs
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CastHomeScreen() {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("cast_prefs", Context.MODE_PRIVATE) }
+    val prefs = remember { openNioCastPrefs(context) }
     val privilege = remember { PrivilegeManager(context) }
+    val networkGuard = remember { HotspotNetworkGuard(context) }
     val updateManager = remember { AppUpdateManager.getInstance(context) }
     val scope = rememberCoroutineScope()
 
-    val serviceState by CastForegroundService.state.collectAsState()
+    val serviceState by NioCastSessionService.state.collectAsState()
     val pairingState by WirelessPairingService.state.collectAsState()
     val updateState by updateManager.state.collectAsState()
     val autoCheckEnabled by updateManager.autoCheckEnabled.collectAsState()
@@ -113,6 +139,7 @@ private fun CastHomeScreen() {
     var passcode by remember { mutableStateOf(prefs.getString("passcode", "") ?: "") }
     var pairCodeOrRoom by remember { mutableStateOf(prefs.getString("last_room", "") ?: "") }
     var activation by remember { mutableStateOf<ActivationSnapshot?>(null) }
+    var localWifi by remember { mutableStateOf(HotspotWifiSnapshot()) }
     var statusTip by remember { mutableStateOf("") }
     var wirelessTip by remember { mutableStateOf("") }
     var wirelessBusy by remember { mutableStateOf(false) }
@@ -126,6 +153,12 @@ private fun CastHomeScreen() {
     fun refreshActivation() {
         scope.launch {
             activation = withContext(Dispatchers.IO) { privilege.probeActivation() }
+        }
+    }
+
+    fun refreshWifi() {
+        scope.launch {
+            localWifi = withContext(Dispatchers.IO) { networkGuard.refresh() }
         }
     }
 
@@ -170,6 +203,7 @@ private fun CastHomeScreen() {
 
     LaunchedEffect(Unit) {
         refreshActivation()
+        refreshWifi()
         updateManager.cleanupObsoleteApksAsync()
         updateManager.autoCheckIfNeeded(serverUrl, isCasting = serviceState.running)
     }
@@ -213,11 +247,11 @@ private fun CastHomeScreen() {
             .putString("passcode", pass)
             .putString("last_room", roomId)
             .apply()
-        val intent = Intent(context, CastForegroundService::class.java).apply {
-            action = CastForegroundService.ACTION_CONNECT
-            putExtra(CastForegroundService.EXTRA_SERVER_URL, url)
-            putExtra(CastForegroundService.EXTRA_ROOM_ID, roomId)
-            putExtra(CastForegroundService.EXTRA_PASSCODE, pass)
+        val intent = Intent(context, NioCastSessionService::class.java).apply {
+            action = NioCastSessionService.ACTION_CONNECT
+            putExtra(NioCastSessionService.EXTRA_SERVER_URL, url)
+            putExtra(NioCastSessionService.EXTRA_ROOM_ID, roomId)
+            putExtra(NioCastSessionService.EXTRA_PASSCODE, pass)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             context.startForegroundService(intent)
@@ -243,7 +277,7 @@ private fun CastHomeScreen() {
                     if (approvedRoom.isNotBlank()) {
                         pairCodeOrRoom = approvedRoom
                         startServiceForRoom(scannedServer, approvedRoom, passcode)
-                        statusTip = "扫码配对成功，已连接公网房间 $approvedRoom"
+                        statusTip = "扫码配对成功，已连接房间 $approvedRoom"
                     }
                 } else if (scannedRoom.isNotBlank()) {
                     pairCodeOrRoom = scannedRoom
@@ -254,6 +288,8 @@ private fun CastHomeScreen() {
             }
         }
     }
+
+    val activeWifi = if (serviceState.running) serviceState.wifi else localWifi
 
     Column(
         modifier = Modifier
@@ -266,7 +302,7 @@ private fun CastHomeScreen() {
     ) {
         Text("NIO Cast", style = MaterialTheme.typography.headlineMedium)
         Text(
-            "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) · 公网车机投屏（Cloudflare Workers + TURN 穿透）",
+            "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) · 车机热点直连多屏投屏（零中继 / 60fps 低延迟）",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -279,6 +315,15 @@ private fun CastHomeScreen() {
             onCancelDownload = { updateManager.cancelDownload() },
             onOpenDetails = { updateManager.reopenDialog() },
             onInstallNow = { triggerInstallOrRequestPermission() },
+        )
+
+        // Hotspot Wi-Fi Pre-flight Status Card
+        HotspotWifiStatusCard(
+            wifi = activeWifi,
+            onOpenWifiSettings = {
+                runCatching { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+            },
+            onRefreshWifi = { refreshWifi() },
         )
 
         // Activation Card
@@ -299,7 +344,7 @@ private fun CastHomeScreen() {
                 }
                 Text(desc, style = MaterialTheme.typography.bodyMedium)
 
-                if (act?.xiaomiSecurityAdbInputEnabled == false) {
+                if (act?.miuiInputAllowed == false) {
                     Text(
                         "提示：检测到小米设备，请在开发者选项中同时打开「USB 调试（安全设置）」否则无法触控反控。",
                         color = MaterialTheme.colorScheme.error,
@@ -475,13 +520,13 @@ private fun CastHomeScreen() {
                     OutlinedButton(onClick = {
                         runCatching {
                             val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                data = android.net.Uri.parse("package:${context.packageName}")
+                                data = Uri.parse("package:${context.packageName}")
                             }
                             context.startActivity(intent)
                         }.onFailure {
                             runCatching {
                                 val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                    data = android.net.Uri.parse("package:${context.packageName}")
+                                    data = Uri.parse("package:${context.packageName}")
                                 }
                                 context.startActivity(fallback)
                             }
@@ -493,14 +538,14 @@ private fun CastHomeScreen() {
             }
         }
 
-        // Public Server & Pairing Card
+        // Signaling & Pairing Card
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("2. 连接车机 / 电脑网页", style = MaterialTheme.typography.titleMedium)
+                Text("2. 连接车机 / 浏览器配对", style = MaterialTheme.typography.titleMedium)
                 OutlinedTextField(
                     value = serverUrl,
                     onValueChange = { serverUrl = it },
-                    label = { Text("Cloudflare Worker 服务地址") },
+                    label = { Text("Cloudflare 信令服务地址") },
                     placeholder = {
                         if (BuildConfig.DEFAULT_SERVER_URL.isNotBlank()) {
                             Text(BuildConfig.DEFAULT_SERVER_URL)
@@ -539,7 +584,7 @@ private fun CastHomeScreen() {
                     Button(onClick = {
                         val opts = ScanOptions().apply {
                             setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                            setPrompt("扫描车机/电脑网页上的投屏二维码")
+                            setPrompt("扫描车机浏览器上的 NIO Cast 二维码")
                             setBeepEnabled(false)
                         }
                         qrLauncher.launch(opts)
@@ -573,17 +618,30 @@ private fun CastHomeScreen() {
         // Live Session Status Card
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("3. 公网连接状态", style = MaterialTheme.typography.titleMedium)
+                Text("3. 热点直连状态", style = MaterialTheme.typography.titleMedium)
                 Text("信令：${serviceState.signalingStatus}")
                 val pathSuffix = when (serviceState.transportPath) {
-                    "host" -> "（LAN 直连）"
-                    "srflx", "prflx" -> "（公网 P2P）"
-                    "relay" -> "（TURN 中继）"
+                    "lan-udp" -> "（热点 LAN UDP 直连）"
+                    "lan-tcp" -> "（热点 LAN TCP 直连）"
+                    "lan-prflx" -> "（热点 LAN 直连）"
                     else -> ""
                 }
-                Text("WebRTC：${serviceState.webrtcState}$pathSuffix")
-                Text("TURN 中继：${serviceState.turnProvider}")
-                if (!serviceState.lastError.isNullOrBlank()) {
+                Text("直连通道：${serviceState.webrtcState}$pathSuffix")
+                if (serviceState.thermalStatus >= 2) {
+                    Text(
+                        "温控状态：设备温度偏高 (level=${serviceState.thermalStatus})，已平稳控流",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                val mismatch = serviceState.networkMismatch
+                if (mismatch != null) {
+                    Text(
+                        "热点诊断 (${mismatch.reason})：${mismatch.detail}",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                } else if (!serviceState.lastError.isNullOrBlank()) {
                     Text("错误：${serviceState.lastError}", color = MaterialTheme.colorScheme.error)
                 }
                 if (statusTip.isNotBlank()) {
@@ -593,19 +651,19 @@ private fun CastHomeScreen() {
                 if (serviceState.running) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(onClick = {
-                            val toggleIntent = Intent(context, CastForegroundService::class.java).apply {
-                                action = CastForegroundService.ACTION_TOGGLE_AUDIO_ROUTE
+                            val toggleIntent = Intent(context, NioCastSessionService::class.java).apply {
+                                action = NioCastSessionService.ACTION_TOGGLE_AUDIO_ROUTE
                             }
                             context.startService(toggleIntent)
                         }) {
                             Text(
-                                if (serviceState.audioToWeb) "声音：车机网页（切手机）"
-                                else "声音：手机/蓝牙（切网页）",
+                                if (serviceState.audioToCar) "声音：车机网页（切手机）"
+                                else "声音：手机/蓝牙（切车机）",
                             )
                         }
                         OutlinedButton(onClick = {
-                            val stopIntent = Intent(context, CastForegroundService::class.java).apply {
-                                action = CastForegroundService.ACTION_STOP
+                            val stopIntent = Intent(context, NioCastSessionService::class.java).apply {
+                                action = NioCastSessionService.ACTION_STOP
                             }
                             context.startService(stopIntent)
                         }) {
@@ -645,6 +703,85 @@ private fun CastHomeScreen() {
             onSkipVersion = { updateManager.skipVersion(dialogState.release.versionCode) },
             onDismiss = { updateManager.dismissDialog() },
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HotspotWifiStatusCard(
+    wifi: HotspotWifiSnapshot,
+    onOpenWifiSettings: () -> Unit,
+    onRefreshWifi: () -> Unit,
+) {
+    val containerColor = if (wifi.wifiConnected) {
+        MaterialTheme.colorScheme.surfaceVariant
+    } else {
+        MaterialTheme.colorScheme.errorContainer
+    }
+    val contentColor = if (wifi.wifiConnected) {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        MaterialTheme.colorScheme.onErrorContainer
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = containerColor,
+            contentColor = contentColor,
+        ),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                if (wifi.wifiConnected) "车机 Wi-Fi 热点已就绪" else "请先连接车机 Wi-Fi 热点",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            if (wifi.wifiConnected) {
+                val bandLabel = when (wifi.wifiBand) {
+                    "5g" -> "5 GHz"
+                    "6g" -> "6 GHz"
+                    "2.4g" -> "2.4 GHz"
+                    else -> "未知频段"
+                }
+                val ipLabel = wifi.wifiIp ?: "正在获取 IP"
+                val radioParts = buildList {
+                    add("IP: $ipLabel")
+                    add("频段: $bandLabel")
+                    wifi.wifiRssiDbm?.let { add("${it} dBm") }
+                    wifi.wifiLinkMbps?.let { add("${it} Mbps") }
+                }.joinToString(" · ")
+                Text(radioParts, style = MaterialTheme.typography.bodySmall)
+                if (wifi.wifiBand == "2.4g") {
+                    Text(
+                        "提示：当前连接 2.4 GHz 热点，可能与蓝牙产生共存抖动；建议在车机热点设置切换至 5 GHz。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            } else {
+                Text(
+                    "NIO Cast 采用纯车机热点局域网直连（零公网中继）。请将手机连接至车机 Wi-Fi 热点，再进行扫码或加入房间。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!wifi.wifiConnected) {
+                    Button(onClick = onOpenWifiSettings) {
+                        Text("去连接车机热点")
+                    }
+                } else {
+                    OutlinedButton(onClick = onOpenWifiSettings) {
+                        Text("Wi-Fi 设置")
+                    }
+                }
+                OutlinedButton(onClick = onRefreshWifi) {
+                    Text("刷新热点状态")
+                }
+            }
+        }
     }
 }
 
@@ -1074,8 +1211,8 @@ private fun UpdatePromptDialog(
 private object NoopSignalingListener : SignalingListener {
     override fun onSignalingConnected(roomId: String) {}
     override fun onSignalingDisconnected(reason: String) {}
-    override fun onPeerJoined(role: String, name: String) {}
-    override fun onPeerLeft(role: String, name: String) {}
+    override fun onPeerOnline(role: String, name: String) {}
+    override fun onPeerOffline(role: String, name: String) {}
     override fun onSignalMessage(signalType: String, msg: JSONObject) {}
     override fun onCommandMessage(cmdType: String, payload: JSONObject?) {}
 }

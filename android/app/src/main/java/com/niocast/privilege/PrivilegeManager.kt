@@ -4,7 +4,8 @@ import android.content.Context
 import android.os.Build
 import android.provider.Settings
 import com.niocast.BuildConfig
-import com.niocast.daemon.CastDaemon
+import com.niocast.daemon.DisplayHostDaemon
+import com.niocast.network.HotspotWifiSnapshot
 import org.json.JSONObject
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -23,18 +24,26 @@ data class ActivationSnapshot(
     val model: String = Build.MODEL ?: "",
     val appVersionName: String = BuildConfig.VERSION_NAME,
     val appVersionCode: Int = BuildConfig.VERSION_CODE,
-    val xiaomiSecurityAdbInputEnabled: Boolean? = null,
+    val miuiInputAllowed: Boolean? = null,
 ) {
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("activeStatus", activeStatus)
-        put("method", method.wireValue)
-        put("wirelessPaired", wirelessPaired)
+    /**
+     * Serializes to the frozen `DeviceReadinessPayload` schema in `shared/src/protocol.ts`.
+     */
+    fun toDeviceReadinessJson(wifi: HotspotWifiSnapshot): JSONObject = JSONObject().apply {
+        put("readyState", activeStatus)
+        put("activationMode", method.wireValue)
         put("brand", brand)
         put("model", model)
         put("appVersionName", appVersionName)
         put("appVersionCode", appVersionCode)
-        if (xiaomiSecurityAdbInputEnabled != null) {
-            put("xiaomiSecurityAdbInputEnabled", xiaomiSecurityAdbInputEnabled)
+        if (miuiInputAllowed != null) {
+            put("miuiInputAllowed", miuiInputAllowed)
+        }
+        put("wifiConnected", wifi.wifiConnected)
+        put("wifiBand", wifi.wifiBand)
+        if (!wifi.wifiIp.isNullOrBlank()) {
+            put("wifiIp", wifi.wifiIp)
+            put("wifiPrefixLength", wifi.prefixLength)
         }
     }
 }
@@ -54,8 +63,8 @@ class PrivilegeManager(private val context: Context) {
 
         internal fun buildDaemonLaunchCommandForApk(apkPath: String): String {
             // Split class name so `pkill -f` never matches the launching shell's own command line,
-            // allowing re-activation after an APK update to cleanly replace any stale CastDaemon.
-            return "P=com.niocast.daemon; S=CastDaemon; " +
+            // allowing re-activation after an APK update to cleanly replace any stale DisplayHostDaemon.
+            return "P=com.niocast.daemon; S=DisplayHostDaemon; " +
                 "pkill -f \"app_process.*\${P}\\.\${S}\" 2>/dev/null; " +
                 "(sleep 0.3 2>/dev/null || sleep 1); " +
                 "CLASSPATH=\"$apkPath\" exec app_process / \"\${P}.\${S}\""
@@ -86,14 +95,14 @@ class PrivilegeManager(private val context: Context) {
         val xiaomiInput = checkXiaomiAdbInput()
         val paired = isWirelessPaired()
 
-        // If built-in wireless ADB already booted CastDaemon in this boot cycle, we're ready even
-        // if Wireless Debugging or Wi-Fi was later turned off (e.g. on 5G in the car).
+        // If built-in wireless ADB already booted DisplayHostDaemon in this boot cycle, we're ready even
+        // if Wireless Debugging was later turned off.
         if (paired && isDaemonActivatedThisBoot()) {
             return ActivationSnapshot(
                 activeStatus = 3,
                 method = ActivationMethod.WIRELESS_ADB,
                 wirelessPaired = true,
-                xiaomiSecurityAdbInputEnabled = xiaomiInput,
+                miuiInputAllowed = xiaomiInput,
             )
         }
 
@@ -102,7 +111,7 @@ class PrivilegeManager(private val context: Context) {
                 activeStatus = 3,
                 method = ActivationMethod.ADB_TCPIP,
                 wirelessPaired = paired,
-                xiaomiSecurityAdbInputEnabled = xiaomiInput,
+                miuiInputAllowed = xiaomiInput,
             )
         }
 
@@ -112,7 +121,7 @@ class PrivilegeManager(private val context: Context) {
             0,
         ) == 1
         if (!devEnabled) {
-            return ActivationSnapshot(0, ActivationMethod.NONE, paired, xiaomiSecurityAdbInputEnabled = xiaomiInput)
+            return ActivationSnapshot(0, ActivationMethod.NONE, paired, miuiInputAllowed = xiaomiInput)
         }
 
         val adbEnabled = Settings.Global.getInt(
@@ -121,15 +130,15 @@ class PrivilegeManager(private val context: Context) {
             0,
         ) == 1
         if (!adbEnabled && !paired) {
-            return ActivationSnapshot(1, ActivationMethod.NONE, paired, xiaomiSecurityAdbInputEnabled = xiaomiInput)
+            return ActivationSnapshot(1, ActivationMethod.NONE, paired, miuiInputAllowed = xiaomiInput)
         }
 
-        return ActivationSnapshot(2, ActivationMethod.NONE, paired, xiaomiSecurityAdbInputEnabled = xiaomiInput)
+        return ActivationSnapshot(2, ActivationMethod.NONE, paired, miuiInputAllowed = xiaomiInput)
     }
 
     /**
      * Connects to the phone's local Android 11+ Wireless Debugging TLS port (discovered via mDNS
-     * or provided manually) and launches `CastDaemon` under shell UID 2000.
+     * or provided manually) and launches `DisplayHostDaemon` under shell UID 2000.
      */
     fun activateViaWirelessAdb(explicitConnectPort: Int = 0): Pair<Boolean, String> {
         val port = when {
@@ -154,7 +163,7 @@ class PrivilegeManager(private val context: Context) {
             return Pair(false, "无线调试 TLS 握手失败（端口 $port），请先使用 6 位配对码完成一次配对")
         }
 
-        // Wait briefly for any previous CastDaemon to exit and the new one to bind 127.0.0.1:27183
+        // Wait briefly for any previous DisplayHostDaemon to exit and the new one to bind 127.0.0.1:39481
         Thread.sleep(450)
         val ready = waitForDaemonPortListening()
         if (!ready) {
@@ -167,7 +176,7 @@ class PrivilegeManager(private val context: Context) {
     }
 
     /**
-     * Ensures `CastDaemon` is running under shell UID and returns a connected loopback TCP Socket.
+     * Ensures `DisplayHostDaemon` is running under shell UID and returns a connected loopback TCP Socket.
      */
     fun ensureDaemonAndConnect(): Socket? {
         connectDaemonSocket()?.let { return it }
@@ -190,7 +199,7 @@ class PrivilegeManager(private val context: Context) {
 
         if (!launched) return null
 
-        // Retry connecting to 127.0.0.1:27183 while app_process boots
+        // Retry connecting to 127.0.0.1:39481 while app_process boots
         repeat(25) {
             Thread.sleep(150)
             connectDaemonSocket()?.let { return it }
@@ -204,7 +213,7 @@ class PrivilegeManager(private val context: Context) {
 
     private fun waitForDaemonPortListening(): Boolean {
         repeat(25) {
-            if (localAdb.isPortListening("127.0.0.1", CastDaemon.DAEMON_PORT, 250)) {
+            if (localAdb.isPortListening("127.0.0.1", DisplayHostDaemon.DAEMON_PORT, 250)) {
                 return true
             }
             Thread.sleep(150)
@@ -216,7 +225,9 @@ class PrivilegeManager(private val context: Context) {
         return try {
             val socket = Socket()
             socket.tcpNoDelay = true
-            socket.connect(InetSocketAddress("127.0.0.1", CastDaemon.DAEMON_PORT), 600)
+            socket.receiveBufferSize = 512 * 1024
+            socket.sendBufferSize = 128 * 1024
+            socket.connect(InetSocketAddress("127.0.0.1", DisplayHostDaemon.DAEMON_PORT), 600)
             socket
         } catch (_: Throwable) {
             null

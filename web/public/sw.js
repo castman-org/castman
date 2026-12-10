@@ -3,7 +3,7 @@
 // head-unit browsers open instantly even over slow cross-border connections,
 // while updating the shell atomically in the background.
 
-const CACHE_NAME = "niocast-shell-v1";
+const CACHE_NAME = "niocast-shell-v2";
 const SHELL_KEY = "/";
 
 const ASSET_REF_RE = /(?:src|href)=["'](\/assets\/[^"']+)["']/g;

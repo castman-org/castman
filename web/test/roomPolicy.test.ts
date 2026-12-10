@@ -11,10 +11,18 @@ import {
   isFatalRoomCloseCode,
   isFatalRoomErrorCode,
   PAIRING_EXPIRY_SAFETY_MS,
+  PAIRING_GRANT_STORAGE_KEY,
   resolveInitialRoom,
+  ROOM_STORAGE_KEY,
   SIGNALING_FAILURES_BEFORE_PROBE,
   TAB_CLIENT_ID_STORAGE_KEY,
 } from "../src/core/roomPolicy.ts";
+
+test("roomPolicy uses NIO Cast native storage keys", () => {
+  assert.equal(ROOM_STORAGE_KEY, "niocast_room_id");
+  assert.equal(PAIRING_GRANT_STORAGE_KEY, "niocast_pair_ticket");
+  assert.equal(TAB_CLIENT_ID_STORAGE_KEY, "niocast_tab_id");
+});
 
 test("resolveInitialRoom generates only on first open and reuses stored room on refresh", () => {
   // First open: neither URL param nor stored room

@@ -1,8 +1,8 @@
 import { isValidRoomId, PAIR_CODE_RE, WS_CLOSE_CODE } from "@niocast/shared";
 
-export const ROOM_STORAGE_KEY = "cast_last_room";
-export const PAIRING_GRANT_STORAGE_KEY = "cast_pairing_grant";
-export const TAB_CLIENT_ID_STORAGE_KEY = "cast_tab_client_id";
+export const ROOM_STORAGE_KEY = "niocast_room_id";
+export const PAIRING_GRANT_STORAGE_KEY = "niocast_pair_ticket";
+export const TAB_CLIENT_ID_STORAGE_KEY = "niocast_tab_id";
 
 export const PAIRING_EXPIRY_SAFETY_MS = 15_000;
 export const SIGNALING_FAILURES_BEFORE_PROBE = 3;

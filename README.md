@@ -1,24 +1,29 @@
-# NIO Cast — 公网多屏车机投屏中控
+# NIO Cast — 蔚来车机多屏互联
 
-一款支持**公网直连与中继穿透**的 Android → 车机/电脑网页多屏投屏与反控方案，采用 **Cloudflare 全托管（Workers + Durable Objects + Realtime TURN）** 架构，解决「手机连接车机热点时局域网隔离不通、又不想让车机连手机热点」的痛点。
+一款面向**车机 Wi-Fi 热点直连**场景的 Android → 车机/电脑网页多屏投屏与反控方案，采用 **Cloudflare Workers + Durable Objects（仅负责 HTTPS 网页托管、配对与轻量信令）+ 纯局域网 `host`-only WebRTC 直连数据面**架构：零中继服务器、零媒体流量费用，上车连上车机 Wi-Fi 热点即可享受低延迟 60fps 多虚拟屏体验；握手完成后即使公网信令中断（如驶入地库/隧道），车内热点直连音视频仍持续不中断。
+
+本版本更新了音视频协议。升级时请同时更新 Android App 和车机网页，并在车机浏览器刷新一次。首次配对和建立连接时，两端仍需能访问 HTTPS 信令服务。车机热点没有互联网时，手机可保留蜂窝数据供信令使用。
 
 ---
 
 ## 核心特性
 
-1. **公网穿透（支持车机热点 AP 隔离场景）**
-   - 手机与车机网页端默认交换全部 WebRTC ICE 候选（`host` 局域网直连 + `srflx` STUN 公网打洞 + `relay` **Cloudflare Realtime TURN** UDP 3478/443 & TLS TCP 443）。
-   - 同一局域网通畅时自动走 `LAN 直连`；一旦车机热点开启客户端隔离或处于 4G/5G 对称 NAT，自动无缝切换至 Cloudflare TURN 中继，并在网络切换时自动触发 ICE Restart。
-   - **公网自适应码率（ABR）**：根据当前链路类型（`host`/`srflx`/`relay`）、RTT、活跃虚拟屏数量与解码器积压自动调节 Android H.264 编码器码率（600Kbps–5.5Mbps）与帧率，同时支持手动切换「省流 / 均衡 / 高清」。
+1. **车机热点纯局域网直连（Zero-TURN / Zero-STUN）**
+   - Web 与 Android 端均使用 `iceServers: []` 构造 WebRTC `PeerConnection`，严格仅交换本地 `typ host` 候选（支持局域网 UDP 与 ICE-TCP 被动回退），在 `<50ms` 内完成本地候选收集，无需任何公网中继或 STUN 探测。
+   - **信号与数据面解耦**：Cloudflare Worker 仅用于加载 HTTPS 安全上下文（WebCodecs/WebUSB 必需）与初始房间配对/SDP 交换；投屏建立后所有音视频与反控数据 100% 走车内 Wi-Fi 热点直连，公网波动或断网不打断投屏。
+   - **车机热点自适应码率（AIMD ABR）**：每 1 秒结合实时/峰值 RTT、实际接收吞吐、解码积压、手机温控与 Wi-Fi 频段遥测动态调节 H.264 CBR 码率（1.2–6.5 Mbps）与帧率（24/30/60 fps），多槽位按焦点加权分配预算，并支持手动切换「省流 1.5M/30fps · 均衡 3.5M/60fps · 高清 8M/60fps」。
+   - 内置 10 秒热点直连看门狗与子网不匹配 / mDNS 隐藏检测，提供一键「授权局域网直连」及中文排查引导。
 2. **多虚拟屏 3 槽位并行**
-   - 内置 Android 11+「无线调试」TLSv1.3 纯本地配对（免电脑、免插线）以及本地 ADB `5555` 端口（支持电脑浏览器 WebUSB 一键激活）启动 `CastDaemon` 特权进程。
+   - 内置 Android 11+「无线调试」TLSv1.3 纯本地配对（免电脑、免插线）以及本地 ADB `5555` 端口（支持电脑浏览器 WebUSB 一键激活）启动 `DisplayHostDaemon` 特权守护进程。
    - 车机大屏可同时打开最多 **3 个独立虚拟屏**（例如主屏 + 高德地图 + 音乐/抖音），支持 1x/2x 宽屏切换、全屏协商与手机物理熄屏投屏。
 3. **超低延迟音视频管线**
-   - 视频：不可靠无序 `RTCDataChannel` + 双层 `0xFB`/`0xAA 0x55` 二进制分片协议 + 浏览器 **WebCodecs `VideoDecoder`** 硬件解码直绘 `<canvas>`。
-   - 音频：`REMOTE_SUBMIX` 系统内录 + `MediaCodec` Opus 编码（Android 10+，48kHz / 96kbps / 20ms）→ 不可靠无序 WebRTC `audioChannel` DataChannel → 浏览器 **WebCodecs `AudioDecoder` + WebAudio `AudioContext`** 低延迟播放，支持车机网页与手机扬声器/蓝牙一键切换。
+   - **独立通道拓扑**：`nc.control`（有序可靠，原始 UTF-8 JSON）、`nc.video.0..2`（按槽位隔离、`ordered=true, maxRetransmits=1` 消除跨屏队头阻塞与丢包冻结）、`nc.audio`（`ordered=true, maxRetransmits=1`）。
+   - **精简二进制帧封装**：统一 `CLOCK_MONOTONIC` 时间戳，采用 16 字节 `"NV"` 视频分片头（4 KB 分片、`u16` 分片计数突破 255 上限）与 12 字节 `"NA"` 音频包头（独立 `audioSeq` 精准统计真实丢包），零冗余校验和。
+   - **视频解码与 VSync 节拍**：Android 硬件 AVC CBR 低延迟编码 + 浏览器 **WebCodecs `VideoDecoder`** 动态 SPS Profile/Level 硬解探测 + 压缩态预解码缓冲队列（触控交互 0 ms 极速响应 / 静止丝滑平滑 / 影院模式音画同步）+ 单槽 `rAF` 渲染。
+   - **系统内录音频**：`REMOTE_SUBMIX` 系统内录 + `MediaCodec` Opus 编码（Android 10+，48 kHz / 128 kbps / 20 ms，带静音门控）→ WebRTC `nc.audio` DataChannel → 浏览器 **WebCodecs `AudioDecoder` + `AudioWorklet` 无锁立体声环形缓冲**（±0.8% 漂移重采样、5 ms 淡入淡出防爆音，自动回退至防重叠 `AudioBufferSourceNode`），支持车机网页与手机扬声器/蓝牙一键切换。
 4. **车机深度适配**
-   - **方向盘实体媒体键智能路由**：通过极低音 WAV 锚点维持 `MediaSession` 焦点，按当前投屏 App 自动将「上一曲/下一曲」转换为音乐切歌键、抖音/快手/小红书上下滑屏、或普通应用翻页。
-   - 自动识别车机浏览器弹出全屏横幅、按日出日落时间自动切换白天/黑夜模式。
+   - **方向盘实体媒体键智能路由**：维持 `MediaSession` 焦点，按当前投屏 App 自动将「上一曲/下一曲」转换为音乐切歌键、抖音/快手/小红书上下滑屏、或普通应用翻页。
+   - 自动识别车机浏览器弹出全屏横幅、按日出日落时间自动切换白天/黑夜模式，并适配车机底部常驻 Dock 安全区。
 5. **Android App 应用内自动更新**
    - 启动自动检测 Cloudflare Worker `/api/app/latest` 最新版本（支持 30 分钟防抖、手动检查、跳过版本与可选最低兼容版本 `minVersionCode`）。
    - 应用内直连 Cloudflare CDN 断点续传下载（支持 HTTP `Range` / `206`）、强制 **SHA-256 完整性与签名一致性校验**，并自动引导开启「安装未知应用」权限后拉起系统安装器；投屏进行中自动避免打断并在升级后清理旧缓存 APK。
@@ -29,11 +34,11 @@
 
 ```text
 android-screen-cast/
-├── shared/     # 跨端共享 TypeScript 协议与 0xFB / 0xAA55 二进制分片编解码库
-├── worker/     # Cloudflare Worker（Durable Objects 信令/配对 + Cloudflare TURN 凭据签发 + Workers KV APK 托管 + 静态资源托管）
-├── web/        # 车机/PC 网页客户端（Vite + TypeScript + WebCodecs + WebRTC + WebUSB ADB + 下载与用户手册）
+├── shared/     # 跨端共享 TypeScript 协议（NC_CMD）与 "NV"/"NA" 二进制分片编解码库
+├── worker/     # Cloudflare Worker（Durable Objects 房间信令/配对 + Workers KV APK 托管 + SPA 静态资源托管）
+├── web/        # 车机/PC 网页客户端（Vite + TypeScript + WebCodecs + AudioWorklet + WebRTC + WebUSB ADB + 下载与手册）
 ├── scripts/    # CI/本地脚本（如 APK 分片原子上传至 Cloudflare Workers KV）
-└── android/    # Android 手机端工程（Jetpack Compose + 内置无线调试/ADB 提权 + CastDaemon 多虚拟屏 + WebRTC）
+└── android/    # Android 手机端工程（Jetpack Compose + 内置无线调试/ADB 提权 + DisplayHostDaemon 多虚拟屏 + NioCastSessionService + 热点守护）
 ```
 
 ---
@@ -49,20 +54,15 @@ npm test
 npm run build
 ```
 
-### 2. 创建 Cloudflare Realtime TURN 密钥（公网穿透必需）
+### 2. 部署 Worker（含前端静态资源，零中继密钥配置）
 
-1. 登录 [Cloudflare Dashboard](https://dash.cloudflare.com/) → **Calls / Realtime** → **TURN** → 创建一个新的 TURN App / Key。
-2. 记下生成的 `TURN_KEY_ID` 和 `TURN_KEY_API_TOKEN`（Cloudflare TURN 每月提供 generous 免费流量额度）。
-
-### 3. 配置 Secrets 并部署 Worker（含前端静态资源）
+无需配置任何 TURN 或 STUN 密钥，直接登录 Wrangler 并部署即可：
 
 ```bash
 cd worker
 npx wrangler login
-npx wrangler secret put TURN_KEY_ID
-npx wrangler secret put TURN_KEY_API_TOKEN
 
-# （可选）设置访问口令，防止他人消耗你的 TURN 流量
+# （可选）设置访问口令，保护你的私有信令与配对入口
 npx wrangler secret put ACCESS_PASSCODE
 
 # 从仓库根目录一键构建前端并发布到 Cloudflare
@@ -70,7 +70,7 @@ cd ..
 npm run deploy
 ```
 
-部署完成后，你会获得类似 `https://niocast-edge.<your-subdomain>.workers.dev` 的地址——**它同时托管了车机网页端与公网信令/TURN 接口**。
+部署完成后，你会获得类似 `https://niocast-edge.<your-subdomain>.workers.dev` 的地址——**它负责托管 HTTPS 车机网页端、配对信令与 APK 边缘分发**，实际音视频数据均在车机 Wi-Fi 热点局域网内直连传输。
 
 ### 本地联调
 
@@ -148,6 +148,7 @@ cd android
 
 ## 四、车机上日常使用技巧
 
-1. **固定房间号收藏**：在车机浏览器打开 `https://<你的域名>/?room=mycar2026` 并加入书签；手机端填入同样的 `mycar2026`，以后上车点开书签即可秒连，无需每次扫码。
-2. **查看当前走的是局域网还是公网 TURN**：点击左侧「网络」按钮可实时查看 `LAN 直连 (host)` / `公网 STUN P2P (srflx)` / `公网 TURN 中继 (relay)`、RTT 延迟与音频丢包统计。
-3. **车机方向盘切歌 / 刷抖音**：投屏启动后，车机方向盘的上一曲/下一曲会自动对 QQ 音乐/网易云/B站发送媒体键，对抖音/快手/小红书自动执行上下滑屏。
+1. **手机连接车机 5 GHz Wi-Fi 热点**：上车后让手机自动连接车机热点（优先 5 GHz 频段以避开 2.4 GHz 蓝牙共存干扰），打开车机书签即可极速局域网直连。
+2. **固定房间号收藏**：在车机浏览器打开 `https://<你的域名>/?room=mycar2026` 并加入书签；手机端填入同样的 `mycar2026`，以后上车点开书签即可秒连，无需每次扫码。
+3. **实时查看热点直连与性能诊断**：点击左侧「网络」按钮可实时查看 `热点 LAN 直连 (UDP / TCP / PRFLX)`、实时/峰值 RTT、手机 Wi-Fi 频段与 RSSI、实际吞吐与解码帧率、手机温控背压以及 `audioSeq` 音频丢包/缓冲统计；如浏览器隐藏了本地 IP（mDNS `.local`），可点击「授权局域网直连」一键放行。
+4. **车机方向盘切歌 / 刷抖音**：投屏启动后，车机方向盘的上一曲/下一曲会自动对 QQ 音乐/网易云/B站发送媒体键，对抖音/快手/小红书自动执行上下滑屏。

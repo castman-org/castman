@@ -1,8 +1,12 @@
-import { isValidRoomId, PAIR_CODE_RE } from "@niocast/shared";
+import {
+  isValidRoomId,
+  PAIR_CODE_RE,
+  type HealthResponse,
+} from "@niocast/shared";
+import { verifyPasscode } from "./auth.ts";
 import type { Env } from "./env.ts";
 import { resolvePairingRoomId } from "./pairing-policy.ts";
 import { handleApkDownload, handleLatestApkMetadata } from "./releases.ts";
-import { resolveIceServers, verifyPasscode } from "./turn.ts";
 
 export { SignalingRoom } from "./signaling-room.ts";
 export { PairingGrant } from "./pairing-grant.ts";
@@ -70,15 +74,14 @@ export default {
 
     // 1. Health check (public)
     if (url.pathname === "/api/health" && request.method === "GET") {
-      return jsonResponse(request, {
+      const body: HealthResponse = {
         ok: true,
         service: "niocast-edge",
-        turnConfigured: Boolean(
-          (env.TURN_KEY_ID && env.TURN_KEY_API_TOKEN) || env.CUSTOM_TURN_URL,
-        ),
+        transportMode: "hotspot-lan",
         passcodeRequired: Boolean(env.ACCESS_PASSCODE?.trim()),
         ts: Date.now(),
-      });
+      };
+      return jsonResponse(request, body);
     }
 
     // 1b. Android APK release metadata & direct Cloudflare KV download (public)
@@ -111,17 +114,7 @@ export default {
       }
     }
 
-    // 2. Dynamic Cloudflare TURN / STUN ICE credentials
-    if (
-      url.pathname === "/api/ice-servers" &&
-      (request.method === "GET" || request.method === "POST")
-    ) {
-      const roomId = url.searchParams.get("roomId") || "anonymous";
-      const result = await resolveIceServers(env, `cast:${roomId}`);
-      return jsonResponse(request, result);
-    }
-
-    // 3. Pairing flow: start -> QR / 6-digit code (reuses valid requested roomId when provided)
+    // 2. Pairing flow: start -> QR / 6-digit code (reuses valid requested roomId when provided)
     if (url.pathname === "/api/pairing/start" && request.method === "POST") {
       let requestedRoomId: unknown = undefined;
       const rawBody = (await request.text()).trim();
@@ -154,7 +147,7 @@ export default {
       return jsonResponse(request, state);
     }
 
-    // 3b. Room Durable Object health check (used by web client to distinguish unrecoverable room DO errors from network issues)
+    // 2b. Room Durable Object health check (distinguishes unrecoverable room DO errors from network issues)
     if (
       url.pathname.startsWith("/api/room/") &&
       url.pathname.endsWith("/health") &&
@@ -220,7 +213,7 @@ export default {
       }
     }
 
-    // 4. Pairing flow: phone scans QR / enters 6-digit code to approve
+    // 3. Pairing flow: phone scans QR / enters 6-digit code to approve
     if (url.pathname === "/api/pairing/approve" && request.method === "POST") {
       let body: { code?: string; deviceName?: string; deviceModel?: string };
       try {
@@ -244,7 +237,7 @@ export default {
       return jsonResponse(request, res, res.ok ? 200 : 404);
     }
 
-    // 5. Pairing flow: web polls status until phone approves
+    // 4. Pairing flow: web polls status until phone approves
     if (url.pathname === "/api/pairing/poll" && request.method === "GET") {
       const code = (url.searchParams.get("code") ?? "").trim().toUpperCase();
       if (!PAIR_CODE_RE.test(code)) {
@@ -258,7 +251,7 @@ export default {
       return jsonResponse(request, state);
     }
 
-    // 6. WebSocket Signaling Room (Durable Object per roomId)
+    // 5. WebSocket Signaling Room (Durable Object per roomId)
     if (url.pathname.startsWith("/ws/room/")) {
       let roomId = "";
       try {
@@ -285,7 +278,7 @@ export default {
       return stub.fetch(new Request(forwardUrl.toString(), request));
     }
 
-    // 7. Static frontend assets (Vite SPA)
+    // 6. Static frontend assets (Vite SPA)
     if (env.ASSETS) {
       return env.ASSETS.fetch(request);
     }

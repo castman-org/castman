@@ -1,0 +1,892 @@
+package com.niocast.daemon
+
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import android.view.MotionEvent
+import com.niocast.protocol.LoopbackFlags
+import com.niocast.protocol.LoopbackStreamType
+import com.niocast.protocol.NcCmd
+import com.niocast.protocol.NioCastProtocol
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.ArrayDeque
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
+
+/**
+ * Priority dual-queue outbound scheduler for [DisplayHostDaemon]:
+ * - Assigns per-slot 16-bit `videoSeq[slot]` and `audioSeq` BEFORE enqueueing.
+ * - Drains `audioQueue` strictly before `controlQueue` and round-robin `videoQueues[0..2]`.
+ * - On per-slot video overflow, purges queued P-frames for that slot, sets
+ *   `slotAwaitingIdr[slot] = true` (skipping subsequent P-frames until IDR), increments
+ *   `daemonDrops[slot]`, and invokes [onRequestKeyFrame] for that slot only.
+ */
+internal class DaemonOutboundScheduler(
+    private val maxAudioQueue: Int = 16,
+    private val maxVideoQueuePerSlot: Int = 16,
+    private val onRequestKeyFrame: (slotIndex: Int) -> Unit,
+    private val onDropWarning: ((slotIndex: Int, totalDrops: Long) -> Unit)? = null,
+) {
+    data class QueuedFrame(
+        val streamType: Int,
+        val flags: Int,
+        val slotId: Int,
+        val seq: Int,
+        val ptsUs: Long,
+        val payload: ByteArray,
+    )
+
+    data class DequeuedBatchItem(
+        val frame: QueuedFrame,
+        val shouldFlushAfter: Boolean,
+    )
+
+    private val lock = Object()
+    private val audioQueue = ArrayDeque<QueuedFrame>(maxAudioQueue)
+    private val controlQueue = ArrayDeque<QueuedFrame>(16)
+    private val videoQueues = Array(3) { ArrayDeque<QueuedFrame>(maxVideoQueuePerSlot) }
+
+    private val videoSeq = IntArray(3)
+    private var audioSeq = 0
+    private val slotAwaitingIdr = BooleanArray(3)
+    private val daemonVideoDrops = LongArray(3)
+    private var daemonAudioDrops = 0L
+    private val lastDropLogMs = LongArray(3)
+    private var nextVideoSlotCursor = 0
+    @Volatile
+    private var closed = false
+
+    fun enqueueAudio(opus: ByteArray, ptsUs: Long, flags: Int) {
+        synchronized(lock) {
+            if (closed) return
+            val seq = audioSeq
+            audioSeq = (audioSeq + 1) and 0xFFFF
+            if (audioQueue.size >= maxAudioQueue) {
+                audioQueue.removeFirst()
+                daemonAudioDrops++
+            }
+            audioQueue.addLast(
+                QueuedFrame(
+                    streamType = LoopbackStreamType.AUDIO_OPUS,
+                    flags = flags,
+                    slotId = 0,
+                    seq = seq,
+                    ptsUs = ptsUs,
+                    payload = opus,
+                ),
+            )
+            lock.notifyAll()
+        }
+    }
+
+    fun enqueueControlOrTelemetry(streamType: Int, jsonBytes: ByteArray) {
+        synchronized(lock) {
+            if (closed) return
+            if (controlQueue.size >= 32) {
+                controlQueue.removeFirst()
+            }
+            controlQueue.addLast(
+                QueuedFrame(
+                    streamType = streamType,
+                    flags = LoopbackFlags.NONE,
+                    slotId = 0,
+                    seq = 0,
+                    ptsUs = System.nanoTime() / 1_000L,
+                    payload = jsonBytes,
+                ),
+            )
+            lock.notifyAll()
+        }
+    }
+
+    fun enqueueVideo(slotIndex: Int, h264: ByteArray, ptsUs: Long, flags: Int) {
+        if (slotIndex !in 0..2) return
+        val isKey = (flags and LoopbackFlags.KEYFRAME) != 0
+        val isConfig = (flags and LoopbackFlags.CODEC_CONFIG) != 0
+        var requestIdrSlot = -1
+        var warnDrops = -1L
+
+        synchronized(lock) {
+            if (closed) return
+            val seq = videoSeq[slotIndex]
+            videoSeq[slotIndex] = (seq + 1) and 0xFFFF
+
+            if (slotAwaitingIdr[slotIndex]) {
+                if (isKey) {
+                    slotAwaitingIdr[slotIndex] = false
+                } else if (!isConfig) {
+                    daemonVideoDrops[slotIndex]++
+                    return
+                }
+            }
+
+            val q = videoQueues[slotIndex]
+            if (q.size >= maxVideoQueuePerSlot) {
+                var purged = 0
+                val iter = q.iterator()
+                while (iter.hasNext()) {
+                    val existing = iter.next()
+                    val existingImportant = (existing.flags and (LoopbackFlags.KEYFRAME or LoopbackFlags.CODEC_CONFIG)) != 0
+                    if (!existingImportant) {
+                        iter.remove()
+                        purged++
+                    }
+                }
+                if (purged > 0) {
+                    daemonVideoDrops[slotIndex] += purged.toLong()
+                }
+                if (q.size >= maxVideoQueuePerSlot) {
+                    q.removeFirst()
+                    daemonVideoDrops[slotIndex]++
+                }
+
+                if (!isKey && !isConfig) {
+                    slotAwaitingIdr[slotIndex] = true
+                    daemonVideoDrops[slotIndex]++
+                    requestIdrSlot = slotIndex
+                    val now = System.currentTimeMillis()
+                    if (now - lastDropLogMs[slotIndex] >= 2_000L) {
+                        lastDropLogMs[slotIndex] = now
+                        warnDrops = daemonVideoDrops[slotIndex]
+                    }
+                } else {
+                    if (isKey) {
+                        slotAwaitingIdr[slotIndex] = false
+                    }
+                    q.addLast(
+                        QueuedFrame(
+                            streamType = slotIndex,
+                            flags = flags,
+                            slotId = slotIndex,
+                            seq = seq,
+                            ptsUs = ptsUs,
+                            payload = h264,
+                        ),
+                    )
+                    lock.notifyAll()
+                }
+            } else {
+                q.addLast(
+                    QueuedFrame(
+                        streamType = slotIndex,
+                        flags = flags,
+                        slotId = slotIndex,
+                        seq = seq,
+                        ptsUs = ptsUs,
+                        payload = h264,
+                    ),
+                )
+                lock.notifyAll()
+            }
+        }
+
+        if (warnDrops >= 0L) {
+            onDropWarning?.invoke(slotIndex, warnDrops)
+        }
+        if (requestIdrSlot >= 0) {
+            onRequestKeyFrame(requestIdrSlot)
+        }
+    }
+
+    fun resetSlotState(slotIndex: Int) {
+        if (slotIndex !in 0..2) return
+        synchronized(lock) {
+            videoQueues[slotIndex].clear()
+            slotAwaitingIdr[slotIndex] = false
+        }
+    }
+
+    fun isSlotAwaitingIdr(slotIndex: Int): Boolean {
+        if (slotIndex !in 0..2) return false
+        synchronized(lock) {
+            return slotAwaitingIdr[slotIndex]
+        }
+    }
+
+    fun snapshotVideoDrops(slotIndex: Int): Long {
+        if (slotIndex !in 0..2) return 0L
+        synchronized(lock) {
+            return daemonVideoDrops[slotIndex]
+        }
+    }
+
+    fun snapshotAudioDrops(): Long {
+        synchronized(lock) {
+            return daemonAudioDrops
+        }
+    }
+
+    /**
+     * Blocks up to [timeoutMs] for the next highest-priority frame.
+     * Priority: `audioQueue` > `controlQueue` > round-robin `videoQueues[0..2]`.
+     */
+    fun takeNext(timeoutMs: Long = 200L): DequeuedBatchItem? {
+        synchronized(lock) {
+            if (!hasAnyLocked() && !closed) {
+                try {
+                    lock.wait(timeoutMs)
+                } catch (_: InterruptedException) {
+                    return null
+                }
+            }
+            if (closed) return null
+
+            val frame = when {
+                audioQueue.isNotEmpty() -> audioQueue.removeFirst()
+                controlQueue.isNotEmpty() -> controlQueue.removeFirst()
+                else -> pollNextVideoLocked()
+            } ?: return null
+
+            val isUrgentSingle = frame.streamType == LoopbackStreamType.AUDIO_OPUS && audioQueue.isEmpty()
+            val flushAfter = !hasAnyLocked() || isUrgentSingle ||
+                frame.streamType == LoopbackStreamType.CONTROL_JSON ||
+                frame.streamType == LoopbackStreamType.DAEMON_TELEMETRY
+            return DequeuedBatchItem(frame, flushAfter)
+        }
+    }
+
+    fun close() {
+        synchronized(lock) {
+            closed = true
+            audioQueue.clear()
+            controlQueue.clear()
+            for (q in videoQueues) q.clear()
+            lock.notifyAll()
+        }
+    }
+
+    private fun hasAnyLocked(): Boolean {
+        return audioQueue.isNotEmpty() ||
+            controlQueue.isNotEmpty() ||
+            videoQueues[0].isNotEmpty() ||
+            videoQueues[1].isNotEmpty() ||
+            videoQueues[2].isNotEmpty()
+    }
+
+    private fun pollNextVideoLocked(): QueuedFrame? {
+        for (i in 0 until 3) {
+            val idx = (nextVideoSlotCursor + i) % 3
+            val q = videoQueues[idx]
+            if (q.isNotEmpty()) {
+                nextVideoSlotCursor = (idx + 1) % 3
+                return q.removeFirst()
+            }
+        }
+        return null
+    }
+}
+
+/**
+ * Privileged display host daemon executed under UID 2000 (shell) via:
+ *   CLASSPATH=<apk> app_process / com.niocast.daemon.DisplayHostDaemon
+ */
+object DisplayHostDaemon {
+
+    private const val TAG = "DisplayHostDaemon"
+    const val DAEMON_PORT = 39481
+    private const val APP_PACKAGE_NAME = "com.niocast.cloud"
+    private const val DEFAULT_BITRATE_BPS = 5_000_000
+    private const val DEFAULT_MAX_FPS = 60
+    private const val DISPLAY_ZERO_SIZE_CACHE_TTL_MS = 2_000L
+    private const val TELEMETRY_INTERVAL_MS = 1_000L
+
+    private data class CachedDisplaySize(
+        val width: Int,
+        val height: Int,
+        val fetchedAtMs: Long,
+    )
+
+    private val sessions = ConcurrentHashMap<String, VirtualDisplaySession>()
+    private val touchDownTimes = ConcurrentHashMap<String, Long>()
+    private val displaySizeCache = ConcurrentHashMap<Int, CachedDisplaySize>()
+
+    private val textInputExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "daemon-text-input").apply { isDaemon = true }
+    }
+    private val gestureExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "daemon-gesture").apply { isDaemon = true }
+    }
+    private val telemetryExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "daemon-telemetry").apply { isDaemon = true }
+    }
+
+    @Volatile
+    private var activeGestureCancel: AtomicBoolean? = null
+    @Volatile
+    private var activeGestureFuture: Future<*>? = null
+
+    @Volatile
+    private var currentBitrateBps = DEFAULT_BITRATE_BPS
+
+    @Volatile
+    private var currentMaxFps = DEFAULT_MAX_FPS
+
+    @JvmStatic
+    fun main(args: Array<String>) {
+        @Suppress("DEPRECATION")
+        Looper.prepareMainLooper()
+        Log.i(TAG, "Starting DisplayHostDaemon on 127.0.0.1:$DAEMON_PORT")
+
+        // Best-effort UID-2000 Doze whitelist for the companion app & shell daemon
+        runCatching { HiddenApi.addPowerSaveWhitelistApp(APP_PACKAGE_NAME) }
+        runCatching { HiddenApi.addPowerSaveWhitelistApp("com.android.shell") }
+
+        val server = ServerSocket().apply {
+            reuseAddress = true
+            bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), DAEMON_PORT), 5)
+        }
+        Log.i(TAG, "DisplayHostDaemon listening on 127.0.0.1:$DAEMON_PORT")
+
+        while (true) {
+            try {
+                val client = server.accept()
+                client.tcpNoDelay = true
+                client.sendBufferSize = 512 * 1024
+                client.receiveBufferSize = 128 * 1024
+                handleClient(client)
+            } catch (t: Throwable) {
+                Log.e(TAG, "accept error: ${t.message}")
+            }
+        }
+    }
+
+    private fun handleClient(client: Socket) {
+        Log.i(TAG, "Session service connected via loopback TCP")
+        runCatching { HiddenApi.addPowerSaveWhitelistApp(APP_PACKAGE_NAME) }
+        runCatching { HiddenApi.addPowerSaveWhitelistApp("com.android.shell") }
+        val shellWakeLock = runCatching {
+            HiddenApi.acquireShellPartialWakeLock("niocast:daemon_wakelock")
+        }.getOrNull()
+
+        val clientAlive = AtomicBoolean(true)
+        val bufferedOut = BufferedOutputStream(client.outputStream, 65_536)
+        val dataIn = DataInputStream(BufferedInputStream(client.inputStream, 65_536))
+
+        val scheduler = DaemonOutboundScheduler(
+            maxAudioQueue = 16,
+            maxVideoQueuePerSlot = 16,
+            onRequestKeyFrame = { slotIndex ->
+                val stageId = NioCastProtocol.slotIndexToStageId(slotIndex)
+                sessions[stageId]?.requestKeyFrame()
+            },
+            onDropWarning = { slotIndex, totalDrops ->
+                Log.w(TAG, "Video slot $slotIndex queue overflow; awaiting IDR (daemonDrops=$totalDrops)")
+            },
+        )
+
+        val writerThread = Thread({
+            val headerBuf = ByteArray(NioCastProtocol.LOOPBACK_HEADER_SIZE)
+            try {
+                while (clientAlive.get()) {
+                    val item = scheduler.takeNext(200L) ?: continue
+                    val f = item.frame
+                    NioCastProtocol.writeLoopbackHeader(
+                        out = headerBuf,
+                        streamType = f.streamType,
+                        flags = f.flags,
+                        slotId = f.slotId,
+                        seq = f.seq,
+                        ptsUs = f.ptsUs,
+                        payloadLen = f.payload.size,
+                    )
+                    bufferedOut.write(headerBuf, 0, NioCastProtocol.LOOPBACK_HEADER_SIZE)
+                    if (f.payload.isNotEmpty()) {
+                        bufferedOut.write(f.payload)
+                    }
+                    if (item.shouldFlushAfter) {
+                        bufferedOut.flush()
+                    }
+                }
+            } catch (t: Throwable) {
+                if (clientAlive.get()) {
+                    Log.w(TAG, "writer thread ended: ${t.message}")
+                }
+                clientAlive.set(false)
+            }
+        }, "daemon-writer").apply {
+            isDaemon = true
+            start()
+        }
+
+        val audioCapture = AudioCaptureSession { opusBytes, ptsUs, flags ->
+            if (clientAlive.get()) {
+                scheduler.enqueueAudio(opusBytes, ptsUs, flags)
+            }
+        }
+        audioCapture.start()
+
+        val lastTelemetryMs = AtomicLong(SystemClock.elapsedRealtime())
+        val telemetryTask: ScheduledFuture<*> = telemetryExecutor.scheduleAtFixedRate({
+            if (!clientAlive.get()) return@scheduleAtFixedRate
+            try {
+                val now = SystemClock.elapsedRealtime()
+                val elapsed = (now - lastTelemetryMs.getAndSet(now)).coerceAtLeast(100L)
+                val payload = buildDaemonTelemetryJson(elapsed, scheduler, audioCapture)
+                scheduler.enqueueControlOrTelemetry(
+                    LoopbackStreamType.DAEMON_TELEMETRY,
+                    payload.toString().toByteArray(Charsets.UTF_8),
+                )
+            } catch (t: Throwable) {
+                Log.w(TAG, "telemetry emit failed: ${t.message}")
+            }
+        }, TELEMETRY_INTERVAL_MS, TELEMETRY_INTERVAL_MS, TimeUnit.MILLISECONDS)
+
+        val readHeaderBuf = ByteArray(NioCastProtocol.LOOPBACK_HEADER_SIZE)
+        try {
+            while (clientAlive.get()) {
+                val frame = NioCastProtocol.readLoopbackFrame(dataIn, readHeaderBuf) ?: break
+                if (frame.header.streamType == LoopbackStreamType.CONTROL_JSON) {
+                    val json = JSONObject(String(frame.payload, Charsets.UTF_8))
+                    handleControlCommand(json, scheduler, audioCapture)
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "client loop ended: ${t.message}")
+        } finally {
+            clientAlive.set(false)
+            telemetryTask.cancel(false)
+            audioCapture.stop()
+            scheduler.close()
+            writerThread.interrupt()
+            runCatching { writerThread.join(200) }
+            cancelActiveGesture()
+            sessions.values.forEach { it.stop() }
+            sessions.clear()
+            displaySizeCache.clear()
+            touchDownTimes.clear()
+            HiddenApi.setPhysicalScreenPower(true)
+            HiddenApi.releaseShellWakeLock(shellWakeLock)
+            runCatching { client.close() }
+        }
+    }
+
+    private fun buildDaemonTelemetryJson(
+        elapsedMs: Long,
+        scheduler: DaemonOutboundScheduler,
+        audioCapture: AudioCaptureSession,
+    ): JSONObject {
+        val slotsArr = JSONArray()
+        for (slotIdx in 0 until 3) {
+            val stageId = NioCastProtocol.slotIndexToStageId(slotIdx)
+            val session = sessions[stageId]
+            val enc = session?.consumeEncodeTelemetry(elapsedMs)
+            slotsArr.put(
+                JSONObject().apply {
+                    put("slot", slotIdx)
+                    put("encodeFps", ((enc?.encodeFps ?: 0.0) * 10.0).roundToInt() / 10.0)
+                    put("encodeBitrateBps", enc?.encodeBitrateBps ?: 0L)
+                    put("daemonDrops", scheduler.snapshotVideoDrops(slotIdx))
+                },
+            )
+        }
+        val audioStats = audioCapture.snapshotStats()
+        val audioObj = JSONObject().apply {
+            put("captured", audioStats.captured)
+            put("silenceSkipped", audioStats.silenceSkipped)
+            put("dropped", audioStats.dropped + scheduler.snapshotAudioDrops())
+            if (!audioStats.unsupportedReason.isNullOrBlank()) {
+                put("unsupportedReason", audioStats.unsupportedReason)
+            }
+        }
+        return JSONObject().apply {
+            put("slots", slotsArr)
+            put("audio", audioObj)
+        }
+    }
+
+    private fun handleControlCommand(
+        cmd: JSONObject,
+        scheduler: DaemonOutboundScheduler,
+        audioCapture: AudioCaptureSession,
+    ) {
+        when (cmd.optString("cmd")) {
+            NcCmd.AUDIO_OUTPUT -> {
+                val route = cmd.optString("route", "car")
+                if (route == "device") {
+                    Log.i(TAG, "Audio output -> device speaker/Bluetooth (stopping REMOTE_SUBMIX)")
+                    audioCapture.stop()
+                } else {
+                    Log.i(TAG, "Audio output -> car/web (starting REMOTE_SUBMIX)")
+                    audioCapture.start()
+                }
+            }
+            NcCmd.SURFACE_OPEN -> {
+                val stageId = cmd.optString("stageId", "stage-0")
+                val pkg = cmd.optString("packageName", NioCastProtocol.HOME_SCREEN_TARGET)
+                val width = cmd.optInt("width", 576).coerceIn(320, 1280)
+                val height = cmd.optInt("height", 1280).coerceIn(320, 1920)
+                val dpi = cmd.optInt("dpi", computeAdaptiveDpi(width, height))
+                val targetBitrate = if (cmd.has("targetBitrateBps")) {
+                    cmd.optInt("targetBitrateBps", currentBitrateBps)
+                        .coerceIn(VirtualDisplaySession.MIN_BITRATE_BPS, VirtualDisplaySession.MAX_BITRATE_BPS)
+                } else {
+                    currentBitrateBps
+                }
+                val maxFps = if (cmd.has("maxFps")) {
+                    cmd.optInt("maxFps", currentMaxFps)
+                        .coerceIn(VirtualDisplaySession.MIN_FPS, VirtualDisplaySession.MAX_FPS)
+                } else {
+                    currentMaxFps
+                }
+                openDisplaySlot(stageId, pkg, width, height, dpi, targetBitrate, maxFps, scheduler)
+            }
+            NcCmd.SURFACE_CLOSE -> {
+                val stageId = cmd.optString("stageId")
+                val removed = sessions.remove(stageId)
+                if (removed != null) {
+                    invalidateDisplaySizeCache(removed.displayId)
+                    scheduler.resetSlotState(removed.slotIndex)
+                    removed.stop()
+                }
+            }
+            NcCmd.SURFACE_RELAUNCH -> {
+                val stageId = cmd.optString("stageId", "stage-0")
+                val existing = sessions[stageId]
+                val pkg = cmd.optString("packageName", existing?.packageName ?: NioCastProtocol.HOME_SCREEN_TARGET)
+                val (w, h) = existing?.getResolution() ?: Pair(576, 1280)
+                val bitrate = existing?.getCurrentBitrateBps() ?: currentBitrateBps
+                val fps = existing?.getTargetMaxFps() ?: currentMaxFps
+                openDisplaySlot(stageId, pkg, w, h, computeAdaptiveDpi(w, h), bitrate, fps, scheduler)
+            }
+            NcCmd.SURFACE_LAYOUT, NcCmd.SURFACE_FULLSCREEN -> {
+                val stageId = cmd.optString("stageId", "stage-0")
+                val existing = sessions[stageId] ?: return
+                val (curW, curH) = existing.getResolution()
+                val width = cmd.optInt("width", curW).coerceIn(320, 1280)
+                val height = cmd.optInt("height", curH).coerceIn(320, 1920)
+                val dpi = cmd.optInt("dpi", computeAdaptiveDpi(width, height))
+                val hasBitrate = cmd.has("targetBitrateBps")
+                val hasFps = cmd.has("maxFps")
+                val reqBitrate = if (hasBitrate) {
+                    cmd.optInt("targetBitrateBps", existing.getCurrentBitrateBps())
+                } else {
+                    existing.getCurrentBitrateBps()
+                }
+                val reqFps = if (hasFps) {
+                    cmd.optInt("maxFps", existing.getTargetMaxFps())
+                } else {
+                    existing.getTargetMaxFps()
+                }
+                invalidateDisplaySizeCache(existing.displayId)
+                if (existing.resize(
+                        newWidth = width,
+                        newHeight = height,
+                        newDpi = dpi,
+                        newBitrateBps = if (hasBitrate) reqBitrate else null,
+                        newMaxFps = if (hasFps) reqFps else null,
+                    )
+                ) {
+                    invalidateDisplaySizeCache(existing.displayId)
+                } else {
+                    openDisplaySlot(
+                        stageId,
+                        existing.packageName,
+                        width,
+                        height,
+                        dpi,
+                        reqBitrate,
+                        reqFps,
+                        scheduler,
+                    )
+                }
+            }
+            NcCmd.SURFACE_ORIENTATION -> {
+                val stageId = cmd.optString("stageId", "stage-0")
+                val existing = sessions[stageId] ?: return
+                val landscape = cmd.optBoolean("landscape", false)
+                val (curW, curH) = existing.getResolution()
+                val needSwap = (landscape && curW < curH) || (!landscape && curW > curH)
+                if (needSwap) {
+                    val newW = curH.coerceIn(320, 1280)
+                    val newH = curW.coerceIn(320, 1920)
+                    val dpi = computeAdaptiveDpi(newW, newH)
+                    invalidateDisplaySizeCache(existing.displayId)
+                    if (!existing.resize(newW, newH, dpi)) {
+                        openDisplaySlot(
+                            stageId,
+                            existing.packageName,
+                            newW,
+                            newH,
+                            dpi,
+                            existing.getCurrentBitrateBps(),
+                            existing.getTargetMaxFps(),
+                            scheduler,
+                        )
+                    } else {
+                        invalidateDisplaySizeCache(existing.displayId)
+                    }
+                }
+            }
+            NcCmd.INPUT_POINTER -> handlePointerEvent(cmd)
+            NcCmd.INPUT_KEY -> {
+                val stageId = cmd.optString("stageId", "stage-0")
+                val keyCode = cmd.optInt("keyCode", 0)
+                val displayId = resolveTargetDisplayId(stageId)
+                if (keyCode > 0 && displayId != null) {
+                    HiddenApi.injectKeyCode(displayId, keyCode)
+                }
+            }
+            NcCmd.INPUT_TEXT -> {
+                val stageId = cmd.optString("stageId", "stage-0")
+                val text = cmd.optString("text", "")
+                val displayId = resolveTargetDisplayId(stageId)
+                if (text.isNotEmpty() && displayId != null) {
+                    textInputExecutor.execute {
+                        HiddenApi.injectText(displayId, text)
+                    }
+                } else if (text.isNotEmpty()) {
+                    Log.w(TAG, "Ignoring input.text for inactive stage [$stageId]")
+                }
+            }
+            NcCmd.DEVICE_SCREEN_POWER -> {
+                val poweredOn = cmd.optBoolean("poweredOn", true)
+                val applied = HiddenApi.setPhysicalScreenPower(poweredOn)
+                val ack = JSONObject().apply {
+                    put("cmd", NcCmd.DEVICE_SCREEN_POWER_ACK)
+                    put("poweredOn", poweredOn)
+                    put("applied", applied)
+                }
+                scheduler.enqueueControlOrTelemetry(
+                    LoopbackStreamType.CONTROL_JSON,
+                    ack.toString().toByteArray(Charsets.UTF_8),
+                )
+            }
+            NcCmd.STREAM_QUALITY -> handleStreamQuality(cmd)
+        }
+    }
+
+    private fun handleStreamQuality(cmd: JSONObject) {
+        val slotsArr = cmd.optJSONArray("slots")
+        if (slotsArr != null && slotsArr.length() > 0) {
+            for (i in 0 until slotsArr.length()) {
+                val entry = slotsArr.optJSONObject(i) ?: continue
+                val stageId = entry.optString("stageId", "")
+                if (stageId.isBlank()) continue
+                val session = sessions[stageId] ?: continue
+                val bitrate = entry.optInt("bitrateBps", session.getCurrentBitrateBps())
+                val fps = entry.optInt("maxFps", session.getTargetMaxFps())
+                session.updateEncoderConfig(bitrate, fps, requestIdr = false)
+            }
+        }
+
+        val targetStage = cmd.optString("stageId", "")
+        val hasBitrate = cmd.has("bitrateBps")
+        val hasFps = cmd.has("maxFps")
+        val needIdr = cmd.optBoolean("requestKeyFrame", false)
+
+        if (targetStage.isNotBlank()) {
+            val session = sessions[targetStage] ?: return
+            if (hasBitrate || hasFps) {
+                val bitrate = cmd.optInt("bitrateBps", session.getCurrentBitrateBps())
+                val fps = cmd.optInt("maxFps", session.getTargetMaxFps())
+                session.updateEncoderConfig(bitrate, fps, requestIdr = needIdr)
+            } else if (needIdr) {
+                session.requestKeyFrame()
+            }
+            return
+        }
+
+        if (hasBitrate) {
+            currentBitrateBps = cmd.optInt("bitrateBps", currentBitrateBps)
+                .coerceIn(VirtualDisplaySession.MIN_BITRATE_BPS, VirtualDisplaySession.MAX_BITRATE_BPS)
+        }
+        if (hasFps) {
+            currentMaxFps = cmd.optInt("maxFps", currentMaxFps)
+                .coerceIn(VirtualDisplaySession.MIN_FPS, VirtualDisplaySession.MAX_FPS)
+        }
+
+        if (slotsArr == null || slotsArr.length() == 0) {
+            if (hasBitrate || hasFps) {
+                sessions.values.forEach {
+                    it.updateEncoderConfig(currentBitrateBps, currentMaxFps, requestIdr = needIdr)
+                }
+            } else if (needIdr) {
+                sessions.values.forEach { it.requestKeyFrame() }
+            }
+        }
+    }
+
+    internal fun resolveTargetDisplayId(
+        stageId: String,
+        activeDisplayIds: Map<String, Int> = sessions.mapValues { it.value.displayId },
+    ): Int? {
+        activeDisplayIds[stageId]?.let { return it }
+        return if (stageId == "stage-0") 0 else null
+    }
+
+    private fun computeAdaptiveDpi(width: Int, height: Int): Int {
+        val shortEdge = minOf(width, height)
+        return ((shortEdge * 160.0) / 390.0).toInt().coerceIn(160, 440)
+    }
+
+    private fun openDisplaySlot(
+        stageId: String,
+        pkg: String,
+        width: Int,
+        height: Int,
+        dpi: Int,
+        bitrateBps: Int,
+        maxFps: Int,
+        scheduler: DaemonOutboundScheduler,
+    ) {
+        val slotIndex = NioCastProtocol.stageIdToSlotIndex(stageId)
+        val old = sessions.remove(stageId)
+        if (old != null) {
+            invalidateDisplaySizeCache(old.displayId)
+            old.stop()
+        }
+        scheduler.resetSlotState(slotIndex)
+
+        val session = VirtualDisplaySession(
+            slotIndex = slotIndex,
+            stageId = stageId,
+            packageName = pkg,
+            width = width,
+            height = height,
+            dpi = dpi,
+            initialBitrateBps = bitrateBps,
+            initialMaxFps = maxFps,
+            onEncodedFrame = { slot, h264, ptsUs, flags ->
+                scheduler.enqueueVideo(slot, h264, ptsUs, flags)
+            },
+        )
+        sessions[stageId] = session
+        session.start()
+        invalidateDisplaySizeCache(session.displayId)
+    }
+
+    private fun invalidateDisplaySizeCache(displayId: Int) {
+        displaySizeCache.remove(displayId)
+    }
+
+    private fun getCachedDisplayLogicalSize(session: VirtualDisplaySession): Pair<Int, Int> {
+        val displayId = session.displayId
+        val now = SystemClock.elapsedRealtime()
+        val cached = displaySizeCache[displayId]
+        if (cached != null) {
+            val valid = if (displayId == 0) {
+                (now - cached.fetchedAtMs) < DISPLAY_ZERO_SIZE_CACHE_TTL_MS
+            } else {
+                true
+            }
+            if (valid) return Pair(cached.width, cached.height)
+        }
+        val queried = HiddenApi.getDisplayLogicalSize(displayId) ?: session.getResolution()
+        displaySizeCache[displayId] = CachedDisplaySize(queried.first, queried.second, now)
+        return queried
+    }
+
+    private fun cancelActiveGesture() {
+        activeGestureCancel?.set(true)
+        activeGestureCancel = null
+        runCatching { activeGestureFuture?.cancel(true) }
+        activeGestureFuture = null
+    }
+
+    private fun handlePointerEvent(cmd: JSONObject) {
+        val stageId = cmd.optString("stageId", "stage-0")
+        val session = sessions[stageId] ?: return
+        val (targetW, targetH) = getCachedDisplayLogicalSize(session)
+        val viewportW = cmd.optDouble("viewportW", targetW.toDouble()).coerceAtLeast(1.0)
+        val viewportH = cmd.optDouble("viewportH", targetH.toDouble()).coerceAtLeast(1.0)
+        val x = (cmd.optDouble("x", 0.0) * targetW / viewportW)
+            .toFloat().coerceIn(0f, (targetW - 1).coerceAtLeast(0).toFloat())
+        val y = (cmd.optDouble("y", 0.0) * targetH / viewportH)
+            .toFloat().coerceIn(0f, (targetH - 1).coerceAtLeast(0).toFloat())
+        val action = cmd.optString("action")
+
+        when (action) {
+            "down" -> {
+                cancelActiveGesture()
+                val now = SystemClock.uptimeMillis()
+                touchDownTimes[stageId] = now
+                HiddenApi.injectMotionEvent(session.displayId, MotionEvent.ACTION_DOWN, x, y, now, now)
+            }
+            "move" -> {
+                val down = touchDownTimes[stageId] ?: SystemClock.uptimeMillis()
+                HiddenApi.injectMotionEvent(session.displayId, MotionEvent.ACTION_MOVE, x, y, down)
+            }
+            "up" -> {
+                val down = touchDownTimes.remove(stageId) ?: SystemClock.uptimeMillis()
+                HiddenApi.injectMotionEvent(session.displayId, MotionEvent.ACTION_UP, x, y, down)
+            }
+            "swipe", "scroll" -> {
+                val (x2, y2) = resolveGestureEndPoint(cmd, action, x, y, targetW, targetH, viewportW, viewportH)
+                val displayId = session.displayId
+                val steps = if (action == "swipe") 8 else 12
+                cancelActiveGesture()
+                val myCancel = AtomicBoolean(false)
+                activeGestureCancel = myCancel
+                activeGestureFuture = gestureExecutor.submit {
+                    try {
+                        val down = SystemClock.uptimeMillis()
+                        HiddenApi.injectMotionEvent(displayId, MotionEvent.ACTION_DOWN, x, y, down, down)
+                        for (i in 1..steps) {
+                            if (myCancel.get() || Thread.currentThread().isInterrupted) {
+                                HiddenApi.injectMotionEvent(displayId, MotionEvent.ACTION_CANCEL, x, y, down)
+                                return@submit
+                            }
+                            Thread.sleep(14)
+                            val t = i.toFloat() / steps
+                            val cx = x + (x2 - x) * t
+                            val cy = y + (y2 - y) * t
+                            HiddenApi.injectMotionEvent(displayId, MotionEvent.ACTION_MOVE, cx, cy, down)
+                        }
+                        HiddenApi.injectMotionEvent(displayId, MotionEvent.ACTION_UP, x2, y2, down)
+                    } catch (_: InterruptedException) {
+                        val now = SystemClock.uptimeMillis()
+                        HiddenApi.injectMotionEvent(displayId, MotionEvent.ACTION_CANCEL, x, y, now, now)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resolveGestureEndPoint(
+        cmd: JSONObject,
+        action: String,
+        startX: Float,
+        startY: Float,
+        targetW: Int,
+        targetH: Int,
+        viewportW: Double,
+        viewportH: Double,
+    ): Pair<Float, Float> {
+        val maxX = (targetW - 1).coerceAtLeast(0).toFloat()
+        val maxY = (targetH - 1).coerceAtLeast(0).toFloat()
+        if (cmd.has("endX") || cmd.has("endY")) {
+            val ex = (cmd.optDouble("endX", cmd.optDouble("x", 0.0)) * targetW / viewportW)
+                .toFloat().coerceIn(0f, maxX)
+            val ey = (cmd.optDouble("endY", cmd.optDouble("y", 0.0)) * targetH / viewportH)
+                .toFloat().coerceIn(0f, maxY)
+            return Pair(ex, ey)
+        }
+        val deltaX = targetW * 0.25f
+        val deltaY = targetH * 0.25f
+        return when (cmd.optString("axisDir")) {
+            "up" -> Pair(startX, (startY - deltaY).coerceIn(0f, maxY))
+            "down" -> Pair(startX, (startY + deltaY).coerceIn(0f, maxY))
+            "left" -> Pair((startX - deltaX).coerceIn(0f, maxX), startY)
+            "right" -> Pair((startX + deltaX).coerceIn(0f, maxX), startY)
+            else -> if (action == "scroll") {
+                Pair(startX, (startY - deltaY).coerceIn(0f, maxY))
+            } else {
+                Pair(startX, startY)
+            }
+        }
+    }
+}

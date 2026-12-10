@@ -1,21 +1,29 @@
 import "./styles/main.css";
 import QRCode from "qrcode";
 import {
-  CTRL_CMD,
-  DISPLAY_NAMES,
+  HOME_SCREEN_TARGET,
   isValidRoomId,
-  LAUNCHER_PKG,
-  type ActivationStatusPayload,
-  type AppInfo,
+  NC_CMD,
+  STAGE_IDS,
+  type AppEntry,
+  type AudioOutputRoute,
   type ControlMessage,
+  type DeviceReadinessPayload,
+  type NetworkMismatchPayload,
   type QualityPreset,
   type SignalingMessage,
+  type StreamTelemetryMessage,
 } from "@niocast/shared";
 import {
   ALPHA_INDEX_LETTERS,
   groupAppsAlphabetically,
   pickAlphaIndexLetter,
 } from "./core/appSort.ts";
+import {
+  formatCastStatusText,
+  formatNetworkMismatchGuidance,
+  shouldIgnoreSignalingPeerOffline,
+} from "./core/connectionPolicy.ts";
 import { DisplaySlot } from "./core/displaySlot.ts";
 import { AppIconCache } from "./core/iconCache.ts";
 import { SteeringWheelMediaController } from "./core/mediaKey.ts";
@@ -45,10 +53,6 @@ import {
   initViewportLayout,
   setupCarFullscreenBanner,
 } from "./core/themeAndEnv.ts";
-import {
-  formatCastStatusText,
-  shouldIgnoreSignalingPeerLeft,
-} from "./core/connectionPolicy.ts";
 import { WebRtcManager, type TransportDiagnostics } from "./core/webrtc.ts";
 
 const $ = <T extends HTMLElement>(id: string): T =>
@@ -87,6 +91,7 @@ const appsSearchInput = $<HTMLInputElement>("apps-search-input");
 const btnHomeView = $<HTMLButtonElement>("btn-home-view");
 const sidebarPinned = $<HTMLElement>("sidebar-pinned");
 const toastContainer = $<HTMLElement>("toast-container");
+const diagMismatchAlert = $<HTMLElement>("diag-mismatch-alert");
 
 // Application state
 let currentRoomId = "";
@@ -101,9 +106,12 @@ let regeneratingRoom = false;
 let autoRegenerateCount = 0;
 let phoneOnline = false;
 let phoneScreenOn = true;
-let audioRouteTarget: "web" | "phone" = "web";
-let phoneActivation: ActivationStatusPayload | null = null;
-let allApps: AppInfo[] = [];
+let audioRouteTarget: AudioOutputRoute = "car";
+let phoneReadiness: DeviceReadinessPayload | null = null;
+let allApps: AppEntry[] = [];
+let lastThermalWarnAt = 0;
+let lastDecoderErrorToastAt = 0;
+let audioUnsupportedWarned = false;
 
 function readStoredRoomId(): string | null {
   try {
@@ -186,6 +194,7 @@ function syncUrlRoomParam(nextRoomId: string | null): void {
     // ignore history errors in restricted WebViews
   }
 }
+
 const PINNED_STORAGE_KEY = "niocast_pinned_apps";
 const RECENT_STORAGE_KEY = "niocast_recent_apps";
 const MAX_RECENT_APPS = 5;
@@ -225,14 +234,14 @@ function saveDockPrefs(): void {
 }
 
 function recordRecentApp(pkg: string): void {
-  if (!pkg || pkg === LAUNCHER_PKG) return;
+  if (!pkg || pkg === HOME_SCREEN_TARGET) return;
   recentPackages = [pkg, ...recentPackages.filter((p) => p !== pkg)].slice(0, 12);
   saveDockPrefs();
   renderSidebarPinned();
 }
 
 function togglePinApp(pkg: string, label?: string): void {
-  if (!pkg || pkg === LAUNCHER_PKG) return;
+  if (!pkg || pkg === HOME_SCREEN_TARGET) return;
   const idx = pinnedPackages.indexOf(pkg);
   if (idx >= 0) {
     pinnedPackages.splice(idx, 1);
@@ -282,12 +291,23 @@ function refreshActiveCastIndicator(): void {
   setConnectionIndicator(formatted.indicator, formatted.text);
 }
 
+function handleNetworkMismatch(payload: NetworkMismatchPayload): void {
+  const guidance = formatNetworkMismatchGuidance(payload);
+  diagMismatchAlert.className = "diag-alert error";
+  diagMismatchAlert.textContent = `${guidance.title}：${guidance.detail} ${guidance.actionHint}`;
+  diagMismatchAlert.style.display = "block";
+  showToast(`${guidance.title}：${guidance.actionHint}`, "error");
+  if (!isInActiveCast()) {
+    setConnectionIndicator("error", guidance.title);
+    phoneStatusBox.style.display = "block";
+    phoneStatusTitle.textContent = guidance.title;
+    phoneStatusDesc.textContent = `${guidance.detail} ${guidance.actionHint}`;
+  }
+}
+
 const signaling = new SignalingClient({
   onOpen: () => {
     $<HTMLElement>("diag-room").textContent = currentRoomId;
-    if (currentRoomId) {
-      webrtc.prefetchIceServers(currentRoomId);
-    }
     if (isInActiveCast()) {
       refreshActiveCastIndicator();
     } else {
@@ -317,26 +337,12 @@ const signaling = new SignalingClient({
         refreshActiveCastIndicator();
         return;
       }
-      setConnectionIndicator("error", "房间已被另一个网页占用");
-      phoneStatusBox.style.display = "block";
-      phoneStatusTitle.textContent = "已有其他车机/电脑在投屏";
-      phoneStatusDesc.textContent =
-        "点击「接管当前投屏」可强制切换到当前屏幕，或点击左侧「更换房间」创建新房间。";
-      btnStartCast.style.display = "none";
-      btnTakeover.style.display = "inline-block";
+      showOccupiedPrompt();
       return;
     }
 
     if (action === "superseded") {
-      exitCastView();
-      setConnectionIndicator("idle", "投屏已被另一台设备接管");
-      phoneStatusBox.style.display = "block";
-      phoneStatusTitle.textContent = "投屏已被另一台设备接管";
-      phoneStatusDesc.textContent =
-        "点击「接管当前投屏」可切回当前屏幕，或点击左侧「更换房间」创建新房间。";
-      btnStartCast.style.display = "none";
-      btnTakeover.style.display = "inline-block";
-      showToast("当前投屏已被另一台设备接管", "warn");
+      showSupersededPrompt();
       return;
     }
 
@@ -353,7 +359,7 @@ const signaling = new SignalingClient({
     }
 
     if (isInActiveCast()) {
-      // Public signaling dropped while WebRTC data plane is still alive (e.g. LAN direct):
+      // Cloud signaling dropped while hotspot LAN WebRTC data plane is still alive:
       // keep casting uninterrupted while SignalingClient reconnects in background.
       refreshActiveCastIndicator();
     } else {
@@ -363,12 +369,39 @@ const signaling = new SignalingClient({
   onMessage: (msg) => void handleSignalingMessage(msg),
 });
 
-const webrtc = new WebRtcManager(api, signaling, {
-  onVideoPacket: (slotIdx, data, ptsUs, gap) => {
-    slots[slotIdx]?.feedH264(data, ptsUs, gap);
+function showOccupiedPrompt(activeName?: string): void {
+  setConnectionIndicator("error", "房间已被另一个网页占用");
+  phoneStatusBox.style.display = "block";
+  phoneStatusTitle.textContent = activeName
+    ? `房间正由「${activeName}」投屏中`
+    : "已有其他车机/电脑在投屏";
+  phoneStatusDesc.textContent =
+    "点击「接管当前投屏」可强制切换到当前屏幕，或点击左侧「更换房间」创建新房间。";
+  btnStartCast.style.display = "none";
+  btnTakeover.style.display = "inline-block";
+}
+
+function showSupersededPrompt(): void {
+  exitCastView();
+  setConnectionIndicator("idle", "投屏已被另一台设备接管");
+  phoneStatusBox.style.display = "block";
+  phoneStatusTitle.textContent = "投屏已被另一台设备接管";
+  phoneStatusDesc.textContent =
+    "点击「接管当前投屏」可切回当前屏幕，或点击左侧「更换房间」创建新房间。";
+  btnStartCast.style.display = "none";
+  btnTakeover.style.display = "inline-block";
+  showToast("当前投屏已被另一台设备接管", "warn");
+}
+
+const webrtc = new WebRtcManager(signaling, {
+  onVideoPacket: (slotIdx, data, ptsUs, gap, flags) => {
+    slots[slotIdx]?.feedH264(data, ptsUs, gap, flags);
   },
   onControlMessage: (msg) => handleControlMessage(msg),
   onConnectionStateChange: (state) => {
+    if (state === "connected") {
+      diagMismatchAlert.style.display = "none";
+    }
     const formatted = formatCastStatusText({
       connectionState: state,
       transportPath: webrtc.getTransportPath(),
@@ -384,25 +417,41 @@ const webrtc = new WebRtcManager(api, signaling, {
   },
   canRenegotiateViaSignaling: () => signaling.isConnected() && phoneOnline,
   onChannelsReady: () => {
+    diagMismatchAlert.style.display = "none";
     enterCastView();
     refreshActiveCastIndicator();
-    webrtc.sendControl({ type: CTRL_CMD.REQUEST_ALL_APPS });
-    // Auto-open phone launcher on slot 0
+    webrtc.sendControl({ cmd: NC_CMD.APPS_LIST_REQ });
+    // Auto-open phone home screen on stage-0
     if (!slots.some((s) => s.isPlaying)) {
-      slots[0].startApp(LAUNCHER_PKG, "手机主屏");
+      webrtc.resetSlotAssembler(0);
+      slots[0].startApp(HOME_SCREEN_TARGET, "手机主屏");
     }
-    showToast("音视频与反控通道已就绪", "success");
+    showToast("热点直连音视频与反控通道已就绪", "success");
   },
   onDiagnostics: (diag) => updateDiagnosticsUI(diag),
-  getActiveSlotCount: () =>
-    Math.max(1, slots.filter((s) => s.isPlaying).length),
-  consumeRecentDrops: () =>
-    slots.reduce((acc, s) => acc + s.consumeDroppedCount(), 0),
+  getActiveSlotSnapshots: () =>
+    slots
+      .filter((s) => s.isPlaying)
+      .map((s) => ({
+        stageId: s.stageId,
+        isFocused: s.isFocused,
+        droppedRecent: s.consumeDroppedCount(),
+        metrics: s.getDecoderMetrics(),
+      })),
+  onRttUpdate: (rttMs) => {
+    for (const s of slots) {
+      if (s.isPlaying) s.setRttMs(rttMs);
+    }
+  },
+  onNetworkMismatch: (payload) => handleNetworkMismatch(payload),
+  onLateUnmaskRestart: () => {
+    showToast("已获本地 IP 权限，正在自动重新协商热点直连…", "info");
+  },
 });
 
 const mediaKeyCtrl = new SteeringWheelMediaController(() =>
   slots.map((s) => ({
-    displayName: s.displayName,
+    stageId: s.stageId,
     packageName: s.packageName,
     isPlaying: s.isPlaying,
     isFocused: s.isFocused,
@@ -414,12 +463,17 @@ const mediaKeyCtrl = new SteeringWheelMediaController(() =>
 
 function initDisplaySlots(): void {
   slotsWrapper.innerHTML = "";
-  slots = DISPLAY_NAMES.map(
-    (name, idx) =>
-      new DisplaySlot(idx, name, {
+  slots = STAGE_IDS.map(
+    (stageId, idx) =>
+      new DisplaySlot(idx, stageId, {
         sendControl: (m) => webrtc.sendControl(m),
         onFocusChanged: (target) => {
+          const prevFocused = slots.find((s) => s.isFocused);
           slots.forEach((s) => s.setFocused(s === target));
+          if (prevFocused !== target) {
+            webrtc.syncVideoBufferTargetMs(target.getDecoderMetrics().bufferMs);
+            webrtc.notifyFocusChanged();
+          }
         },
         onSlotStateChanged: () => {
           relayoutSlots();
@@ -433,7 +487,9 @@ function initDisplaySlots(): void {
             mediaKeyCtrl.release();
           }
         },
-        onNeedKeyFrame: () => webrtc.requestKeyFrame(),
+        onNeedKeyFrame: (slot) => {
+          webrtc.requestKeyFrame(slot.stageId);
+        },
         onFullscreenToggle: (target, wantFull) => {
           slots.forEach((s) => {
             if (s === target) {
@@ -448,6 +504,22 @@ function initDisplaySlots(): void {
           relayoutSlots();
           target.notifyFullscreenSize();
         },
+        onBufferTargetChange: (slot, bufferMs) => {
+          if (slot.isFocused) {
+            webrtc.syncVideoBufferTargetMs(bufferMs);
+          }
+        },
+        onDecoderError: (slot, err) => {
+          const now = Date.now();
+          if (now - lastDecoderErrorToastAt > 5_000) {
+            lastDecoderErrorToastAt = now;
+            showToast(
+              `${slot.appLabel || slot.stageId} 解码器已自动恢复（${err}）`,
+              "warn",
+            );
+          }
+        },
+        getTargetStreamConfig: (slot) => webrtc.getCurrentSlotTarget(slot.stageId),
         onToast: (msg, kind) => showToast(msg, kind),
       }),
   );
@@ -476,7 +548,7 @@ function relayoutSlots(): void {
     wrapperWidth: wrapperW,
     wrapperHeight: wrapperH,
     slots: active.map((s) => ({
-      id: s.displayName,
+      id: s.stageId,
       space: s.space,
       isFullscreen: s.isFullscreen,
       videoWidth: s.videoWidth,
@@ -497,7 +569,7 @@ function openAppInBestSlot(pkg: string, label?: string): void {
   }
   recordRecentApp(pkg);
 
-  // If another slot is fullscreen, exit fullscreen so the requested app/main screen is visible
+  // If another slot is fullscreen, exit fullscreen so the requested app/home screen is visible
   const otherFull = slots.find(
     (s) => s.isPlaying && s.isFullscreen && s.packageName !== pkg,
   );
@@ -510,18 +582,20 @@ function openAppInBestSlot(pkg: string, label?: string): void {
   const existing = slots.find((s) => s.isPlaying && s.packageName === pkg);
   if (existing) {
     slots.forEach((s) => s.setFocused(s === existing));
+    webrtc.notifyFocusChanged();
     showToast(`${label ?? pkg} 已在槽位 ${existing.index + 1} 运行`, "info");
     return;
   }
   const free = slots.find((s) => !s.isPlaying) ?? slots[slots.length - 1];
+  webrtc.resetSlotAssembler(free.index);
   free.startApp(pkg, label);
 }
 
 function updateAudioRouteUI(): void {
   btnAudioRoute.textContent =
-    audioRouteTarget === "web" ? "🔊 输出: 车机网页" : "📱 输出: 手机/蓝牙";
+    audioRouteTarget === "car" ? "🔊 输出: 车机网页" : "📱 输出: 手机/蓝牙";
   btnMuteAudio.style.display =
-    castView.style.display !== "none" && audioRouteTarget === "web"
+    castView.style.display !== "none" && audioRouteTarget === "car"
       ? "inline-block"
       : "none";
 }
@@ -529,7 +603,8 @@ function updateAudioRouteUI(): void {
 function enterCastView(): void {
   pairingView.style.display = "none";
   castView.style.display = "flex";
-  audioRouteTarget = "web";
+  audioRouteTarget = "car";
+  audioUnsupportedWarned = false;
   btnAudioRoute.style.display = "inline-block";
   updateAudioRouteUI();
   btnStopCast.style.display = "inline-block";
@@ -557,7 +632,7 @@ function exitCastView(): void {
 
 async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
   switch (msg.type) {
-    case "roomJoined": {
+    case "session.joined": {
       autoRegenerateCount = 0;
       const hasPhone = msg.peers.some((p) => p.role === "phone");
       phoneOnline = hasPhone;
@@ -572,15 +647,15 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
         updatePhoneStatusCard();
         if (hasPhone) {
           signaling.send({
-            type: "cmd",
-            cmdType: "activationProbe",
+            type: "command",
+            cmdType: "device.probe",
             payload: { action: "query" },
           });
         }
       }
       break;
     }
-    case "peerJoined": {
+    case "peer.online": {
       if (msg.role === "phone") {
         phoneOnline = true;
         if (isInActiveCast()) {
@@ -590,24 +665,24 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
           showToast(`手机 ${msg.name} 已进入房间`, "success");
           updatePhoneStatusCard();
           signaling.send({
-            type: "cmd",
-            cmdType: "activationProbe",
+            type: "command",
+            cmdType: "device.probe",
             payload: { action: "query" },
           });
         }
       }
       break;
     }
-    case "peerLeft": {
+    case "peer.offline": {
       if (msg.role === "phone") {
         phoneOnline = false;
         if (
-          shouldIgnoreSignalingPeerLeft({
+          shouldIgnoreSignalingPeerOffline({
             inCastView: castView.style.display !== "none",
             dataPlaneSessionActive: webrtc.isSessionActive(),
           })
         ) {
-          // Do NOT tear down active LAN/P2P WebRTC casting on public signaling churn
+          // Do NOT tear down active hotspot LAN WebRTC casting on cloud signaling churn
           refreshActiveCastIndicator();
           break;
         }
@@ -617,20 +692,39 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
       }
       break;
     }
-    case "signal": {
+    case "host.occupied": {
+      if (!isInActiveCast()) {
+        showOccupiedPrompt(msg.activeName);
+      }
+      break;
+    }
+    case "host.superseded": {
+      showSupersededPrompt();
+      break;
+    }
+    case "offer":
+    case "answer":
+    case "candidate": {
       await webrtc.handleSignal(msg);
       break;
     }
-    case "cmd": {
-      if (msg.cmdType === "activationStatus" && msg.payload) {
-        phoneActivation = msg.payload as unknown as ActivationStatusPayload;
+    case "command": {
+      if (msg.cmdType === "device.readiness" && msg.payload) {
+        phoneReadiness = msg.payload as unknown as DeviceReadinessPayload;
+        webrtc.setPhoneWifiStatus(
+          Boolean(phoneReadiness.wifiConnected),
+          phoneReadiness.wifiIp,
+          phoneReadiness.wifiPrefixLength,
+        );
         if (!isInActiveCast()) {
           updatePhoneStatusCard();
         }
-      } else if (msg.cmdType === "stopCasting") {
+      } else if (msg.cmdType === "session.end") {
         exitCastView();
         updatePhoneStatusCard();
         showToast("手机端已停止投屏", "info");
+      } else if (msg.cmdType === "network.mismatch" && msg.payload) {
+        handleNetworkMismatch(msg.payload as unknown as NetworkMismatchPayload);
       }
       break;
     }
@@ -647,20 +741,37 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
   }
 }
 
+function handleTelemetryAlerts(telemetry: StreamTelemetryMessage): void {
+  const now = Date.now();
+  if (
+    telemetry.device.thermalStatus >= 3 &&
+    now - lastThermalWarnAt > 60_000
+  ) {
+    lastThermalWarnAt = now;
+    showToast("手机温度偏高，已自动限制码率与帧率防止过热卡顿", "warn");
+  }
+  if (telemetry.audio.unsupportedReason && !audioUnsupportedWarned) {
+    audioUnsupportedWarned = true;
+    showToast(
+      `手机内录音频受限（${telemetry.audio.unsupportedReason}），可切换「手机/蓝牙」出声`,
+      "warn",
+    );
+  }
+}
+
 function handleControlMessage(msg: ControlMessage): void {
-  switch (msg.type) {
-    case CTRL_CMD.RESPONSE_ALL_APPS: {
-      allApps = msg.listapp ?? [];
+  switch (msg.cmd) {
+    case NC_CMD.APPS_LIST_RES: {
+      allApps = msg.apps ?? [];
       renderAppsGrid();
       renderSidebarPinned();
       break;
     }
-    case CTRL_CMD.RESPONSE_APP_ICON: {
-      if (msg.packageName && msg.icon) {
+    case NC_CMD.APPS_ICON_RES: {
+      if (msg.packageName && msg.dataUrl) {
         const pkg = msg.packageName;
-        const iconData = msg.icon;
+        const iconData = msg.dataUrl;
         void iconCache.set(pkg, iconData).then(() => {
-          // Patch matching icon slots in-place so scrolling never jumps while icons stream in
           const tileIcon = appsGrid.querySelector<HTMLElement>(
             `[data-app-icon="${CSS.escape(pkg)}"]`,
           );
@@ -672,27 +783,27 @@ function handleControlMessage(msg: ControlMessage): void {
       }
       break;
     }
-    case CTRL_CMD.AUDIO_ROUTE: {
-      audioRouteTarget = msg.target === "phone" ? "phone" : "web";
+    case NC_CMD.AUDIO_OUTPUT: {
+      audioRouteTarget = msg.route === "device" ? "device" : "car";
       updateAudioRouteUI();
       showToast(
-        audioRouteTarget === "web"
+        audioRouteTarget === "car"
           ? "音频输出已切换至：车机/网页"
           : "音频输出已切换至：手机扬声器 / 蓝牙",
         "info",
       );
       break;
     }
-    case CTRL_CMD.DISPLAY_CHANGE: {
-      const slot = slots.find((s) => s.displayName === msg.displayName);
+    case NC_CMD.SURFACE_ORIENTATION: {
+      const slot = slots.find((s) => s.stageId === msg.stageId);
       if (slot) {
         slots.forEach((s) => {
           if (s === slot) {
-            s.setFullscreen(msg.needLandscape, false);
+            s.setFullscreen(msg.landscape, false);
             s.rootEl.style.display = "flex";
           } else if (s.isPlaying) {
             s.setFullscreen(false, false);
-            s.rootEl.style.display = msg.needLandscape ? "none" : "flex";
+            s.rootEl.style.display = msg.landscape ? "none" : "flex";
           }
         });
         relayoutSlots();
@@ -700,13 +811,39 @@ function handleControlMessage(msg: ControlMessage): void {
       }
       break;
     }
-    case CTRL_CMD.STOP_CASTING: {
+    case NC_CMD.DEVICE_SCREEN_POWER_ACK: {
+      if (msg.applied) {
+        phoneScreenOn = msg.poweredOn;
+        showToast(
+          msg.poweredOn ? "手机屏幕已恢复亮屏" : "手机已进入熄屏投屏",
+          "success",
+        );
+      } else {
+        showToast(
+          "当前手机系统限制未能切换物理屏幕电源，投屏画面不受影响",
+          "warn",
+        );
+      }
+      break;
+    }
+    case NC_CMD.STREAM_TELEMETRY: {
+      handleTelemetryAlerts(msg);
+      break;
+    }
+    case NC_CMD.SESSION_TERMINATE: {
       exitCastView();
       updatePhoneStatusCard();
       showToast("手机端已停止投屏", "info");
       break;
     }
   }
+}
+
+function formatWifiBandLabel(band?: string): string {
+  if (band === "5g") return "5 GHz";
+  if (band === "6g") return "6 GHz";
+  if (band === "2.4g") return "2.4 GHz";
+  return "Wi-Fi";
 }
 
 function updatePhoneStatusCard(): void {
@@ -723,33 +860,49 @@ function updatePhoneStatusCard(): void {
 
   phoneStatusBox.style.display = "block";
   btnStartCast.style.display = "inline-block";
-  const act = phoneActivation;
-  const model = act?.model ? `${act.brand ?? ""} ${act.model}`.trim() : "Android 手机";
+  const rd = phoneReadiness;
+  const model = rd?.model ? `${rd.brand ?? ""} ${rd.model}`.trim() : "Android 手机";
   phoneStatusTitle.textContent = `${model} 已就绪`;
 
   const updateHint =
-    act?.appVersionCode &&
+    rd?.appVersionCode &&
     cachedApkInfo?.available &&
     cachedApkInfo.versionCode &&
-    cachedApkInfo.versionCode > act.appVersionCode
-      ? ` · 手机端 v${act.appVersionName ?? "?"} 可升级至 v${cachedApkInfo.versionName ?? "最新版"}`
+    cachedApkInfo.versionCode > rd.appVersionCode
+      ? ` · 手机端 v${rd.appVersionName ?? "?"} 可升级至 v${cachedApkInfo.versionName ?? "最新版"}`
       : "";
 
-  if (!act || act.activeStatus === 3) {
+  const wifiHint = !rd
+    ? ""
+    : !rd.wifiConnected
+      ? " · ⚠️ 手机未连接车机 Wi-Fi 热点，请先连热点"
+      : rd.wifiBand === "2.4g"
+        ? ` · ${formatWifiBandLabel(rd.wifiBand)} 热点（建议切 5 GHz 避开蓝牙干扰）`
+        : ` · ${formatWifiBandLabel(rd.wifiBand)} 热点${rd.wifiIp ? ` (${rd.wifiIp})` : ""}`;
+
+  if (!rd || rd.readyState === 3) {
     const modeLabel =
-      act?.method === "wireless_adb"
+      rd?.activationMode === "wireless_adb"
         ? "内置无线调试已激活"
-        : act?.method === "adb_tcpip"
+        : rd?.activationMode === "adb_tcpip"
           ? "ADB 5555 已激活"
           : "已连接";
-    phoneStatusDesc.textContent = `${modeLabel} · 支持公网穿透与最多 3 路独立虚拟屏${updateHint}`;
+    phoneStatusDesc.textContent = `${modeLabel} · 车机热点零中继直连 · 最多 3 路独立虚拟屏${wifiHint}${updateHint}`;
     btnStartCast.disabled = false;
   } else {
     phoneStatusDesc.textContent =
-      `手机尚未激活权限（请在手机 App 内点击「无线调试配对」纯本地激活，或使用 WebUSB / ADB 5555，详见左侧「手册」）。${updateHint}`;
-    btnStartCast.disabled = false; // Allow click so phone can prompt/fallback
+      `手机尚未激活权限（请在手机 App 内点击「无线调试配对」纯本地激活，或使用 WebUSB / ADB 5555，详见左侧「手册」）。${wifiHint}${updateHint}`;
+    btnStartCast.disabled = false;
   }
   setConnectionIndicator("online", `${model} 在线`);
+}
+
+function formatThermalLabel(status: number): string {
+  if (status >= 4) return "严重过热 (紧急限流)";
+  if (status === 3) return "高温降频 (L3)";
+  if (status === 2) return "中度发热 (L2 限30fps)";
+  if (status === 1) return "微热 (L1)";
+  return "正常";
 }
 
 function updateDiagnosticsUI(diag: TransportDiagnostics): void {
@@ -757,31 +910,87 @@ function updateDiagnosticsUI(diag: TransportDiagnostics): void {
   metricsBadge.style.display = "inline-block";
 
   const pathLabel =
-    diag.transportPath === "host"
-      ? "LAN 直连"
-      : diag.transportPath === "relay"
-        ? "公网 TURN 中继"
-        : diag.transportPath === "srflx" || diag.transportPath === "prflx"
-          ? "公网 STUN P2P"
-          : "协商中";
+    diag.transportPath === "lan-udp"
+      ? "热点 LAN (UDP)"
+      : diag.transportPath === "lan-tcp"
+        ? "热点 LAN (TCP)"
+        : diag.transportPath === "lan-prflx"
+          ? "热点 LAN (直连)"
+          : "热点协商中";
 
   transportBadge.textContent = pathLabel;
   transportBadge.className = `badge badge-transport ${diag.transportPath}`;
-  metricsBadge.textContent = `${diag.rttMs}ms · ${(
-    diag.targetBitrateBps / 1_000_000
-  ).toFixed(1)}Mbps · ${diag.maxFps}fps`;
 
-  $<HTMLElement>("diag-turn-provider").textContent = diag.turnProvider;
-  $<HTMLElement>("diag-ice-path").textContent = `${pathLabel} (${diag.transportPath})`;
+  const shownMbps = (
+    (diag.actualRecvBps > 0 ? diag.actualRecvBps : diag.targetBitrateBps) /
+    1_000_000
+  ).toFixed(1);
+  const shownFps = diag.decodedFps > 0 ? diag.decodedFps : diag.maxFps;
+  metricsBadge.textContent = `${diag.rttMs}ms · ${shownMbps}Mbps · ${shownFps}fps`;
+
+  const protoDetail = diag.tcpType
+    ? `${diag.protocol.toUpperCase()}/${diag.tcpType}`
+    : diag.protocol.toUpperCase();
+  $<HTMLElement>("diag-ice-path").textContent = `${pathLabel} [${protoDetail}]`;
   $<HTMLElement>("diag-ice-addrs").textContent = `${diag.localAddr} ⇄ ${diag.remoteAddr}`;
-  $<HTMLElement>("diag-local-hosts").textContent = diag.localHostSummary;
-  $<HTMLElement>("diag-rtt").textContent = `${diag.rttMs} ms`;
+  $<HTMLElement>("diag-local-hosts").textContent = `${
+    diag.mdnsUnmasked ? "IPv4 已解封" : "mDNS 隐藏中"
+  } · ${diag.localHostSummary}`;
+  $<HTMLElement>("diag-rtt").textContent = `${diag.rttMs} ms（峰值 ${diag.peakRttMs} ms）`;
+
+  const dev = diag.remoteTelemetry?.device;
+  if (dev) {
+    const bandStr = formatWifiBandLabel(dev.wifiBand);
+    const freqStr = dev.wifiFreqMhz ? ` ${dev.wifiFreqMhz}MHz` : "";
+    const rssiStr =
+      typeof dev.wifiRssiDbm === "number" ? ` · ${dev.wifiRssiDbm}dBm` : "";
+    const linkStr =
+      typeof dev.wifiLinkMbps === "number" ? ` · ${dev.wifiLinkMbps}Mbps` : "";
+    const btWarn =
+      dev.wifiBand === "2.4g" ? " ⚠️ 2.4G 与蓝牙易干扰" : "";
+    $<HTMLElement>("diag-wifi").textContent =
+      `${bandStr}${freqStr}${rssiStr}${linkStr}${btWarn}`;
+  } else if (phoneReadiness) {
+    $<HTMLElement>("diag-wifi").textContent = phoneReadiness.wifiConnected
+      ? `${formatWifiBandLabel(phoneReadiness.wifiBand)} ${phoneReadiness.wifiIp ?? ""}`.trim()
+      : "未连接 Wi-Fi 热点";
+  } else {
+    $<HTMLElement>("diag-wifi").textContent = "--";
+  }
+
+  const modeLabel =
+    diag.pacingMode === "interactive"
+      ? "交互 0ms"
+      : diag.pacingMode === "cinema"
+        ? `影院 ${diag.videoBufferMs}ms`
+        : `平滑 ${diag.videoBufferMs}ms`;
   $<HTMLElement>("diag-bitrate").textContent = `${(
-    diag.targetBitrateBps / 1_000_000
-  ).toFixed(2)} Mbps @ ${diag.maxFps} fps`;
-  $<HTMLElement>("diag-audio").textContent = `包 ${diag.audioPackets} / 丢包 ${
-    diag.audioLost
-  } / 抖动 ${diag.audioJitterMs ?? "-"} ms`;
+    diag.actualRecvBps / 1_000_000
+  ).toFixed(2)} / ${(diag.targetBitrateBps / 1_000_000).toFixed(2)} Mbps · ${
+    diag.decodedFps
+  }/${diag.maxFps}fps · ${diag.isHardwareAccelerated ? "硬解" : "软解"} · ${modeLabel}`;
+
+  if (diag.remoteTelemetry) {
+    const t = diag.remoteTelemetry;
+    const maxBufKb = Math.round(
+      t.slots.reduce((m, s) => Math.max(m, s.dcBufferedBytes), 0) / 1024,
+    );
+    const dDrops = t.slots.reduce((a, s) => a + s.daemonDrops, 0);
+    const sDrops = t.slots.reduce((a, s) => a + s.sendDrops, 0);
+    $<HTMLElement>("diag-sender").textContent = `${formatThermalLabel(
+      t.device.thermalStatus,
+    )} · 队列 ${maxBufKb}KB · 丢帧 ${dDrops}/${sDrops}`;
+  } else {
+    $<HTMLElement>("diag-sender").textContent = "等待手机遥测…";
+  }
+
+  const a = diag.audioStats;
+  $<HTMLElement>("diag-audio").textContent = `包 ${a.packetsReceived} / 丢包 ${
+    a.packetsLost
+  } / 抖动 ${a.arrivalJitterMs}ms / 缓冲 ${a.bufferDepthMs ?? "-"}ms (目标 ${
+    a.targetBufferMs
+  }ms) / 欠载 ${a.underrunCount} [${a.engine}]`;
+
   refreshActiveCastIndicator();
 }
 
@@ -896,7 +1105,7 @@ async function ensurePairingForRoom(
 
   pairingNeedsOnlineRetry = false;
   pairingRequestInFlight = true;
-  qrBox.innerHTML = `<div class="qr-loading">正在生成公网配对码…</div>`;
+  qrBox.innerHTML = `<div class="qr-loading">正在生成配对码…</div>`;
   try {
     const grant = await api.startPairing(clean);
     if (seq !== pairingFlowSeq) return;
@@ -922,11 +1131,13 @@ async function ensurePairingForRoom(
       qrBox.innerHTML = `<div class="qr-loading">请输入访问口令后重试</div>`;
       signaling.disconnect();
       setConnectionIndicator("error", "访问口令错误或缺失");
-      showToast("访问口令错误或缺失，请输入口令后点击「刷新配对码」或「进入房间」", "error");
+      showToast(
+        "访问口令错误或缺失，请输入口令后点击「刷新配对码」或「进入房间」",
+        "error",
+      );
       return;
     }
 
-    // Transient network / server failure: preserve the existing roomId and render a room-only QR fallback
     pairingNeedsOnlineRetry = true;
     pairCodeEl.textContent = "------";
     try {
@@ -940,11 +1151,6 @@ async function ensurePairingForRoom(
   }
 }
 
-/**
- * Creates a brand new random roomId on the server and connects to it.
- * Only called on first open (no valid persisted room), unrecoverable room error,
- * or explicit user click on "更换房间".
- */
 async function createAndConnectNewRoom(options: {
   reason: "initial" | "unrecoverable" | "manual";
   notifyMessage?: string;
@@ -967,7 +1173,10 @@ async function createAndConnectNewRoom(options: {
     connectToRoom(grant.roomId, false);
     await applyPairingGrant(grant, seq, false);
     if (options.notifyMessage) {
-      showToast(options.notifyMessage, options.reason === "unrecoverable" ? "warn" : "info");
+      showToast(
+        options.notifyMessage,
+        options.reason === "unrecoverable" ? "warn" : "info",
+      );
     }
     return true;
   } catch (err) {
@@ -1008,7 +1217,7 @@ async function handleUnrecoverableRoomError(reason: string): Promise<void> {
     clearStoredRoomState();
     currentRoomId = "";
     phoneOnline = false;
-    phoneActivation = null;
+    phoneReadiness = null;
     updatePhoneStatusCard();
     await createAndConnectNewRoom({
       reason: "unrecoverable",
@@ -1086,16 +1295,15 @@ function connectToRoom(roomId: string, takeover: boolean): boolean {
   manualRoomInput.value = clean;
   if (switchedRoom) {
     phoneOnline = false;
-    phoneActivation = null;
+    phoneReadiness = null;
     btnTakeover.style.display = "none";
     updatePhoneStatusCard();
   }
   signaling.connect(clean, getDeviceLabel(), api.getPasscode(), takeover);
-  webrtc.prefetchIceServers(clean);
   return true;
 }
 
-function createDockAppButton(app: AppInfo, isPinned: boolean): HTMLButtonElement {
+function createDockAppButton(app: AppEntry, isPinned: boolean): HTMLButtonElement {
   const isRunning = slots.some((s) => s.isPlaying && s.packageName === app.packageName);
   const btn = document.createElement("button");
   btn.className = `sb-btn${isRunning ? " active" : ""}`;
@@ -1116,7 +1324,7 @@ function createDockAppButton(app: AppInfo, isPinned: boolean): HTMLButtonElement
     } else if (castView.style.display !== "none" && !requestedIcons.has(app.packageName)) {
       requestedIcons.add(app.packageName);
       webrtc.sendControl({
-        type: CTRL_CMD.GET_APP_ICON,
+        cmd: NC_CMD.APPS_ICON_REQ,
         packageName: app.packageName,
       });
     }
@@ -1134,11 +1342,10 @@ function renderSidebarPinned(): void {
   sidebarPinned.innerHTML = "";
 
   const isCasting = castView.style.display !== "none";
-  const launcherRunning =
-    isCasting && slots.some((s) => s.isPlaying && s.packageName === LAUNCHER_PKG);
-  btnHomeView.classList.toggle("active", launcherRunning);
+  const homeRunning =
+    isCasting && slots.some((s) => s.isPlaying && s.packageName === HOME_SCREEN_TARGET);
+  btnHomeView.classList.toggle("active", homeRunning);
 
-  // Clear all app icons from the left dock when screen cast is disconnected / inactive
   if (!isCasting) {
     return;
   }
@@ -1146,15 +1353,13 @@ function renderSidebarPinned(): void {
   const appByPkg = new Map(allApps.map((a) => [a.packageName, a]));
   const pinnedSet = new Set(pinnedPackages);
 
-  // 1. Pinned apps (preserving user's pin order)
   for (const pkg of pinnedPackages) {
     const app = appByPkg.get(pkg);
     if (!app) continue;
     sidebarPinned.appendChild(createDockAppButton(app, true));
   }
 
-  // 2. Dynamic recently used apps (excluding already-pinned apps)
-  const recentApps: AppInfo[] = [];
+  const recentApps: AppEntry[] = [];
   for (const pkg of recentPackages) {
     if (pinnedSet.has(pkg)) continue;
     const app = appByPkg.get(pkg);
@@ -1196,7 +1401,6 @@ function scrollToAlphaLetter(letter: string, showBubble: boolean): void {
     }, 500);
   }
 
-  // Jump directly to requested section, or nearest available letter if empty
   let targetLetter = letter;
   if (!currentAvailableLetters.includes(targetLetter) && currentAvailableLetters.length > 0) {
     const reqIdx = ALPHA_INDEX_LETTERS.indexOf(
@@ -1378,7 +1582,7 @@ function renderAppsGrid(): void {
         } else if (!requestedIcons.has(app.packageName)) {
           requestedIcons.add(app.packageName);
           webrtc.sendControl({
-            type: CTRL_CMD.GET_APP_ICON,
+            cmd: NC_CMD.APPS_ICON_REQ,
             packageName: app.packageName,
           });
         }
@@ -1525,7 +1729,7 @@ function openManualModal(tabKey = "quickstart"): void {
 
 function bindUI(): void {
   btnHomeView.addEventListener("click", () => {
-    openAppInBestSlot(LAUNCHER_PKG, "手机主屏");
+    openAppInBestSlot(HOME_SCREEN_TARGET, "手机主屏");
   });
 
   $<HTMLButtonElement>("btn-all-apps").addEventListener("click", () => {
@@ -1535,13 +1739,13 @@ function bindUI(): void {
   });
 
   $<HTMLButtonElement>("btn-screen-toggle").addEventListener("click", () => {
-    phoneScreenOn = !phoneScreenOn;
+    const wantOn = !phoneScreenOn;
     const sent = webrtc.sendControl({
-      type: CTRL_CMD.SCREEN_SWITCH,
-      screenOn: phoneScreenOn,
+      cmd: NC_CMD.DEVICE_SCREEN_POWER,
+      poweredOn: wantOn,
     });
     if (sent) {
-      showToast(phoneScreenOn ? "已请求恢复手机亮屏" : "已请求手机熄屏投屏", "info");
+      showToast(wantOn ? "已请求恢复手机亮屏…" : "已请求手机熄屏投屏…", "info");
     } else {
       showToast("请先开始投屏", "warn");
     }
@@ -1620,7 +1824,6 @@ function bindUI(): void {
   $<HTMLButtonElement>("btn-refresh-pair").addEventListener("click", () => {
     if (passcodeRow.style.display !== "none") {
       api.setPasscode(passcodeInput.value);
-      webrtc.invalidateIceCache();
     }
     if (currentRoomId && isValidRoomId(currentRoomId)) {
       if (!signaling.isActive()) {
@@ -1636,7 +1839,6 @@ function bindUI(): void {
   $<HTMLButtonElement>("btn-new-room").addEventListener("click", () => {
     if (passcodeRow.style.display !== "none") {
       api.setPasscode(passcodeInput.value);
-      webrtc.invalidateIceCache();
     }
     autoRegenerateCount = 0;
     clearCachedPairingGrant();
@@ -1648,7 +1850,6 @@ function bindUI(): void {
 
   $<HTMLButtonElement>("btn-join-room").addEventListener("click", () => {
     api.setPasscode(passcodeInput.value);
-    webrtc.invalidateIceCache();
     const clean = manualRoomInput.value.trim();
     if (!connectToRoom(clean, false)) return;
     autoRegenerateCount = 0;
@@ -1661,30 +1862,30 @@ function bindUI(): void {
       showToast("信令尚未连接", "warn");
       return;
     }
-    if (currentRoomId) {
-      webrtc.prefetchIceServers(currentRoomId);
+    diagMismatchAlert.style.display = "none";
+
+    if (phoneReadiness && !phoneReadiness.wifiConnected) {
+      showToast("提示：检测到手机未连接 Wi-Fi 热点，请先将手机连入车机热点", "warn");
     }
-    // Must request getUserMedia inside direct click gesture so Chrome/Safari prompts
-    // and exposes real LAN host IP candidates instead of *.local mDNS masks.
-    // Bounded timeout ensures car browsers that ignore mic prompts never block casting.
+
+    // Request microphone permission inside user gesture to unmask browser mDNS (*.local)
+    // candidates into real LAN IPv4 addresses. Continue ICE if the prompt stays open.
     const unmask = await webrtc.unmaskLocalIpCandidates({
       force: false,
-      timeoutMs: 2_500,
+      timeoutMs: 1_000,
     });
     if (!unmask.ok) {
       showToast(
-        `未获取局域网 IP 权限（${unmask.error ?? "已拒绝"}），将尝试公网 STUN/TURN 连接`,
+        `本地 IP 授权未完成（${unmask.error ?? "已跳过"}），正在尝试热点被动直连…`,
         "warn",
       );
     }
-    setConnectionIndicator("connecting", "正在请求手机发起 WebRTC Offer…");
+    setConnectionIndicator("connecting", "正在请求手机建立热点 LAN 直连…");
+    webrtc.armConnectWatchdog();
     signaling.send({
-      type: "cmd",
-      cmdType: "startOffer",
-      payload: {
-        webWidth: Math.round(window.innerWidth),
-        webHeight: Math.round(window.innerHeight),
-      },
+      type: "command",
+      cmdType: "session.negotiate",
+      payload: { iceRestart: false },
     });
   });
 
@@ -1693,14 +1894,14 @@ function bindUI(): void {
   });
 
   btnAudioRoute.addEventListener("click", () => {
-    audioRouteTarget = audioRouteTarget === "web" ? "phone" : "web";
+    audioRouteTarget = audioRouteTarget === "car" ? "device" : "car";
     updateAudioRouteUI();
     webrtc.sendControl({
-      type: CTRL_CMD.AUDIO_ROUTE,
-      target: audioRouteTarget,
+      cmd: NC_CMD.AUDIO_OUTPUT,
+      route: audioRouteTarget,
     });
     showToast(
-      audioRouteTarget === "web"
+      audioRouteTarget === "car"
         ? "已切换音频至车机/网页播放"
         : "已释放音频采集，声音切回手机扬声器 / 蓝牙",
       "info",
@@ -1714,14 +1915,14 @@ function bindUI(): void {
   });
 
   btnStopCast.addEventListener("click", () => {
-    // Notify phone over LAN/P2P DataChannel FIRST so stopping works even when public signaling is offline
+    // Notify phone over hotspot LAN DataChannel FIRST so stopping works even when cloud signaling is offline
     const sentOverDc = webrtc.sendControl({
-      type: CTRL_CMD.STOP_CASTING,
+      cmd: NC_CMD.SESSION_TERMINATE,
       reason: "web_user_stop",
     });
     signaling.send({
-      type: "cmd",
-      cmdType: "stopCasting",
+      type: "command",
+      cmdType: "session.end",
       payload: { reason: "web_user_stop" },
     });
     if (sentOverDc) {
@@ -1747,30 +1948,43 @@ function bindUI(): void {
       timeoutMs: 8_000,
     });
     if (res.ok) {
-      showToast("已解除 mDNS 隐藏，正在重建连接以切换 LAN 直连…", "success");
+      diagMismatchAlert.style.display = "none";
+      showToast("已解除 mDNS 隐藏，正在重建热点 LAN 直连…", "success");
       webrtc.close();
+      webrtc.armConnectWatchdog();
       signaling.send({
-        type: "cmd",
-        cmdType: "startOffer",
+        type: "command",
+        cmdType: "session.negotiate",
         payload: { iceRestart: false },
       });
     } else {
-      showToast(`无法获取麦克风权限：${res.error ?? "请检查浏览器地址栏权限设置"}`, "error");
+      showToast(
+        `无法获取本地 IP 权限：${res.error ?? "请检查浏览器地址栏麦克风权限设置"}`,
+        "error",
+      );
     }
   });
 
   $<HTMLButtonElement>("btn-force-idr").addEventListener("click", () => {
-    webrtc.requestKeyFrame();
-    showToast("已请求手机发送关键帧", "info");
+    const focused = slots.find((s) => s.isPlaying && s.isFocused);
+    webrtc.requestKeyFrame(focused?.stageId);
+    showToast(
+      focused
+        ? `已请求「${focused.appLabel || focused.stageId}」发送关键帧`
+        : "已请求手机发送关键帧",
+      "info",
+    );
   });
 
   $<HTMLButtonElement>("btn-ice-restart").addEventListener("click", () => {
+    diagMismatchAlert.style.display = "none";
+    webrtc.armConnectWatchdog();
     signaling.send({
-      type: "cmd",
-      cmdType: "startOffer",
+      type: "command",
+      cmdType: "session.negotiate",
       payload: { iceRestart: true },
     });
-    showToast("已触发公网 ICE Restart 重新协商", "info");
+    showToast("已触发热点 LAN 重新协商", "info");
   });
 
   $<HTMLButtonElement>("btn-webusb-run").addEventListener("click", async () => {
@@ -1817,7 +2031,11 @@ function registerAppShellServiceWorker(): void {
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
     return;
   }
-  if (location.protocol !== "https:" && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
+  if (
+    location.protocol !== "https:" &&
+    location.hostname !== "localhost" &&
+    location.hostname !== "127.0.0.1"
+  ) {
     return;
   }
   const register = () => {
@@ -1838,14 +2056,8 @@ async function checkServiceHealthInBackground(): Promise<void> {
     if (health.passcodeRequired) {
       passcodeRow.style.display = "block";
     }
-    if (!health.turnConfigured) {
-      showToast(
-        "提示：当前尚未配置 Cloudflare TURN 密钥，仅支持局域网/STUN，公网车机热点隔离场景请配置 TURN_KEY_ID",
-        "warn",
-      );
-    }
   } catch {
-    // dev server offline or transient cross-border timeout
+    // dev server offline or transient network timeout
   }
 }
 
@@ -1861,7 +2073,7 @@ async function bootstrap(): Promise<void> {
   passcodeInput.value = api.getPasscode();
 
   // Parallel startup: NEVER block signaling WebSocket or pairing on /api/health
-  // or /api/app/latest, saving 1–2 cross-border RTTs on every page load.
+  // or /api/app/latest, saving 1–2 RTTs on every page load.
   void checkServiceHealthInBackground();
 
   const initial = resolveInitialRoom({
@@ -1888,8 +2100,8 @@ async function bootstrap(): Promise<void> {
     void createAndConnectNewRoom({ reason: "initial" });
   }
 
-  // Defer non-critical APK release metadata fetch so critical-path signaling &
-  // ICE prefetch get full connection priority on slow car networks.
+  // Defer non-critical APK release metadata fetch so critical-path signaling
+  // gets full connection priority on car networks.
   window.setTimeout(() => {
     if (!cachedApkInfo) {
       void refreshApkDownloadUI();

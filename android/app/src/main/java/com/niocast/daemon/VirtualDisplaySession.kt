@@ -3,37 +3,60 @@ package com.niocast.daemon
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
+import com.niocast.protocol.LoopbackFlags
+import com.niocast.protocol.NioCastProtocol
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+data class EncodeTelemetry(
+    val encodeFps: Double,
+    val encodeBitrateBps: Long,
+)
 
 /**
  * Manages one of the 3 parallel screen/virtual-display encoding pipelines.
- * Produces Annex-B H.264 NALUs with live in-place VirtualDisplay resize (no app restart
- * on 1x/2x/fullscreen toggle) and runtime dynamic bitrate & on-demand IDR support.
+ * Produces Annex-B H.264 NALUs with:
+ * - Hardware AVC selection, CBR rate control, low-latency realtime flags, High/Main profile probing,
+ *   and 2-stage MediaCodec.configure() fallback
+ * - Safe in-place VirtualDisplay resize & 8 s hysteresis FPS hot-swap (stops & releases old
+ *   encoder+surface BEFORE allocating the replacement so 3-slot devices never exhaust HW instances)
+ * - Direct MediaCodec BufferInfo flags emission (zero downstream NALU scanning) and API < 29
+ *   cached SPS/PPS prepending onto IDR frames
  */
 class VirtualDisplaySession(
     val slotIndex: Int,
-    val displayName: String,
+    val stageId: String,
     val packageName: String,
     private val width: Int,
     private val height: Int,
     private val dpi: Int,
     private val initialBitrateBps: Int,
-    private val maxFps: Int,
-    private val onEncodedFrame: (slotIndex: Int, h264: ByteArray, ptsUs: Long) -> Unit,
+    initialMaxFps: Int = DEFAULT_MAX_FPS,
+    private val onEncodedFrame: (slotIndex: Int, h264: ByteArray, ptsUs: Long, flags: Int) -> Unit,
 ) {
     private val running = AtomicBoolean(false)
     private val resizeLock = Any()
 
     @Volatile
-    private var currentBitrateBps: Int = initialBitrateBps
+    private var currentBitrateBps: Int = initialBitrateBps.coerceIn(MIN_BITRATE_BPS, MAX_BITRATE_BPS)
+
+    @Volatile
+    private var targetMaxFps: Int = initialMaxFps.coerceIn(MIN_FPS, MAX_FPS)
+
+    @Volatile
+    private var lastFpsReconfigMs: Long = 0L
 
     private var codec: MediaCodec? = null
     private var inputSurface: Surface? = null
@@ -41,6 +64,12 @@ class VirtualDisplaySession(
     private var mirrorToken: IBinder? = null
     private var encoderThread: Thread? = null
     private var drainRunning: AtomicBoolean? = null
+
+    @Volatile
+    private var cachedCodecConfig: ByteArray? = null
+
+    private val encodedFramesCounter = AtomicLong(0L)
+    private val encodedBytesCounter = AtomicLong(0L)
 
     @Volatile
     var displayId: Int = 0
@@ -52,24 +81,30 @@ class VirtualDisplaySession(
     @Volatile
     private var actualHeight: Int = height
 
+    private fun isHomeScreenMirror(): Boolean = packageName == NioCastProtocol.HOME_SCREEN_TARGET
+
     fun start() {
         if (!running.compareAndSet(false, true)) return
 
         val (alignedW, alignedH) = computeAlignedSize(width, height)
         actualWidth = alignedW
         actualHeight = alignedH
+        lastFpsReconfigMs = SystemClock.elapsedRealtime()
 
         val (mc, surface) = createAndStartEncoder(alignedW, alignedH)
-        Log.i("CastDaemon", "Encoder started [$displayName] ${alignedW}x${alignedH} @ ${maxFps}fps ${currentBitrateBps / 1000}kbps pkg=$packageName")
+        Log.i(
+            TAG,
+            "Encoder started [$stageId] ${alignedW}x${alignedH} @ ${targetMaxFps}fps ${currentBitrateBps / 1000}kbps pkg=$packageName",
+        )
 
         codec = mc
         inputSurface = surface
 
-        if (packageName == "launcher") {
+        val vdName = "niocast_$stageId"
+        if (isHomeScreenMirror()) {
             displayId = 0
-            // Android 11..17: DisplayManager.createVirtualDisplay(5-arg) mirrors display 0
             val mirrorVd = HiddenApi.createMainScreenMirrorVirtualDisplay(
-                "cast_$displayName",
+                vdName,
                 alignedW,
                 alignedH,
                 surface,
@@ -78,7 +113,7 @@ class VirtualDisplaySession(
                 virtualDisplay = mirrorVd
             } else {
                 mirrorToken = HiddenApi.createLegacyMainScreenMirror(
-                    "cast_$displayName",
+                    vdName,
                     alignedW,
                     alignedH,
                     0,
@@ -86,11 +121,6 @@ class VirtualDisplaySession(
                 )
             }
         } else {
-            // Compute logical metrics matching Display 0 BEFORE creating the VirtualDisplay so we pass
-            // `logicalDpi` directly into VirtualDisplayConfig. That sets DisplayDeviceInfo.densityDpi,
-            // physicalXDpi, and physicalYDpi to match Display 0 (e.g. 560-600dpi) from frame 0,
-            // preventing apps that read xdpi/ydpi/pt or initial density (e.g. Douyin top tab bar)
-            // from rendering microscopic ~0.4x text.
             val (logicalW, logicalH, logicalDpi) = computeLogicalMetricsMatchingMain(
                 encW = alignedW,
                 encH = alignedH,
@@ -98,7 +128,7 @@ class VirtualDisplaySession(
                 mainMetrics = HiddenApi.getDisplayLogicalMetrics(0),
             )
             val vd = HiddenApi.createIndependentVirtualDisplay(
-                "cast_$displayName",
+                vdName,
                 alignedW,
                 alignedH,
                 logicalDpi,
@@ -114,8 +144,6 @@ class VirtualDisplaySession(
                     logicalHeight = logicalH,
                     logicalDpi = logicalDpi,
                     onLogicalMetricsFailed = {
-                        // Only if WMS refused forced logical size/density, revert VD density to compact fallbackDpi
-                        // so the compact alignedW x alignedH surface doesn't stay stuck at high mainDpi.
                         runCatching { vd?.resize(alignedW, alignedH, dpi) }
                     },
                 )
@@ -126,29 +154,55 @@ class VirtualDisplaySession(
     }
 
     /**
-     * Resizes the live VirtualDisplay and hot-swaps the MediaCodec encoder Surface in place,
-     * keeping the existing displayId and running app alive (no app restart / video interruption).
+     * Resizes the live VirtualDisplay (or legacy mirror fallback) by cleanly stopping, joining,
+     * and releasing the old encoder + Surface BEFORE allocating the new hardware encoder,
+     * preventing 4-encoder concurrent exhaustion and dual-drain races.
      */
-    fun resize(newWidth: Int, newHeight: Int, newDpi: Int): Boolean {
+    fun resize(
+        newWidth: Int,
+        newHeight: Int,
+        newDpi: Int,
+        newBitrateBps: Int? = null,
+        newMaxFps: Int? = null,
+    ): Boolean {
         synchronized(resizeLock) {
             if (!running.get()) return false
-            val vd = virtualDisplay ?: return false
+            val vd = virtualDisplay
+            val legacyMirror = mirrorToken
+            if (vd == null && legacyMirror == null) return false
 
+            val clampedBitrate = newBitrateBps?.coerceIn(MIN_BITRATE_BPS, MAX_BITRATE_BPS)
+            val clampedFps = newMaxFps?.coerceIn(MIN_FPS, MAX_FPS)
             val (alignedW, alignedH) = computeAlignedSize(newWidth, newHeight)
             if (alignedW == actualWidth && alignedH == actualHeight) {
-                requestKeyFrame()
+                if (clampedBitrate != null || clampedFps != null) {
+                    updateEncoderConfig(
+                        bitrateBps = clampedBitrate ?: currentBitrateBps,
+                        maxFps = clampedFps ?: targetMaxFps,
+                        requestIdr = true,
+                    )
+                } else {
+                    requestKeyFrame()
+                }
                 return true
             }
 
+            val prevBitrate = currentBitrateBps
+            val prevFps = targetMaxFps
+            val fpsChanged = clampedFps != null && clampedFps != prevFps
+
             return try {
+                if (clampedBitrate != null) currentBitrateBps = clampedBitrate
+                if (clampedFps != null) targetMaxFps = clampedFps
+
+                // 1. Stop old drain loop, detach surface, and release old encoder+surface FIRST
+                stopAndReleaseEncoderLocked(detachVirtualDisplay = true)
+
+                // 2. Allocate and start replacement hardware encoder
                 val (newCodec, newSurface) = createAndStartEncoder(alignedW, alignedH)
-                val oldCodec = codec
-                val oldSurface = inputSurface
-                val oldDrainFlag = drainRunning
-                val oldThread = encoderThread
 
                 val mainMetrics = HiddenApi.getDisplayLogicalMetrics(0)
-                val logicalMetrics = if (packageName != "launcher" && displayId > 0) {
+                val logicalMetrics = if (!isHomeScreenMirror() && displayId > 0) {
                     computeLogicalMetricsMatchingMain(
                         encW = alignedW,
                         encH = alignedH,
@@ -159,72 +213,138 @@ class VirtualDisplaySession(
                     null
                 }
 
-                // 1. Hot-swap VirtualDisplay onto the new encoder Surface BEFORE releasing old codec.
-                //    Always pass a positive densityDpi (>= 160) because VirtualDisplay.resize() throws
-                //    IllegalArgumentException when densityDpi <= 0, and keep independent displays aligned
-                //    with logicalDpi so physicalXDpi/physicalYDpi match Display 0.
-                vd.setSurface(newSurface)
-                val vdResizeDpi = resolveResizeDpi(
-                    isLauncher = packageName == "launcher",
-                    logicalDpi = logicalMetrics?.third,
-                    mainDpi = mainMetrics?.third,
-                    fallbackDpi = newDpi,
-                )
-                vd.resize(alignedW, alignedH, vdResizeDpi)
-
-                // 2. Update logical resolution & DPI matching main screen density so app reflows smoothly
-                if (logicalMetrics != null && displayId > 0) {
-                    val (logicalW, logicalH, logicalDpi) = logicalMetrics
-                    val applied = HiddenApi.setVirtualDisplayLogicalMetrics(displayId, logicalW, logicalH, logicalDpi)
-                    if (!applied && logicalDpi != newDpi) {
-                        runCatching { vd.resize(alignedW, alignedH, newDpi) }
+                // 3. Re-attach Surface & resize VirtualDisplay (or recreate legacy mirror token)
+                if (vd != null) {
+                    vd.setSurface(newSurface)
+                    val vdResizeDpi = resolveResizeDpi(
+                        isHomeScreen = isHomeScreenMirror(),
+                        logicalDpi = logicalMetrics?.third,
+                        mainDpi = mainMetrics?.third,
+                        fallbackDpi = newDpi,
+                    )
+                    vd.resize(alignedW, alignedH, vdResizeDpi)
+                    if (logicalMetrics != null && displayId > 0) {
+                        val (logicalW, logicalH, logicalDpi) = logicalMetrics
+                        val applied = HiddenApi.setVirtualDisplayLogicalMetrics(
+                            displayId,
+                            logicalW,
+                            logicalH,
+                            logicalDpi,
+                        )
+                        if (!applied && logicalDpi != newDpi) {
+                            runCatching { vd.resize(alignedW, alignedH, newDpi) }
+                        }
                     }
+                } else if (legacyMirror != null) {
+                    HiddenApi.destroyMirrorDisplay(legacyMirror)
+                    mirrorToken = HiddenApi.createLegacyMainScreenMirror(
+                        "niocast_$stageId",
+                        alignedW,
+                        alignedH,
+                        0,
+                        newSurface,
+                    )
                 }
 
-                // 3. Switch active encoder references & start draining new codec
+                // 4. Commit active encoder state and start new drain thread
                 actualWidth = alignedW
                 actualHeight = alignedH
                 codec = newCodec
                 inputSurface = newSurface
+                if (fpsChanged) {
+                    lastFpsReconfigMs = SystemClock.elapsedRealtime()
+                }
                 startDrainThread(newCodec)
 
-                // 4. Cleanly tear down old codec & surface
-                oldDrainFlag?.set(false)
-                try {
-                    oldThread?.interrupt()
-                } catch (_: Throwable) {
-                }
-                try {
-                    oldCodec?.stop()
-                    oldCodec?.release()
-                } catch (_: Throwable) {
-                }
-                try {
-                    oldSurface?.release()
-                } catch (_: Throwable) {
-                }
-
-                Log.i("CastDaemon", "In-place resized [$displayName] (d=$displayId) -> ${alignedW}x${alignedH} pkg=$packageName")
+                Log.i(
+                    TAG,
+                    "In-place resized [$stageId] (d=$displayId) -> ${alignedW}x${alignedH} @ ${targetMaxFps}fps ${currentBitrateBps / 1000}kbps pkg=$packageName",
+                )
                 true
             } catch (t: Throwable) {
-                Log.w("CastDaemon", "In-place resize failed for [$displayName], falling back to recreate: ${t.message}")
+                currentBitrateBps = prevBitrate
+                targetMaxFps = prevFps
+                Log.w(TAG, "In-place resize failed for [$stageId], falling back to recreate: ${t.message}")
                 false
             }
         }
     }
 
-    fun updateBitrate(newBitrateBps: Int, requestKeyFrame: Boolean = false) {
-        currentBitrateBps = newBitrateBps.coerceIn(400_000, 8_000_000)
+    /**
+     * Dynamically updates bitrate and optional IDR immediately via `MediaCodec.setParameters()`,
+     * and hot-swaps the encoder in place if `maxFps` changed by >= 10 fps after the 8 s hysteresis window.
+     */
+    fun updateEncoderConfig(bitrateBps: Int, maxFps: Int, requestIdr: Boolean = false) {
+        val clampedBitrate = bitrateBps.coerceIn(MIN_BITRATE_BPS, MAX_BITRATE_BPS)
+        val clampedFps = maxFps.coerceIn(MIN_FPS, MAX_FPS)
+        currentBitrateBps = clampedBitrate
+
+        val prevFps = targetMaxFps
+        val nowMs = SystemClock.elapsedRealtime()
+        val elapsedSinceLast = nowMs - lastFpsReconfigMs
+        if (shouldHotSwapFps(prevFps, clampedFps, elapsedSinceLast)) {
+            targetMaxFps = clampedFps
+            if (reconfigureEncoder()) {
+                lastFpsReconfigMs = nowMs
+                return
+            } else {
+                targetMaxFps = prevFps
+            }
+        }
+
         val mc = codec ?: return
         try {
             val params = Bundle().apply {
-                putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, currentBitrateBps)
-                if (requestKeyFrame) {
+                putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, clampedBitrate)
+                if (requestIdr) {
                     putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
                 }
             }
             mc.setParameters(params)
         } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Hot-swaps the MediaCodec encoder at the current resolution (e.g. when target FPS changes
+     * between 30 fps and 60 fps), releasing the old encoder+surface before creating the new one.
+     */
+    fun reconfigureEncoder(): Boolean {
+        synchronized(resizeLock) {
+            if (!running.get()) return false
+            val vd = virtualDisplay
+            val legacyMirror = mirrorToken
+            if (vd == null && legacyMirror == null) return false
+
+            return try {
+                stopAndReleaseEncoderLocked(detachVirtualDisplay = true)
+                val (newCodec, newSurface) = createAndStartEncoder(actualWidth, actualHeight)
+
+                if (vd != null) {
+                    vd.setSurface(newSurface)
+                } else if (legacyMirror != null) {
+                    HiddenApi.destroyMirrorDisplay(legacyMirror)
+                    mirrorToken = HiddenApi.createLegacyMainScreenMirror(
+                        "niocast_$stageId",
+                        actualWidth,
+                        actualHeight,
+                        0,
+                        newSurface,
+                    )
+                }
+
+                codec = newCodec
+                inputSurface = newSurface
+                startDrainThread(newCodec)
+                Log.i(
+                    TAG,
+                    "Reconfigured encoder [$stageId] ${actualWidth}x${actualHeight} @ ${targetMaxFps}fps ${currentBitrateBps / 1000}kbps",
+                )
+                true
+            } catch (t: Throwable) {
+                Log.e(TAG, "Encoder reconfigure failed for [$stageId]: ${t.message}")
+                false
+            }
         }
     }
 
@@ -241,47 +361,202 @@ class VirtualDisplaySession(
 
     fun getResolution(): Pair<Int, Int> = Pair(actualWidth, actualHeight)
 
+    fun getTargetMaxFps(): Int = targetMaxFps
+
+    fun getCurrentBitrateBps(): Int = currentBitrateBps
+
+    fun consumeEncodeTelemetry(elapsedMs: Long): EncodeTelemetry {
+        val frames = encodedFramesCounter.getAndSet(0L)
+        val bytes = encodedBytesCounter.getAndSet(0L)
+        val secs = (elapsedMs.coerceAtLeast(1L)) / 1000.0
+        return EncodeTelemetry(
+            encodeFps = frames / secs,
+            encodeBitrateBps = ((bytes * 8.0) / secs).roundToLong(),
+        )
+    }
+
+    private fun stopAndReleaseEncoderLocked(detachVirtualDisplay: Boolean) {
+        val oldDrainFlag = drainRunning
+        val oldThread = encoderThread
+        val oldCodec = codec
+        val oldSurface = inputSurface
+
+        oldDrainFlag?.set(false)
+        runCatching { oldThread?.interrupt() }
+        runCatching { oldThread?.join(150) }
+
+        if (detachVirtualDisplay) {
+            runCatching { virtualDisplay?.setSurface(null) }
+        }
+        runCatching { oldCodec?.stop() }
+        runCatching { oldCodec?.release() }
+        runCatching { oldSurface?.release() }
+
+        codec = null
+        inputSurface = null
+        drainRunning = null
+        encoderThread = null
+        cachedCodecConfig = null
+    }
+
     private fun computeAlignedSize(reqW: Int, reqH: Int): Pair<Int, Int> {
-        val isLauncher = packageName == "launcher"
-        val mainSize = if (isLauncher) HiddenApi.getDisplayLogicalSize(0) else null
+        val homeScreen = isHomeScreenMirror()
+        val mainSize = if (homeScreen) HiddenApi.getDisplayLogicalSize(0) else null
         return computeAlignedSize(
             reqW = reqW,
             reqH = reqH,
-            isLauncher = isLauncher,
+            isHomeScreen = homeScreen,
             mainLogicalSize = mainSize,
         )
     }
 
-    private fun createAndStartEncoder(alignedW: Int, alignedH: Int): Pair<MediaCodec, Surface> {
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, alignedW, alignedH).apply {
+    private data class SelectedAvcCodec(
+        val name: String,
+        val capabilities: MediaCodecInfo.CodecCapabilities?,
+    )
+
+    private fun selectHardwareAvcCodec(): SelectedAvcCodec? {
+        return try {
+            val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+            var fallbackNonSoftware: SelectedAvcCodec? = null
+            for (info in list.codecInfos) {
+                if (!info.isEncoder) continue
+                val supportsAvc = info.supportedTypes.any {
+                    it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true)
+                }
+                if (!supportsAvc) continue
+                val name = info.name
+                val lower = name.lowercase()
+                val isSoftwareName = lower.startsWith("c2.android.") ||
+                    lower.startsWith("omx.google.") ||
+                    lower.contains(".sw.")
+                if (isSoftwareName) continue
+                val caps = runCatching { info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC) }.getOrNull()
+                val isHw = if (Build.VERSION.SDK_INT >= 29) info.isHardwareAccelerated else true
+                if (isHw) {
+                    return SelectedAvcCodec(name, caps)
+                }
+                if (fallbackNonSoftware == null) {
+                    fallbackNonSoftware = SelectedAvcCodec(name, caps)
+                }
+            }
+            fallbackNonSoftware
+        } catch (t: Throwable) {
+            Log.w(TAG, "Hardware AVC probe failed: ${t.message}")
+            null
+        }
+    }
+
+    private fun buildOptimalVideoFormat(
+        alignedW: Int,
+        alignedH: Int,
+        caps: MediaCodecInfo.CodecCapabilities?,
+    ): MediaFormat {
+        val fps = targetMaxFps
+        return MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, alignedW, alignedH).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, currentBitrateBps)
-            setInteger(MediaFormat.KEY_FRAME_RATE, maxFps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-            setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000) // 100ms keepalive
-            // CRITICAL on 120Hz displays (e.g. Xiaomi 15 Pro): cap Surface input FPS before encoding
-            // and disable B-frames so complex apps like WeChat don't blast 120fps bursts into WebRTC.
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL_SEC)
+            setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_FRAME_AFTER_US)
+            setInteger(MediaFormat.KEY_PRIORITY, 0) // realtime
+            setInteger(MediaFormat.KEY_OPERATING_RATE, maxOf(fps, 60))
+
+            val encCaps = caps?.encoderCapabilities
+            if (encCaps != null &&
+                encCaps.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+            ) {
+                setInteger(
+                    MediaFormat.KEY_BITRATE_MODE,
+                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
+                )
+            }
+
+            val profileLevels = caps?.profileLevels?.map { Pair(it.profile, it.level) }.orEmpty()
+            val chosenPl = selectPreferredProfileLevel(profileLevels)
+            if (chosenPl != null) {
+                setInteger(MediaFormat.KEY_PROFILE, chosenPl.first)
+                setInteger(MediaFormat.KEY_LEVEL, chosenPl.second)
+            }
+
             if (Build.VERSION.SDK_INT >= 29) {
-                setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, maxFps.toFloat())
+                setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps.toFloat())
                 setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
                 setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
             }
             if (Build.VERSION.SDK_INT >= 30) {
                 setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            } else {
+                // API 26-29 low-latency hint
+                setInteger(MediaFormat.KEY_LATENCY, 1)
             }
         }
+    }
 
-        val mc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        mc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        val surface = mc.createInputSurface()
-        mc.start()
-        return Pair(mc, surface)
+    private fun buildMinimalSafeVideoFormat(alignedW: Int, alignedH: Int): MediaFormat {
+        val fps = targetMaxFps
+        return MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, alignedW, alignedH).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, currentBitrateBps)
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL_SEC)
+            setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_FRAME_AFTER_US)
+            if (Build.VERSION.SDK_INT >= 29) {
+                setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps.toFloat())
+                setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            }
+        }
+    }
+
+    private fun createAndStartEncoder(alignedW: Int, alignedH: Int): Pair<MediaCodec, Surface> {
+        val selected = selectHardwareAvcCodec()
+        val chosenName = selected?.name
+        val optimalFormat = buildOptimalVideoFormat(alignedW, alignedH, selected?.capabilities)
+
+        var mc: MediaCodec? = null
+        try {
+            mc = if (chosenName != null) {
+                Log.i(TAG, "[$stageId] Using hardware AVC encoder: $chosenName")
+                MediaCodec.createByCodecName(chosenName)
+            } else {
+                Log.w(TAG, "[$stageId] No explicit hardware AVC codec found; using default AVC encoder")
+                MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            }
+            mc.configure(optimalFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val surface = mc.createInputSurface()
+            mc.start()
+            return Pair(mc, surface)
+        } catch (stage1Err: Throwable) {
+            Log.w(
+                TAG,
+                "[$stageId] Optimal AVC configure failed (${chosenName ?: "default"}): ${stage1Err.message}; retrying minimal safe format",
+            )
+            runCatching { mc?.release() }
+        }
+
+        // Stage 2 fallback: minimal safe format (try chosen HW codec first, then generic createEncoderByType)
+        val safeFormat = buildMinimalSafeVideoFormat(alignedW, alignedH)
+        val fallbackCodec = runCatching {
+            if (chosenName != null) {
+                MediaCodec.createByCodecName(chosenName).also {
+                    it.configure(safeFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                }
+            } else {
+                null
+            }
+        }.getOrNull() ?: MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).also {
+            it.configure(safeFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        }
+
+        val surface = fallbackCodec.createInputSurface()
+        fallbackCodec.start()
+        return Pair(fallbackCodec, surface)
     }
 
     private fun startDrainThread(mc: MediaCodec) {
         val flag = AtomicBoolean(true)
         drainRunning = flag
-        encoderThread = Thread({ drainLoop(mc, flag) }, "enc-$displayName").apply {
+        encoderThread = Thread({ drainLoop(mc, flag) }, "enc-$stageId").apply {
             isDaemon = true
             start()
         }
@@ -290,53 +565,55 @@ class VirtualDisplaySession(
     fun stop() {
         synchronized(resizeLock) {
             if (!running.compareAndSet(true, false)) return
-            drainRunning?.set(false)
-            try {
-                encoderThread?.interrupt()
-            } catch (_: Throwable) {
-            }
-            try {
+            stopAndReleaseEncoderLocked(detachVirtualDisplay = false)
+            runCatching {
                 if (displayId > 0) {
                     HiddenApi.clearVirtualDisplayLogicalMetrics(displayId)
                 }
-            } catch (_: Throwable) {
             }
-            try {
-                virtualDisplay?.release()
-            } catch (_: Throwable) {
-            }
+            runCatching { virtualDisplay?.release() }
             HiddenApi.destroyMirrorDisplay(mirrorToken)
-            try {
-                codec?.stop()
-                codec?.release()
-            } catch (_: Throwable) {
-            }
-            try {
-                inputSurface?.release()
-            } catch (_: Throwable) {
-            }
             virtualDisplay = null
             mirrorToken = null
-            codec = null
-            inputSurface = null
-            drainRunning = null
-            encoderThread = null
         }
     }
 
     private fun drainLoop(mc: MediaCodec, loopFlag: AtomicBoolean) {
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
         val info = MediaCodec.BufferInfo()
         while (running.get() && loopFlag.get()) {
             try {
-                val outIdx = mc.dequeueOutputBuffer(info, 20_000)
+                val outIdx = mc.dequeueOutputBuffer(info, DEQUEUE_TIMEOUT_US)
                 if (outIdx >= 0) {
                     val buf = mc.getOutputBuffer(outIdx)
                     if (buf != null && info.size > 0) {
                         buf.position(info.offset)
                         buf.limit(info.offset + info.size)
-                        val bytes = ByteArray(info.size)
-                        buf.get(bytes)
-                        onEncodedFrame(slotIndex, bytes, info.presentationTimeUs)
+                        val rawBytes = ByteArray(info.size)
+                        buf.get(rawBytes)
+
+                        val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                        val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                        var frameFlags = LoopbackFlags.NONE
+                        if (isKey) frameFlags = frameFlags or LoopbackFlags.KEYFRAME
+                        if (isConfig) frameFlags = frameFlags or LoopbackFlags.CODEC_CONFIG
+
+                        if (isConfig) {
+                            cachedCodecConfig = rawBytes.copyOf()
+                        }
+
+                        val payload = if (isKey) {
+                            prependCodecConfigIfNeeded(rawBytes, cachedCodecConfig)
+                        } else {
+                            rawBytes
+                        }
+
+                        if (!isConfig) {
+                            encodedFramesCounter.incrementAndGet()
+                        }
+                        encodedBytesCounter.addAndGet(payload.size.toLong())
+
+                        onEncodedFrame(slotIndex, payload, info.presentationTimeUs, frameFlags)
                     }
                     mc.releaseOutputBuffer(outIdx, false)
                 }
@@ -344,7 +621,7 @@ class VirtualDisplaySession(
                 break
             } catch (t: Throwable) {
                 if (running.get() && loopFlag.get()) {
-                    System.err.println("[VirtualDisplaySession:$displayName] drain error: ${t.message}")
+                    Log.e(TAG, "[VirtualDisplaySession:$stageId] drain error: ${t.message}")
                 }
                 break
             }
@@ -352,7 +629,76 @@ class VirtualDisplaySession(
     }
 
     companion object {
+        private const val TAG = "DisplayHostDaemon"
+        const val DEFAULT_MAX_FPS = 60
+        const val MIN_FPS = 15
+        const val MAX_FPS = 60
+        const val MIN_BITRATE_BPS = 400_000
+        const val MAX_BITRATE_BPS = 10_000_000
+        const val FPS_RECONFIG_HYSTERESIS_MS = 8_000L
+        const val FPS_RECONFIG_DELTA_THRESHOLD = 10
+        private const val I_FRAME_INTERVAL_SEC = 3
+        private const val REPEAT_FRAME_AFTER_US = 200_000
+        private const val DEQUEUE_TIMEOUT_US = 10_000L
         private const val MAX_LOGICAL_EDGE = 3600.0
+
+        internal fun shouldHotSwapFps(
+            currentFps: Int,
+            requestedFps: Int,
+            elapsedSinceLastReconfigMs: Long,
+        ): Boolean {
+            return abs(requestedFps - currentFps) >= FPS_RECONFIG_DELTA_THRESHOLD &&
+                elapsedSinceLastReconfigMs >= FPS_RECONFIG_HYSTERESIS_MS
+        }
+
+        internal fun selectPreferredProfileLevel(
+            profileLevels: List<Pair<Int, Int>>,
+        ): Pair<Int, Int>? {
+            if (profileLevels.isEmpty()) return null
+            val preferredProfiles = listOf(
+                MediaCodecInfo.CodecProfileLevel.AVCProfileHigh,
+                MediaCodecInfo.CodecProfileLevel.AVCProfileMain,
+            )
+            val preferredLevels = listOf(
+                MediaCodecInfo.CodecProfileLevel.AVCLevel42,
+                MediaCodecInfo.CodecProfileLevel.AVCLevel41,
+                MediaCodecInfo.CodecProfileLevel.AVCLevel4,
+                MediaCodecInfo.CodecProfileLevel.AVCLevel32,
+                MediaCodecInfo.CodecProfileLevel.AVCLevel31,
+            )
+            for (profile in preferredProfiles) {
+                val levelsForProfile = profileLevels.filter { it.first == profile }.map { it.second }
+                if (levelsForProfile.isEmpty()) continue
+                for (lvl in preferredLevels) {
+                    if (levelsForProfile.any { it >= lvl }) {
+                        return Pair(profile, lvl)
+                    }
+                }
+            }
+            return null
+        }
+
+        internal fun prependCodecConfigIfNeeded(
+            idrBytes: ByteArray,
+            cachedConfig: ByteArray?,
+        ): ByteArray {
+            if (cachedConfig == null || cachedConfig.isEmpty()) return idrBytes
+            if (startsWithSps(idrBytes)) return idrBytes
+            val merged = ByteArray(cachedConfig.size + idrBytes.size)
+            System.arraycopy(cachedConfig, 0, merged, 0, cachedConfig.size)
+            System.arraycopy(idrBytes, 0, merged, cachedConfig.size, idrBytes.size)
+            return merged
+        }
+
+        private fun startsWithSps(data: ByteArray): Boolean {
+            if (data.size < 5) return false
+            val nalIdx = when {
+                data[0] == 0.toByte() && data[1] == 0.toByte() && data[2] == 1.toByte() -> 3
+                data[0] == 0.toByte() && data[1] == 0.toByte() && data[2] == 0.toByte() && data[3] == 1.toByte() -> 4
+                else -> return false
+            }
+            return (data[nalIdx].toInt() and 0x1F) == 7
+        }
 
         private fun roundTo16(value: Double, minVal: Int, maxVal: Int): Int {
             val rounded = (((value + 8.0).toInt()) / 16) * 16
@@ -362,20 +708,14 @@ class VirtualDisplaySession(
         /**
          * Computes 16px-aligned MediaCodec encoder dimensions that minimize aspect-ratio distortion
          * so SurfaceFlinger never introduces internal black bars / letterboxing.
-         *
-         * - For main screen mirroring (`isLauncher = true`), searches 16px-aligned pairs near
-         *   `maxEdge` to match Display 0's true aspect ratio within <0.2% (e.g. 1080x2340 -> 576x1248,
-         *   1200x2670 -> 576x1280, 1440x3200 -> 576x1280).
-         * - For independent VirtualDisplays (`isLauncher = false`), rounds requested dimensions to
-         *   the nearest 16px multiple instead of floor-truncating up to 15px off one axis.
          */
         internal fun computeAlignedSize(
             reqW: Int,
             reqH: Int,
-            isLauncher: Boolean,
+            isHomeScreen: Boolean,
             mainLogicalSize: Pair<Int, Int>?,
         ): Pair<Int, Int> {
-            if (isLauncher && mainLogicalSize != null && mainLogicalSize.first > 0 && mainLogicalSize.second > 0) {
+            if (isHomeScreen && mainLogicalSize != null && mainLogicalSize.first > 0 && mainLogicalSize.second > 0) {
                 val realW = mainLogicalSize.first
                 val realH = mainLogicalSize.second
                 val targetAspect = realW.toDouble() / realH.toDouble()
@@ -416,14 +756,8 @@ class VirtualDisplaySession(
         }
 
         /**
-         * Computes a logical resolution + density matching Display 0's density (e.g. 560-600dpi on
-         * 2K phones, 440dpi on 1080p phones) with the exact same aspect ratio as the compact
-         * MediaCodec encoder surface (encW x encH).
-         *
-         * Passing the returned `logicalDpi` directly to VirtualDisplayConfig / VirtualDisplay.resize
-         * ensures DisplayDeviceInfo.densityDpi, physicalXDpi, and physicalYDpi all agree with
-         * Display 0's density, fixing apps (like Douyin's top tab bar) that scale text using
-         * xdpi/ydpi/pt or initial display density.
+         * Computes a logical resolution + density matching Display 0's density with the exact same
+         * aspect ratio as the compact MediaCodec encoder surface (encW x encH).
          */
         internal fun computeLogicalMetricsMatchingMain(
             encW: Int,
@@ -439,15 +773,11 @@ class VirtualDisplaySession(
 
             val aspect = encW.toDouble() / encH.toDouble().coerceAtLeast(1.0)
             var scale = when {
-                // Standard portrait slot (1x): match main display's exact short edge & density
                 aspect < 0.72 -> mainShort.toDouble() / encW.toDouble()
-                // Wide / foldable slot (2x): keep the same vertical dp scale as 1x so text stays uniform
                 aspect <= 1.25 -> mainLong.toDouble() / encH.toDouble()
-                // Landscape / fullscreen slot: ~440dp vertical height at mainDpi for spacious car landscape UI
                 else -> (mainShort * 1.15) / encH.toDouble()
             }
 
-            // Prevent oversized logical framebuffers while strictly preserving aspect ratio & dp width
             val maxScaled = maxOf(encW * scale, encH * scale)
             var targetDpi = mainDpi
             if (maxScaled > MAX_LOGICAL_EDGE) {
@@ -456,7 +786,6 @@ class VirtualDisplaySession(
                 targetDpi = (mainDpi * clampRatio).roundToInt().coerceIn(160, mainDpi)
             }
 
-            // Only upscale logical >= physical so SurfaceFlinger cleanly downscales without blur
             scale = maxOf(1.0, scale)
             val logicalW = maxOf(encW, (((encW * scale) + 1.0).toInt() / 2) * 2)
             val logicalH = maxOf(encH, (((encH * scale) + 1.0).toInt() / 2) * 2)
@@ -464,18 +793,16 @@ class VirtualDisplaySession(
         }
 
         /**
-         * Resolves a strictly positive densityDpi for `VirtualDisplay.resize(w, h, densityDpi)`,
-         * avoiding `IllegalArgumentException` when resizing the Display 0 mirror ("launcher")
-         * while keeping independent app displays aligned with `logicalDpi`.
+         * Resolves a strictly positive densityDpi for `VirtualDisplay.resize(w, h, densityDpi)`.
          */
         internal fun resolveResizeDpi(
-            isLauncher: Boolean,
+            isHomeScreen: Boolean,
             logicalDpi: Int?,
             mainDpi: Int?,
             fallbackDpi: Int,
         ): Int {
             val raw = when {
-                isLauncher -> mainDpi ?: fallbackDpi
+                isHomeScreen -> mainDpi ?: fallbackDpi
                 logicalDpi != null -> logicalDpi
                 else -> fallbackDpi
             }

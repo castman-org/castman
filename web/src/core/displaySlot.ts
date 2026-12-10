@@ -1,15 +1,20 @@
 import {
-  CTRL_CMD,
-  LAUNCHER_PKG,
+  HOME_SCREEN_TARGET,
+  NC_CMD,
   type ControlMessage,
-  type DisplayName,
+  type StageId,
 } from "@niocast/shared";
 import { DisplayInputController } from "./inputController.ts";
+import { isCinemaApp } from "./mediaKey.ts";
 import {
   computeAlignedRequestSize,
   type SlotLayoutResult,
 } from "./slotLayout.ts";
-import { SlotVideoDecoder } from "./videoDecoder.ts";
+import {
+  SlotVideoDecoder,
+  type PacingMode,
+  type VideoDecoderMetrics,
+} from "./videoDecoder.ts";
 
 export interface DisplaySlotCallbacks {
   sendControl: (msg: ControlMessage) => boolean;
@@ -17,6 +22,12 @@ export interface DisplaySlotCallbacks {
   onSlotStateChanged: () => void;
   onNeedKeyFrame: (slot: DisplaySlot) => void;
   onFullscreenToggle: (slot: DisplaySlot, wantFullscreen: boolean) => void;
+  onBufferTargetChange?: (slot: DisplaySlot, bufferMs: number, mode: PacingMode) => void;
+  onDecoderError?: (slot: DisplaySlot, err: string) => void;
+  getTargetStreamConfig?: (slot: DisplaySlot) => {
+    targetBitrateBps: number;
+    maxFps: number;
+  };
   onToast?: (message: string, kind?: "info" | "success" | "warn" | "error") => void;
 }
 
@@ -30,11 +41,11 @@ const ICON_RESTART = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 1
 const ICON_CLOSE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>`;
 
 /**
- * Represents one of the 3 parallel Android virtual display slots (display_0..2).
+ * Represents one of the 3 parallel Android virtual display stages (`stage-0`..`stage-2`).
  */
 export class DisplaySlot {
   readonly index: number;
-  readonly displayName: DisplayName;
+  readonly stageId: StageId;
   readonly rootEl: HTMLElement;
   readonly screenWrap: HTMLElement;
   readonly canvas: HTMLCanvasElement;
@@ -58,16 +69,16 @@ export class DisplaySlot {
 
   constructor(
     index: number,
-    displayName: DisplayName,
+    stageId: StageId,
     callbacks: DisplaySlotCallbacks,
   ) {
     this.index = index;
-    this.displayName = displayName;
+    this.stageId = stageId;
     this.callbacks = callbacks;
 
     this.rootEl = document.createElement("div");
     this.rootEl.className = "display-slot empty";
-    this.rootEl.dataset.display = displayName;
+    this.rootEl.dataset.stage = stageId;
 
     this.screenWrap = document.createElement("div");
     this.screenWrap.className = "display-screen-wrap";
@@ -109,10 +120,16 @@ export class DisplaySlot {
       onFirstFrame: (w, h) => this.handleDecodedResolution(w, h),
       onResolutionChange: (w, h) => this.handleDecodedResolution(w, h),
       onNeedKeyFrame: () => this.callbacks.onNeedKeyFrame(this),
+      onError: (err) => {
+        console.warn(`[DisplaySlot:${this.stageId}] decoder error:`, err);
+        this.callbacks.onDecoderError?.(this, err);
+      },
+      onBufferTargetChange: (bufferMs, mode) =>
+        this.callbacks.onBufferTargetChange?.(this, bufferMs, mode),
     });
 
     this.input = new DisplayInputController({
-      displayName: this.displayName,
+      stageId: this.stageId,
       canvas: this.canvas,
       screenWrap: this.screenWrap,
       getAppLabel: () => this.appLabel || this.packageName,
@@ -120,6 +137,7 @@ export class DisplaySlot {
       isFullscreen: () => this.isFullscreen,
       isFocused: () => this.isFocused,
       onFocus: () => this.callbacks.onFocusChanged(this),
+      onUserActivity: () => this.decoder.notifyUserActivity(),
       sendControl: (m) => this.callbacks.sendControl(m),
       onToast: (msg, kind) => this.callbacks.onToast?.(msg, kind),
     });
@@ -128,7 +146,7 @@ export class DisplaySlot {
   startApp(packageName: string, appLabel?: string): void {
     this.packageName = packageName;
     this.appLabel =
-      appLabel ?? (packageName === LAUNCHER_PKG ? "手机主屏" : packageName);
+      appLabel ?? (packageName === HOME_SCREEN_TARGET ? "手机主屏" : packageName);
     this.labelEl.textContent = this.appLabel;
     this.isPlaying = true;
     this.isFullscreen = false;
@@ -138,6 +156,7 @@ export class DisplaySlot {
     this.preferFillContainer = false;
     this.syncActionButtonStates();
     this.rootEl.classList.remove("empty", "fullscreen");
+    this.decoder.setCinemaEligible(isCinemaApp(packageName));
     this.decoder.init();
 
     // Relayout slots FIRST so `screenWrap.getBoundingClientRect()` has the exact target
@@ -148,25 +167,28 @@ export class DisplaySlot {
     this.videoHeight = height;
     this.callbacks.onSlotStateChanged();
 
+    const streamCfg = this.callbacks.getTargetStreamConfig?.(this);
     this.callbacks.sendControl({
-      type: CTRL_CMD.OPEN_APP,
-      displayName: this.displayName,
+      cmd: NC_CMD.SURFACE_OPEN,
+      stageId: this.stageId,
       packageName: this.packageName,
       width,
       height,
+      dpi: this.computeVirtualDpi(width, height),
+      landscape: width > height,
+      targetBitrateBps: streamCfg?.targetBitrateBps,
+      maxFps: streamCfg?.maxFps,
     });
     this.callbacks.onFocusChanged(this);
   }
 
   closeSlot(notifyPhone = true): void {
     if (!this.isPlaying) return;
-    const pkg = this.packageName;
     this.input.closeTextInputOverlay();
-    if (notifyPhone && pkg) {
+    if (notifyPhone) {
       this.callbacks.sendControl({
-        type: CTRL_CMD.CLOSE_APP,
-        displayName: this.displayName,
-        packageName: pkg,
+        cmd: NC_CMD.SURFACE_CLOSE,
+        stageId: this.stageId,
       });
     }
     this.isPlaying = false;
@@ -179,30 +201,55 @@ export class DisplaySlot {
     this.appLabel = "";
     this.labelEl.textContent = "空闲槽位";
     this.syncActionButtonStates();
+    this.decoder.setCinemaEligible(false);
     this.decoder.release();
     this.clearCanvas();
     this.rootEl.classList.add("empty");
-    this.rootEl.classList.remove("focused", "fullscreen", "compact-toolbar", "ultra-compact-toolbar");
+    this.rootEl.classList.remove(
+      "focused",
+      "fullscreen",
+      "compact-toolbar",
+      "ultra-compact-toolbar",
+    );
     this.rootEl.style.display = "none";
     this.rootEl.style.width = "";
     this.rootEl.style.height = "";
+    this.input.invalidateLayoutCache();
     this.callbacks.onSlotStateChanged();
   }
 
-  feedH264(data: Uint8Array, ptsUs?: number, gap?: boolean): void {
+  feedH264(
+    data: Uint8Array,
+    ptsUs?: number,
+    gap?: boolean,
+    flags?: number,
+  ): void {
     if (!this.isPlaying) return;
-    this.decoder.feed(data, ptsUs, gap);
+    this.decoder.feed(data, ptsUs, gap, flags);
   }
 
   setFocused(focused: boolean): void {
     this.isFocused = focused;
     this.rootEl.classList.toggle("focused", focused);
+    this.setFocusPriority(focused);
+  }
+
+  setFocusPriority(focused: boolean): void {
+    this.decoder.setFocused(focused);
+  }
+
+  setRttMs(rttMs: number): void {
+    this.decoder.setRttMs(rttMs);
+  }
+
+  getDecoderMetrics(): VideoDecoderMetrics {
+    return this.decoder.getMetrics();
   }
 
   setFullscreen(full: boolean, notifyPhone = true): void {
     this.isFullscreen = full;
     this.rootEl.classList.toggle("fullscreen", full);
-    if (this.packageName !== LAUNCHER_PKG) {
+    if (this.packageName !== HOME_SCREEN_TARGET) {
       if (full) {
         this.preferFillContainer = true;
       } else {
@@ -222,16 +269,16 @@ export class DisplaySlot {
   notifyFullscreenSize(): void {
     if (!this.isPlaying) return;
     const { width, height } = this.computeRequestSize();
-    if (this.packageName !== LAUNCHER_PKG) {
+    if (this.packageName !== HOME_SCREEN_TARGET) {
       this.videoWidth = width;
       this.videoHeight = height;
       this.preferFillContainer = false;
       this.callbacks.onSlotStateChanged();
     }
     this.callbacks.sendControl({
-      type: CTRL_CMD.DISPLAY_FULL,
-      displayName: this.displayName,
-      isfull: this.isFullscreen,
+      cmd: NC_CMD.SURFACE_FULLSCREEN,
+      stageId: this.stageId,
+      enabled: this.isFullscreen,
       width,
       height,
     });
@@ -241,6 +288,7 @@ export class DisplaySlot {
   applyLayout(layout: SlotLayoutResult): void {
     if (!layout.visible) {
       this.rootEl.style.display = "none";
+      this.input.invalidateLayoutCache();
       return;
     }
     this.rootEl.style.display = "flex";
@@ -248,17 +296,18 @@ export class DisplaySlot {
     this.rootEl.style.height = `${layout.slotHeight}px`;
     this.rootEl.classList.toggle("compact-toolbar", layout.slotWidth < 440);
     this.rootEl.classList.toggle("ultra-compact-toolbar", layout.slotWidth < 280);
+    this.input.invalidateLayoutCache();
   }
 
   sendHardKey(keycode: number): void {
-    this.input.sendHardKey(keycode, this.packageName);
+    this.input.sendHardKey(keycode);
   }
 
-  sendSwipe(dir: "ArrowUp" | "ArrowDown"): void {
+  sendSwipe(dir: "up" | "down"): void {
     this.input.sendSwipe(dir);
   }
 
-  sendPageScroll(dir: "ArrowUp" | "ArrowDown"): void {
+  sendPageScroll(dir: "up" | "down"): void {
     this.input.sendPageScroll(dir);
   }
 
@@ -274,10 +323,15 @@ export class DisplaySlot {
 
   private handleDecodedResolution(w: number, h: number): void {
     if (w <= 0 || h <= 0) return;
-    if (this.videoWidth !== w || this.videoHeight !== h || this.preferFillContainer) {
+    if (
+      this.videoWidth !== w ||
+      this.videoHeight !== h ||
+      this.preferFillContainer
+    ) {
       this.videoWidth = w;
       this.videoHeight = h;
       this.preferFillContainer = false;
+      this.input.invalidateLayoutCache();
       this.callbacks.onSlotStateChanged();
     }
   }
@@ -285,13 +339,16 @@ export class DisplaySlot {
   private syncActionButtonStates(): void {
     this.doubleBtn.classList.toggle("active", this.space === 2);
     this.fullBtn.classList.toggle("active", this.isFullscreen);
-    this.fullBtn.innerHTML = this.isFullscreen ? ICON_FULL_COLLAPSE : ICON_FULL_EXPAND;
+    this.fullBtn.innerHTML = this.isFullscreen
+      ? ICON_FULL_COLLAPSE
+      : ICON_FULL_EXPAND;
     this.fullBtn.title = this.isFullscreen ? "退出全屏" : "全屏显示";
   }
 
   private handleToolbarAction(act: string): void {
     if (!this.isPlaying) return;
     this.callbacks.onFocusChanged(this);
+    this.decoder.notifyUserActivity();
     switch (act) {
       case "back":
         this.sendHardKey(4);
@@ -313,13 +370,17 @@ export class DisplaySlot {
         this.videoWidth = width;
         this.videoHeight = height;
         this.callbacks.onSlotStateChanged();
+        const streamCfg = this.callbacks.getTargetStreamConfig?.(this);
         this.callbacks.sendControl({
-          type: CTRL_CMD.DOUBLE_APP,
-          displayName: this.displayName,
-          packageName: this.packageName,
-          space: this.space,
+          cmd: NC_CMD.SURFACE_LAYOUT,
+          stageId: this.stageId,
           width,
           height,
+          dpi: this.computeVirtualDpi(width, height),
+          landscape: width > height,
+          span: this.space,
+          targetBitrateBps: streamCfg?.targetBitrateBps,
+          maxFps: streamCfg?.maxFps,
         });
         this.decoder.init();
         break;
@@ -329,8 +390,8 @@ export class DisplaySlot {
         break;
       case "restart":
         this.callbacks.sendControl({
-          type: CTRL_CMD.RESTART_APP,
-          displayName: this.displayName,
+          cmd: NC_CMD.SURFACE_RELAUNCH,
+          stageId: this.stageId,
           packageName: this.packageName,
         });
         this.decoder.init();
@@ -349,6 +410,11 @@ export class DisplaySlot {
       window.devicePixelRatio || 1,
       1280,
     );
+  }
+
+  private computeVirtualDpi(width: number, height: number): number {
+    const shortEdge = Math.min(width, height);
+    return Math.max(160, Math.min(320, Math.round(shortEdge / 2.4)));
   }
 
   private clearCanvas(): void {

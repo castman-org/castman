@@ -1,16 +1,14 @@
 package com.niocast.webrtc
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.util.Log
-import androidx.core.content.ContextCompat
-import com.niocast.protocol.PacketProtocol
-import com.niocast.protocol.PacketType
+import com.niocast.network.HotspotNetworkGuard
+import com.niocast.network.NetworkMismatchDiagnosis
+import com.niocast.protocol.DataChannels
+import com.niocast.protocol.NioCastProtocol
+import com.niocast.protocol.VideoFlags
 import com.niocast.signaling.EdgeSignalingClient
 import org.json.JSONObject
-import org.webrtc.AudioSource
-import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
@@ -21,39 +19,61 @@ import org.webrtc.RTCStatsCollectorCallback
 import org.webrtc.RtpReceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
-import org.webrtc.audio.JavaAudioDeviceModule
 import java.nio.ByteBuffer
+import java.util.Collections
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicLongArray
+import java.util.concurrent.locks.LockSupport
+
+data class WebRtcChannelStats(
+    val videoBufferedBytes: LongArray,
+    val videoSendDrops: LongArray,
+    val audioBufferedBytes: Long,
+    val audioSendDrops: Long,
+)
 
 interface WebRtcCastListener {
     fun onConnectionState(state: String)
     fun onTransportPathChanged(path: String)
     fun onDataPlaneFailed(reason: String)
+    fun onNetworkMismatch(diagnosis: NetworkMismatchDiagnosis)
     fun onControlMessage(json: JSONObject)
-    fun onTurnProviderResolved(provider: String, hasTurn: Boolean)
+    fun onRequestKeyFrame(slotIndex: Int)
 }
 
 /**
- * Public-network Android WebRTC peer:
- *  - Uses dynamic Cloudflare Realtime TURN (UDP 3478/443 + TLS TCP 443) + STUN
- *  - Sends ALL ICE candidates (host / srflx / relay) so AP-isolated car hotspots work reliably
- *  - Streams multi-display H.264 frames over unordered DataChannel with 0xFB 14KB fragmentation
- *    and bufferedAmount backpressure protection
- *  - Streams Opus audio over native WebRTC AudioTrack
+ * Car-hotspot direct LAN Android WebRTC peer (zero TURN / zero STUN):
+ * - Constructs PeerConnection with `RTCConfiguration(emptyList())` and `tcpCandidatePolicy = ENABLED`
+ * - Enforces strict Wi-Fi/LAN `typ host` filtering on both outbound and inbound ICE candidates
+ * - Runs a 10 s LAN connect watchdog emitting `network.mismatch` with subnet/Wi-Fi diagnostics
+ * - Streams video on per-slot PR-SCTP DataChannels (`nc.video.0..2`, `ordered=true, maxRetransmits=1`)
+ *   with 16 B `"NV"` chunks (4 KB), per-slot bufferedAmount shedding, `dc.send()` verification,
+ *   single-slot IDR recovery, and IDR micro-pacing on a dedicated video-send executor
+ * - Streams Opus audio on `nc.audio` (`ordered=true, maxRetransmits=1`) with 12 B `"NA"` framing
+ * - Exchanges raw UTF-8 JSON control messages on `nc.control` (`ordered=true`)
  */
 class WebRtcCastManager(
     private val context: Context,
     private val signaling: EdgeSignalingClient,
+    private val networkGuard: HotspotNetworkGuard,
     private val listener: WebRtcCastListener,
 ) {
     companion object {
         private const val TAG = "WebRtcCastManager"
-        private const val MAX_VIDEO_BUFFERED_BYTES = 128 * 1024L
-        private const val MAX_FRAG_BYTES = 8_192
+        private const val VIDEO_PFRAME_BUFFERED_LIMIT = 96 * 1024L
+        private const val VIDEO_IDR_BUFFERED_LIMIT = 384 * 1024L
+        private const val AUDIO_BUFFERED_LIMIT = 4 * 1024L
+        private const val IDR_PACING_CHUNK_THRESHOLD = 6
+        private const val IDR_PACING_BURST_CHUNKS = 5
+        private const val IDR_PACING_PAUSE_NANOS = 500_000L // 500 us
+        private const val MAX_PENDING_VIDEO_TASKS_PER_SLOT = 4
+        private const val SLOT_IDR_COOLDOWN_MS = 300L
+
         @Volatile
         private var factoryInitialized = false
     }
@@ -61,22 +81,42 @@ class WebRtcCastManager(
     private var factory: PeerConnectionFactory? = null
     private var peerConnection: PeerConnection? = null
     private var controlChannel: DataChannel? = null
-    private var videoChannel: DataChannel? = null
+    private val videoChannels = arrayOfNulls<DataChannel>(3)
     private var audioChannel: DataChannel? = null
-    private var audioSource: AudioSource? = null
-    private var audioTrack: AudioTrack? = null
 
-    private val frameSeq = AtomicInteger(0)
     private val sessionGen = AtomicLong(0)
-    private val controlParser = PacketProtocol.StreamParser()
     private val candidateLock = Any()
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
+    private val observedRemoteHostIps = Collections.synchronizedSet(LinkedHashSet<String>())
+    @Volatile
+    private var sawRemoteMdnsCandidate = false
+
     private val watchdogLock = Any()
     private val watchdogExecutor = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "webrtc-watchdog").apply { isDaemon = true }
     }
-    private var watchdogTask: ScheduledFuture<*>? = null
-    private var watchdogDeadlineMs: Long = 0L
+    private val videoSendExecutors = Array(3) { slot ->
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "webrtc-video-$slot").apply { isDaemon = true }
+        }
+    }
+    private var failureWatchdogTask: ScheduledFuture<*>? = null
+    private var failureWatchdogDeadlineMs: Long = 0L
+    private var lanConnectWatchdogTask: ScheduledFuture<*>? = null
+    private val mismatchEmittedForGen = AtomicLong(-1L)
+
+    private val slotAwaitingIdr = Array(3) { AtomicBoolean(false) }
+    private val videoSendDrops = Array(3) { AtomicLong(0L) }
+    private class VideoSendQueue {
+        val pending = AtomicInteger()
+        var lastSentSeq: Int? = null
+    }
+
+    @Volatile
+    private var videoSendQueues = Array(3) { VideoSendQueue() }
+    private val lastSlotIdrReqMs = AtomicLongArray(3)
+    private val lastSlotWarnMs = LongArray(3)
+    private val audioSendDrops = AtomicLong(0L)
 
     @Volatile
     private var remoteDescriptionSet = false
@@ -93,29 +133,17 @@ class WebRtcCastManager(
     @Volatile
     private var transportPath: String = "unknown"
 
-    @Volatile
-    private var lastTurnHasRelay: Boolean = false
-
-    @Volatile
-    private var lastTurnProvider: String = ""
-
     fun hasPeerConnection(): Boolean = peerConnection != null
 
     fun getTransportPath(): String = transportPath
 
-    fun isLanDirect(): Boolean = transportPath == "host"
+    fun isLanDirect(): Boolean = WebRtcSessionPolicy.isLanTransportPath(transportPath)
 
     fun currentDisplayState(): String {
         if (peerConnection == null) return "IDLE"
         return WebRtcSessionPolicy.resolveEffectiveState(peerConnState.name, iceConnState.name)
     }
 
-    /**
-     * Returns true ONLY when the WebRTC transport itself is genuinely healthy (`CONNECTED`)
-     * and the reliable control DataChannel has not closed.
-     * Note: during ICE `DISCONNECTED`, DataChannels remain `OPEN`, so this returns `false`
-     * to ensure the unrecoverable watchdog triggers properly if ICE never recovers.
-     */
     fun isTransportHealthy(): Boolean {
         if (peerConnection == null) return false
         val effective = WebRtcSessionPolicy.resolveEffectiveState(peerConnState.name, iceConnState.name)
@@ -124,33 +152,42 @@ class WebRtcCastManager(
         return true
     }
 
-    /**
-     * Returns true while the WebRTC data plane is connected (or transiently recovering on LAN),
-     * independent of whether the public signaling WebSocket is currently online.
-     */
     fun isDataPlaneActive(): Boolean {
         if (peerConnection == null) return false
         val effective = WebRtcSessionPolicy.resolveEffectiveState(peerConnState.name, iceConnState.name)
         return effective == "CONNECTED"
     }
 
-    /**
-     * Accepts transport path hint from Web's `BITRATE_CONTROL` stats so Android knows
-     * immediately when LAN direct (`host`) is active even before its own getStats finishes.
-     */
     fun updateTransportPath(path: String) {
         val clean = path.trim().lowercase()
-        if (clean.isBlank() || clean == "unknown") return
+        if (!WebRtcSessionPolicy.isLanTransportPath(clean)) return
         if (transportPath != clean) {
             transportPath = clean
             listener.onTransportPathChanged(clean)
         }
     }
 
+    fun collectChannelStats(): WebRtcChannelStats {
+        val buffered = LongArray(3) { idx ->
+            runCatching { videoChannels[idx]?.bufferedAmount() ?: 0L }.getOrDefault(0L)
+        }
+        val drops = LongArray(3) { idx -> videoSendDrops[idx].get() }
+        val audioBuf = runCatching { audioChannel?.bufferedAmount() ?: 0L }.getOrDefault(0L)
+        return WebRtcChannelStats(
+            videoBufferedBytes = buffered,
+            videoSendDrops = drops,
+            audioBufferedBytes = audioBuf,
+            audioSendDrops = audioSendDrops.get(),
+        )
+    }
+
     fun startOffer(iceRestart: Boolean = false) {
         ensureFactory()
 
         if (iceRestart && peerConnection != null) {
+            val gen = sessionGen.get()
+            mismatchEmittedForGen.set(-1L)
+            scheduleLanConnectWatchdog(gen)
             val constraints = MediaConstraints().apply {
                 mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
             }
@@ -165,22 +202,27 @@ class WebRtcCastManager(
         iceConnState = PeerConnection.IceConnectionState.NEW
         hasEverConnected = false
         transportPath = "unknown"
+        observedRemoteHostIps.clear()
+        sawRemoteMdnsCandidate = false
+        mismatchEmittedForGen.set(-1L)
+        videoSendQueues = Array(3) { VideoSendQueue() }
+        for (i in 0 until 3) {
+            slotAwaitingIdr[i].set(false)
+            videoSendDrops[i].set(0L)
+            lastSlotIdrReqMs.set(i, 0L)
+        }
+        audioSendDrops.set(0L)
         listener.onTransportPathChanged("unknown")
 
-        val forceIceRefresh = !lastTurnHasRelay && lastTurnProvider == "stun-only"
-        val iceResult = signaling.fetchIceServers(forceRefresh = forceIceRefresh)
-        if (sessionGen.get() != gen) return
-        lastTurnHasRelay = iceResult.hasTurn
-        lastTurnProvider = iceResult.provider
-        listener.onTurnProviderResolved(iceResult.provider, iceResult.hasTurn)
-
-        val rtcConfig = PeerConnection.RTCConfiguration(iceResult.iceServers).apply {
+        // Pure car-hotspot LAN WebRTC: empty iceServers (zero TURN, zero STUN), ICE-TCP passive enabled
+        val rtcConfig = PeerConnection.RTCConfiguration(emptyList()).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
             iceTransportsType = PeerConnection.IceTransportsType.ALL
+            tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
-            iceCandidatePoolSize = 4
+            iceCandidatePoolSize = 0
         }
 
         val pc = factory!!.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
@@ -195,12 +237,19 @@ class WebRtcCastManager(
             override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {}
             override fun onIceCandidate(candidate: IceCandidate) {
                 if (sessionGen.get() != gen) return
-                // Relay ALL candidates (host, srflx, relay) for public-network & TURN traversal
-                signaling.sendSignal("candidate") {
-                    put("candidate", candidate.sdp)
-                    put("sdpMid", candidate.sdpMid)
-                    put("sdpMLineIndex", candidate.sdpMLineIndex)
+                val wifi = networkGuard.snapshot.value.let { snap ->
+                    if (snap.wifiConnected && !snap.wifiIp.isNullOrBlank()) snap else networkGuard.refresh()
                 }
+                if (!wifi.wifiConnected) {
+                    Log.d(TAG, "Dropped outbound candidate while Wi-Fi is disconnected: ${candidate.sdp}")
+                    return
+                }
+                val allowed = WebRtcSessionPolicy.isWifiInterfaceCandidate(candidate.sdp, wifi.wifiIp)
+                if (!allowed) {
+                    Log.d(TAG, "Filtered outbound non-Wi-Fi/non-host candidate: ${candidate.sdp}")
+                    return
+                }
+                signaling.sendCandidate(candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex)
             }
             override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
             override fun onAddStream(stream: MediaStream?) {}
@@ -218,165 +267,254 @@ class WebRtcCastManager(
 
         peerConnection = pc
 
-        // Attach Opus audio track ONLY when RECORD_AUDIO permission is actually granted
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            try {
-                val audioConstraints = MediaConstraints().apply {
-                    mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "false"))
-                    mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "false"))
-                    mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "false"))
-                }
-                audioSource = factory!!.createAudioSource(audioConstraints)
-                audioTrack = factory!!.createAudioTrack("phone_audio_0", audioSource)
-                pc.addTrack(audioTrack, listOf("phone_stream"))
-            } catch (t: Throwable) {
-                Log.w(TAG, "AudioTrack init skipped: ${t.message}")
-            }
-        } else {
-            Log.i(TAG, "Skipping AudioTrack (RECORD_AUDIO not granted)")
-        }
-
-        // Ordered reliable controlChannel
+        // 1. Ordered reliable control channel (`nc.control`), raw UTF-8 JSON per SCTP message
         val ctrlInit = DataChannel.Init().apply { ordered = true }
-        controlChannel = pc.createDataChannel("controlChannel", ctrlInit).also { dc ->
+        controlChannel = pc.createDataChannel(DataChannels.CONTROL, ctrlInit).also { dc ->
             dc.registerObserver(object : DataChannel.Observer {
                 override fun onBufferedAmountChange(previousAmount: Long) {}
                 override fun onStateChange() {
                     if (sessionGen.get() != gen) return
                     val st = dc.state()
-                    Log.i(TAG, "controlChannel state=$st")
+                    Log.i(TAG, "${DataChannels.CONTROL} state=$st")
                     if (st == DataChannel.State.OPEN) {
                         hasEverConnected = true
+                        cancelLanConnectWatchdog()
                         cancelFailureWatchdog()
                     } else if (st == DataChannel.State.CLOSED && hasEverConnected) {
                         val delayMs = WebRtcSessionPolicy.computeFailureWatchdogDelayMs(
                             WebRtcSessionPolicy.DataPlaneSeverity.CHANNEL_CLOSED,
                             signaling.isConnected(),
                         )
-                        scheduleFailureWatchdog(gen, delayMs, "投屏数据通道已关闭且无法恢复")
+                        scheduleFailureWatchdog(gen, delayMs, "投屏控制通道已关闭且无法恢复")
                     }
                 }
+
                 override fun onMessage(buffer: DataChannel.Buffer) {
                     if (sessionGen.get() != gen) return
-                    val data = ByteArray(buffer.data.remaining())
-                    buffer.data.get(data)
-                    val packets = controlParser.push(data)
-                    for (pkt in packets) {
-                        if (pkt.type == PacketType.CONTROL) {
-                            try {
-                                val json = JSONObject(String(pkt.data, Charsets.UTF_8))
-                                listener.onControlMessage(json)
-                            } catch (_: Throwable) {
-                            }
-                        }
+                    val bytes = ByteArray(buffer.data.remaining())
+                    buffer.data.get(bytes)
+                    try {
+                        val json = JSONObject(String(bytes, Charsets.UTF_8))
+                        listener.onControlMessage(json)
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Malformed JSON on ${DataChannels.CONTROL}: ${t.message}")
                     }
                 }
             })
         }
 
-        // Unordered unreliable videoChannel (UDP-like low latency for H.264)
-        val vidInit = DataChannel.Init().apply {
-            ordered = false
-            maxRetransmits = 0
+        // 2. Per-slot ordered PR-SCTP video channels (`nc.video.0..2`, maxRetransmits = 1)
+        for (slot in 0 until 3) {
+            val vidInit = DataChannel.Init().apply {
+                ordered = true
+                maxRetransmits = 1
+                maxRetransmitTimeMs = -1
+            }
+            videoChannels[slot] = pc.createDataChannel(DataChannels.VIDEO[slot], vidInit)
         }
-        videoChannel = pc.createDataChannel("videoChannel", vidInit)
 
-        // Dedicated unordered low-latency audioChannel for internal Opus (~96kbps) packets
+        // 3. Ordered PR-SCTP audio channel (`nc.audio`, maxRetransmits = 1)
         val audInit = DataChannel.Init().apply {
-            ordered = false
-            maxRetransmits = 0
+            ordered = true
+            maxRetransmits = 1
+            maxRetransmitTimeMs = -1
         }
-        audioChannel = pc.createDataChannel("audioChannel", audInit)
+        audioChannel = pc.createDataChannel(DataChannels.AUDIO, audInit)
 
+        scheduleLanConnectWatchdog(gen)
         createAndSendOffer(pc, MediaConstraints())
     }
 
     fun handleRemoteAnswer(sdp: String) {
         val pc = peerConnection ?: return
+        val gen = sessionGen.get()
         pc.setRemoteDescription(
             object : SimpleSdpObserver() {
                 override fun onSetSuccess() {
                     val toFlush: List<IceCandidate>
                     synchronized(candidateLock) {
+                        if (sessionGen.get() != gen) return
                         remoteDescriptionSet = true
                         toFlush = pendingRemoteCandidates.toList()
                         pendingRemoteCandidates.clear()
                     }
                     for (cand in toFlush) {
-                        pc?.addIceCandidate(cand)
+                        pc.addIceCandidate(cand)
                     }
                 }
             },
-            SessionDescription(SessionDescription.Type.ANSWER, sdp),
+            SessionDescription(
+                SessionDescription.Type.ANSWER,
+                WebRtcSessionPolicy.filterSdpCandidates(sdp, ::isRemoteHotspotCandidate),
+            ),
         )
     }
 
     fun addRemoteCandidate(sdpMid: String?, sdpMLineIndex: Int, candidateSdp: String) {
+        val hostAddr = WebRtcSessionPolicy.parseHostCandidateIp(candidateSdp) ?: return
+        if (WebRtcSessionPolicy.isMdnsHostname(hostAddr)) {
+            sawRemoteMdnsCandidate = true
+        } else if (WebRtcSessionPolicy.parseIpv4ToInt(hostAddr) != null) {
+            observedRemoteHostIps.add(hostAddr)
+        }
+
+        if (!isRemoteHotspotCandidate(candidateSdp)) {
+            Log.d(TAG, "Filtered inbound non-LAN host candidate: $candidateSdp")
+            return
+        }
+
         val cand = IceCandidate(sdpMid, sdpMLineIndex, candidateSdp)
-        val pc = peerConnection
-        synchronized(candidateLock) {
-            if (pc == null || !remoteDescriptionSet) {
+        val pc = synchronized(candidateLock) {
+            val current = peerConnection
+            if (current == null || !remoteDescriptionSet) {
                 pendingRemoteCandidates.add(cand)
                 return
             }
+            current
         }
-        pc?.addIceCandidate(cand)
+        pc.addIceCandidate(cand)
+    }
+
+    private fun isRemoteHotspotCandidate(candidateSdp: String): Boolean {
+        val wifi = networkGuard.snapshot.value
+        val address = wifi.wifiIp ?: return false
+        return wifi.wifiConnected && WebRtcSessionPolicy.isLanHostCandidate(
+            candidateSdp, address, wifi.prefixLength, allowMdns = true,
+        )
     }
 
     /**
-     * Wraps an H.264 NALU buffer from slot 0/1/2 into 0xAA55 + 0xFB fragments
-     * and pushes over `videoChannel` with public-network backpressure shedding.
+     * Chunks raw Annex-B H.264 bytes into 16 B `"NV"` chunks (4 KB) and transmits over
+     * `nc.video.<slotIndex>` with per-slot bufferedAmount shedding, `dc.send()` verification,
+     * single-slot IDR recovery, and IDR micro-pacing on a dedicated video-send executor.
      */
-    fun sendVideoFrame(packetType: Int, h264: ByteArray, ptsUs: Long) {
-        val dc = videoChannel ?: return
+    fun sendVideoFrame(
+        slotIndex: Int,
+        frameSeq: Int,
+        ptsUs: Long,
+        videoFlags: Int,
+        h264: ByteArray,
+    ) {
+        if (slotIndex !in 0..2) return
+        val gen = sessionGen.get()
+        val queue = videoSendQueues[slotIndex]
+        val dc = videoChannels[slotIndex] ?: return
+        if (dc.state() != DataChannel.State.OPEN) return
+
+        val isKey = (videoFlags and VideoFlags.KEYFRAME) != 0
+        val isConfig = (videoFlags and VideoFlags.CODEC_CONFIG) != 0
+        val isKeyOrConfig = isKey || isConfig
+
+        // Early drop P-frames while awaiting IDR (when no IDR is queued ahead or backlog is full)
+        val queuedCount = queue.pending.getAndIncrement()
+        if (queuedCount >= MAX_PENDING_VIDEO_TASKS_PER_SLOT) {
+            queue.pending.decrementAndGet()
+            triggerVideoSlotShed(slotIndex, "executor backlog ($queuedCount)")
+            return
+        }
         try {
-            if (dc.state() != DataChannel.State.OPEN) return
+            videoSendExecutors[slotIndex].execute {
+                try {
+                    if (sessionGen.get() != gen) return@execute
+                    val activeDc = videoChannels[slotIndex] ?: return@execute
+                    if (activeDc.state() != DataChannel.State.OPEN) return@execute
 
-            val isKeyOrConfig = isIdrOrParamSet(h264)
-            // Keep SCTP send queue tight so video bursts NEVER starve ICE STUN keepalives
-            val buffered = dc.bufferedAmount()
-            if (!isKeyOrConfig && buffered > MAX_VIDEO_BUFFERED_BYTES) {
-                return
-            }
-            if (isKeyOrConfig && buffered > MAX_VIDEO_BUFFERED_BYTES * 4) {
-                return
-            }
+                    val previousSeq = queue.lastSentSeq
+                    val gap = previousSeq != null && frameSeq != ((previousSeq + 1) and 0xFFFF)
+                    if (!isKeyOrConfig && (previousSeq == null || gap || slotAwaitingIdr[slotIndex].get())) {
+                        triggerVideoSlotShed(slotIndex, "waiting for keyframe after a sequence gap")
+                        return@execute
+                    }
 
-            val inner = PacketProtocol.encodeInnerPacket(packetType, h264)
-            val seq = frameSeq.getAndIncrement() and 0xFFFF
-            val fragments = PacketProtocol.fragmentFrame(inner, seq, ptsUs, MAX_FRAG_BYTES)
-            for (frag in fragments) {
-                if (dc.state() != DataChannel.State.OPEN) break
-                dc.send(DataChannel.Buffer(ByteBuffer.wrap(frag), true))
+                    val buffered = activeDc.bufferedAmount()
+                    val limit = if (isKeyOrConfig) VIDEO_IDR_BUFFERED_LIMIT else VIDEO_PFRAME_BUFFERED_LIMIT
+                    if (buffered > limit) {
+                        triggerVideoSlotShed(
+                            slotIndex,
+                            "bufferedAmount=${buffered / 1024}KB > ${limit / 1024}KB",
+                        )
+                        return@execute
+                    }
+
+                    val chunks = NioCastProtocol.encodeVideoChunks(
+                        slotIndex = slotIndex,
+                        frameSeq = frameSeq,
+                        ptsUs = ptsUs,
+                        flags = videoFlags,
+                        h264 = h264,
+                        maxChunkBytes = NioCastProtocol.DEFAULT_VIDEO_CHUNK_BYTES,
+                    )
+
+                    val paceIdr = isKey && chunks.size > IDR_PACING_CHUNK_THRESHOLD
+                    for (idx in chunks.indices) {
+                        if (sessionGen.get() != gen || activeDc.state() != DataChannel.State.OPEN) return@execute
+                        val sent = activeDc.send(DataChannel.Buffer(ByteBuffer.wrap(chunks[idx]), true))
+                        if (!sent) {
+                            triggerVideoSlotShed(slotIndex, "dc.send() returned false at chunk $idx/${chunks.size}")
+                            return@execute
+                        }
+                        if (paceIdr && ((idx + 1) % IDR_PACING_BURST_CHUNKS == 0) && (idx + 1 < chunks.size)) {
+                            LockSupport.parkNanos(IDR_PACING_PAUSE_NANOS)
+                        }
+                    }
+                    queue.lastSentSeq = frameSeq
+                    if (isKey) slotAwaitingIdr[slotIndex].set(false)
+                    if (isConfig && !isKey && (previousSeq == null || gap)) {
+                        slotAwaitingIdr[slotIndex].set(true)
+                    }
+                } catch (t: Throwable) {
+                    if (sessionGen.get() == gen) {
+                        triggerVideoSlotShed(slotIndex, "send exception: ${t.message}")
+                    }
+                } finally {
+                    queue.pending.decrementAndGet()
+                }
             }
         } catch (_: Throwable) {
-            // Ignore transient channel disposal races during ICE restart/reconnect
+            queue.pending.decrementAndGet()
         }
     }
 
     /**
-     * Sends a single internal-audio Opus packet (`[8B ptsUs][raw Opus payload]`) over audioChannel.
+     * Wraps one RFC-6716 Opus frame in the 12 B `"NA"` header and sends immediately over `nc.audio`.
      */
-    fun sendAudioOpusPacket(ptsAndOpus: ByteArray) {
+    fun sendAudioPacket(
+        audioSeq: Int,
+        ptsUs: Long,
+        audioFlags: Int,
+        opusBytes: ByteArray,
+    ) {
         val dc = audioChannel ?: return
         try {
             if (dc.state() != DataChannel.State.OPEN) return
-            if (dc.bufferedAmount() > 64 * 1024L) return
-            val packet = PacketProtocol.encodeInnerPacket(PacketType.AUDIO_OPUS, ptsAndOpus)
-            dc.send(DataChannel.Buffer(ByteBuffer.wrap(packet), true))
+            if (dc.bufferedAmount() > AUDIO_BUFFERED_LIMIT) {
+                audioSendDrops.incrementAndGet()
+                return
+            }
+            val packet = NioCastProtocol.encodeAudioPacket(
+                audioSeq = audioSeq,
+                ptsUs = ptsUs,
+                flags = audioFlags,
+                opusBytes = opusBytes,
+            )
+            val sent = dc.send(DataChannel.Buffer(ByteBuffer.wrap(packet), true))
+            if (!sent) {
+                audioSendDrops.incrementAndGet()
+            }
         } catch (_: Throwable) {
+            audioSendDrops.incrementAndGet()
         }
     }
 
+    /**
+     * Sends a raw UTF-8 JSON control message over `nc.control` (no binary envelope/checksum).
+     */
     fun sendControlJson(json: JSONObject): Boolean {
         val dc = controlChannel ?: return false
         return try {
             if (dc.state() != DataChannel.State.OPEN) return false
-            val bytes = PacketProtocol.encodeInnerPacket(
-                PacketType.CONTROL,
-                json.toString().toByteArray(Charsets.UTF_8),
-            )
-            dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), true))
+            val bytes = json.toString().toByteArray(Charsets.UTF_8)
+            dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))
         } catch (_: Throwable) {
             false
         }
@@ -384,22 +522,25 @@ class WebRtcCastManager(
 
     fun close() {
         sessionGen.incrementAndGet()
+        cancelLanConnectWatchdog()
         cancelFailureWatchdog()
         synchronized(candidateLock) {
             remoteDescriptionSet = false
             pendingRemoteCandidates.clear()
         }
+        observedRemoteHostIps.clear()
+        sawRemoteMdnsCandidate = false
         try { controlChannel?.close() } catch (_: Throwable) {}
-        try { videoChannel?.close() } catch (_: Throwable) {}
+        for (i in 0 until 3) {
+            try { videoChannels[i]?.close() } catch (_: Throwable) {}
+            videoChannels[i] = null
+            slotAwaitingIdr[i].set(false)
+            lastSlotIdrReqMs.set(i, 0L)
+        }
         try { audioChannel?.close() } catch (_: Throwable) {}
-        try { audioTrack?.dispose() } catch (_: Throwable) {}
-        try { audioSource?.dispose() } catch (_: Throwable) {}
         try { peerConnection?.close() } catch (_: Throwable) {}
         controlChannel = null
-        videoChannel = null
         audioChannel = null
-        audioTrack = null
-        audioSource = null
         peerConnection = null
         peerConnState = PeerConnection.PeerConnectionState.NEW
         iceConnState = PeerConnection.IceConnectionState.NEW
@@ -410,6 +551,23 @@ class WebRtcCastManager(
     fun shutdown() {
         close()
         watchdogExecutor.shutdownNow()
+        videoSendExecutors.forEach { it.shutdownNow() }
+    }
+
+    private fun triggerVideoSlotShed(slotIndex: Int, reason: String) {
+        val totalDrops = videoSendDrops[slotIndex].incrementAndGet()
+        val firstTransition = slotAwaitingIdr[slotIndex].compareAndSet(false, true)
+        val now = System.currentTimeMillis()
+        if (now - lastSlotWarnMs[slotIndex] >= 2_000L) {
+            lastSlotWarnMs[slotIndex] = now
+            Log.w(TAG, "Slot $slotIndex shed frame ($reason); requesting single-slot IDR (sendDrops=$totalDrops)")
+        }
+        val prevIdrMs = lastSlotIdrReqMs.get(slotIndex)
+        if ((firstTransition || now - prevIdrMs >= SLOT_IDR_COOLDOWN_MS) &&
+            lastSlotIdrReqMs.compareAndSet(slotIndex, prevIdrMs, now)
+        ) {
+            listener.onRequestKeyFrame(slotIndex)
+        }
     }
 
     private fun handleStateTransition(gen: Long) {
@@ -423,6 +581,7 @@ class WebRtcCastManager(
         when (effective) {
             "CONNECTED" -> {
                 hasEverConnected = true
+                cancelLanConnectWatchdog()
                 cancelFailureWatchdog()
                 val pc = peerConnection ?: return
                 probeTransportPath(pc, gen)
@@ -441,15 +600,18 @@ class WebRtcCastManager(
                         WebRtcSessionPolicy.DataPlaneSeverity.DISCONNECTED,
                         signaling.isConnected(),
                     )
-                    scheduleFailureWatchdog(gen, delayMs, "投屏数据连接长时间断开且无法恢复")
+                    scheduleFailureWatchdog(gen, delayMs, "热点直连数据通道长时间断开且无法恢复")
                 }
             }
             "FAILED" -> {
+                if (!hasEverConnected) {
+                    emitNetworkMismatchOnce(gen)
+                }
                 val delayMs = WebRtcSessionPolicy.computeFailureWatchdogDelayMs(
                     WebRtcSessionPolicy.DataPlaneSeverity.FAILED,
                     signaling.isConnected(),
                 )
-                scheduleFailureWatchdog(gen, delayMs, "投屏数据连接失败且无法恢复")
+                scheduleFailureWatchdog(gen, delayMs, "热点局域网直连失败，请确认手机已连接车机 Wi-Fi 热点")
             }
             "CLOSED" -> {
                 if (hasEverConnected) {
@@ -463,28 +625,74 @@ class WebRtcCastManager(
         }
     }
 
+    private fun scheduleLanConnectWatchdog(gen: Long) {
+        synchronized(watchdogLock) {
+            lanConnectWatchdogTask?.cancel(false)
+            lanConnectWatchdogTask = try {
+                watchdogExecutor.schedule({
+                    if (sessionGen.get() != gen || hasEverConnected) return@schedule
+                    emitNetworkMismatchOnce(gen)
+                }, WebRtcSessionPolicy.LAN_CONNECT_WATCHDOG_MS, TimeUnit.MILLISECONDS)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
+    private fun cancelLanConnectWatchdog() {
+        synchronized(watchdogLock) {
+            lanConnectWatchdogTask?.cancel(false)
+            lanConnectWatchdogTask = null
+        }
+    }
+
+    private fun emitNetworkMismatchOnce(gen: Long) {
+        if (sessionGen.get() != gen) return
+        if (mismatchEmittedForGen.getAndSet(gen) == gen) {
+            return
+        }
+        val wifi = networkGuard.refresh()
+        val remoteIps = synchronized(observedRemoteHostIps) { observedRemoteHostIps.toList() }
+        val diagnosis = HotspotNetworkGuard.diagnoseNetworkMismatch(
+            phoneSnapshot = wifi,
+            remoteHostIps = remoteIps,
+            sawMdnsCandidate = sawRemoteMdnsCandidate,
+        )
+        Log.w(TAG, "Hotspot LAN mismatch: reason=${diagnosis.reason} phoneIp=${diagnosis.phoneWifiIp} carIp=${diagnosis.carHostIp}")
+        signaling.sendCommand(
+            "network.mismatch",
+            JSONObject().apply {
+                put("reason", diagnosis.reason)
+                if (!diagnosis.phoneWifiIp.isNullOrBlank()) put("phoneWifiIp", diagnosis.phoneWifiIp)
+                if (!diagnosis.carHostIp.isNullOrBlank()) put("carHostIp", diagnosis.carHostIp)
+                put("detail", diagnosis.detail)
+            },
+        )
+        listener.onNetworkMismatch(diagnosis)
+    }
+
     private fun scheduleFailureWatchdog(gen: Long, delayMs: Long, reason: String) {
         synchronized(watchdogLock) {
             if (sessionGen.get() != gen) return
             val newDeadline = System.currentTimeMillis() + delayMs
-            if (watchdogTask != null && watchdogDeadlineMs > 0L && watchdogDeadlineMs <= newDeadline) {
+            if (failureWatchdogTask != null && failureWatchdogDeadlineMs > 0L && failureWatchdogDeadlineMs <= newDeadline) {
                 return
             }
-            watchdogTask?.cancel(false)
-            watchdogDeadlineMs = newDeadline
-            watchdogTask = try {
+            failureWatchdogTask?.cancel(false)
+            failureWatchdogDeadlineMs = newDeadline
+            failureWatchdogTask = try {
                 watchdogExecutor.schedule({
                     if (sessionGen.get() != gen) return@schedule
                     synchronized(watchdogLock) {
-                        watchdogTask = null
-                        watchdogDeadlineMs = 0L
+                        failureWatchdogTask = null
+                        failureWatchdogDeadlineMs = 0L
                     }
                     if (isTransportHealthy()) return@schedule
                     Log.w(TAG, "Data plane unrecoverable: $reason")
                     listener.onDataPlaneFailed(reason)
                 }, delayMs, TimeUnit.MILLISECONDS)
             } catch (_: Throwable) {
-                watchdogDeadlineMs = 0L
+                failureWatchdogDeadlineMs = 0L
                 null
             }
         }
@@ -492,9 +700,9 @@ class WebRtcCastManager(
 
     private fun cancelFailureWatchdog() {
         synchronized(watchdogLock) {
-            watchdogTask?.cancel(false)
-            watchdogTask = null
-            watchdogDeadlineMs = 0L
+            failureWatchdogTask?.cancel(false)
+            failureWatchdogTask = null
+            failureWatchdogDeadlineMs = 0L
         }
     }
 
@@ -533,12 +741,14 @@ class WebRtcCastManager(
                 val remoteType = remoteMembers?.get("candidateType")?.toString() ?: "unknown"
                 val localIp = (localMembers?.get("address") ?: localMembers?.get("ip"))?.toString() ?: ""
                 val remoteIp = (remoteMembers?.get("address") ?: remoteMembers?.get("ip"))?.toString() ?: ""
+                val protocol = (localMembers?.get("protocol") ?: remoteMembers?.get("protocol"))?.toString() ?: "udp"
 
                 val path = WebRtcSessionPolicy.classifyTransportPath(
                     localType = localType,
                     remoteType = remoteType,
                     localIp = localIp,
                     remoteIp = remoteIp,
+                    protocol = protocol,
                 )
                 if (path != "unknown") {
                     updateTransportPath(path)
@@ -549,13 +759,17 @@ class WebRtcCastManager(
     }
 
     private fun createAndSendOffer(pc: PeerConnection, constraints: MediaConstraints) {
+        val gen = sessionGen.get()
         pc.createOffer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(sdp: SessionDescription) {
+                if (sessionGen.get() != gen) return
                 pc.setLocalDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() {
-                        signaling.sendSignal("offer") {
-                            put("sdp", sdp.description)
-                        }
+                        if (sessionGen.get() != gen) return
+                        val wifiIp = networkGuard.snapshot.value.wifiIp
+                        signaling.sendOffer(WebRtcSessionPolicy.filterSdpCandidates(sdp.description) {
+                            WebRtcSessionPolicy.isWifiInterfaceCandidate(it, wifiIp)
+                        })
                     }
                 }, sdp)
             }
@@ -571,33 +785,16 @@ class WebRtcCastManager(
             factoryInitialized = true
         }
         if (factory == null) {
-            val adm = JavaAudioDeviceModule.builder(context.applicationContext)
-                .setUseHardwareAcousticEchoCanceler(false)
-                .setUseHardwareNoiseSuppressor(false)
-                .createAudioDeviceModule()
+            val options = PeerConnectionFactory.Options().apply {
+                networkIgnoreMask = PeerConnectionFactory.Options.ADAPTER_TYPE_CELLULAR or
+                    PeerConnectionFactory.Options.ADAPTER_TYPE_ETHERNET or
+                    PeerConnectionFactory.Options.ADAPTER_TYPE_VPN or
+                    PeerConnectionFactory.Options.ADAPTER_TYPE_LOOPBACK
+            }
             factory = PeerConnectionFactory.builder()
-                .setAudioDeviceModule(adm)
+                .setOptions(options)
                 .createPeerConnectionFactory()
         }
-    }
-
-    private fun isIdrOrParamSet(data: ByteArray): Boolean {
-        var i = 0
-        while (i + 4 < data.size) {
-            val startLen = when {
-                data[i] == 0.toByte() && data[i + 1] == 0.toByte() && data[i + 2] == 1.toByte() -> 3
-                data[i] == 0.toByte() && data[i + 1] == 0.toByte() && data[i + 2] == 0.toByte() && data[i + 3] == 1.toByte() -> 4
-                else -> 0
-            }
-            if (startLen > 0) {
-                val nal = data[i + startLen].toInt() and 0x1F
-                if (nal == 5 || nal == 7 || nal == 8) return true
-                i += startLen
-            } else {
-                i++
-            }
-        }
-        return false
     }
 
     private open class SimpleSdpObserver : SdpObserver {

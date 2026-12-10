@@ -1,4 +1,9 @@
-import { CTRL_CMD, type ControlMessage, type DisplayName } from "@niocast/shared";
+import {
+  NC_CMD,
+  type ControlMessage,
+  type PointerAxisDir,
+  type StageId,
+} from "@niocast/shared";
 
 function escapeHtml(text: string): string {
   return text
@@ -26,7 +31,7 @@ const ANDROID_KEYCODE: Record<string, number> = {
 };
 
 export interface InputHost {
-  displayName: DisplayName;
+  stageId: StageId;
   canvas: HTMLCanvasElement;
   screenWrap: HTMLElement;
   getAppLabel?: () => string;
@@ -34,8 +39,18 @@ export interface InputHost {
   isFullscreen: () => boolean;
   isFocused: () => boolean;
   onFocus: () => void;
+  onUserActivity?: () => void;
   sendControl: (msg: ControlMessage) => boolean;
   onToast?: (message: string, kind?: "info" | "success" | "warn" | "error") => void;
+}
+
+export interface ContentBoxRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  canvasW: number;
+  canvasH: number;
 }
 
 /**
@@ -60,8 +75,56 @@ export function shouldSubmitOnEnterKey(params: {
 }
 
 /**
+ * Pure helper computing the letterboxed/pillarboxed video content sub-rectangle
+ * inside `<canvas>` in a single pass.
+ */
+export function computeContainedContentRect(params: {
+  rectLeft: number;
+  rectTop: number;
+  rectWidth: number;
+  rectHeight: number;
+  canvasWidth: number;
+  canvasHeight: number;
+}): ContentBoxRect {
+  const { rectLeft, rectTop, rectWidth, rectHeight, canvasWidth, canvasHeight } =
+    params;
+  if (!canvasWidth || !canvasHeight || !rectWidth || !rectHeight) {
+    return {
+      left: rectLeft,
+      top: rectTop,
+      width: rectWidth || 1,
+      height: rectHeight || 1,
+      canvasW: canvasWidth,
+      canvasH: canvasHeight,
+    };
+  }
+  const contentAspect = canvasWidth / canvasHeight;
+  const boxAspect = rectWidth / rectHeight;
+  let drawW: number;
+  let drawH: number;
+  if (contentAspect > boxAspect) {
+    drawW = rectWidth;
+    drawH = rectWidth / contentAspect;
+  } else {
+    drawH = rectHeight;
+    drawW = rectHeight * contentAspect;
+  }
+  return {
+    left: rectLeft + (rectWidth - drawW) / 2,
+    top: rectTop + (rectHeight - drawH) / 2,
+    width: drawW,
+    height: drawH,
+    canvasW: canvasWidth,
+    canvasH: canvasHeight,
+  };
+}
+
+/**
  * Handles mouse, single/multi-touch, EWMA inertia-suppressed trackpad scrolling,
  * hardware keyboard events, and floating IME text injection overlay for a display slot.
+ *
+ * Caches `contentRect` via `ResizeObserver` + resize/scroll invalidation and performs
+ * single-pass coordinate calculation to avoid double `getBoundingClientRect()` reflows.
  */
 export class DisplayInputController {
   private readonly host: InputHost;
@@ -69,13 +132,21 @@ export class DisplayInputController {
   private activePointerId: number | null = null;
   private lastValidX = -1;
   private lastValidY = -1;
+  private lastViewportW = 1;
+  private lastViewportH = 1;
   private lastMoveTs = 0;
   private readonly moveThrottleMs = 16;
+
+  // Cached content rectangle (invalidated via ResizeObserver / resize / scroll / layout change)
+  private cachedContentRect: ContentBoxRect | null = null;
+  private resizeObserver: ResizeObserver | null = null;
 
   // Trackpad wheel EWMA inertia filter
   private wheelActive = false;
   private wheelX = 0;
   private wheelY = 0;
+  private wheelViewportW = 1;
+  private wheelViewportH = 1;
   private wheelTimer: number | null = null;
   private ewma = 0;
   private peakDelta = 0;
@@ -91,13 +162,17 @@ export class DisplayInputController {
     this.bindEvents();
   }
 
+  invalidateLayoutCache(): void {
+    this.cachedContentRect = null;
+  }
+
   openTextInputOverlay(): void {
     if (this.textOverlay) {
       const existingInput = this.textOverlay.querySelector("textarea");
       existingInput?.focus();
       return;
     }
-    const targetLabel = this.host.getAppLabel?.() || this.host.displayName;
+    const targetLabel = this.host.getAppLabel?.() || this.host.stageId;
     const overlay = document.createElement("div");
     overlay.className = "text-input-overlay";
     overlay.innerHTML = `
@@ -127,10 +202,11 @@ export class DisplayInputController {
         textarea.focus();
         return;
       }
+      this.host.onUserActivity?.();
       const sent = this.host.sendControl({
-        type: CTRL_CMD.INJECT_TEXT,
-        displayName: this.host.displayName,
-        textString: value,
+        cmd: NC_CMD.INPUT_TEXT,
+        stageId: this.host.stageId,
+        text: value,
       });
       if (!sent) {
         this.host.onToast?.("控制通道未就绪，请检查连接后重试", "error");
@@ -191,20 +267,25 @@ export class DisplayInputController {
     this.textOverlay = null;
   }
 
-  sendSwipe(direction: "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight"): void {
-    const w = this.host.canvas.clientWidth || 360;
-    const h = this.host.canvas.clientHeight || 720;
+  sendSwipe(direction: PointerAxisDir): void {
+    this.host.onUserActivity?.();
+    const box = this.getContentRect();
+    const w = box.width > 1 ? Math.round(box.width) : (this.host.canvas.clientWidth || 360);
+    const h = box.height > 1 ? Math.round(box.height) : (this.host.canvas.clientHeight || 720);
     const cx = w / 2;
     const cy = h / 2;
-    let x1 = cx, y1 = cy, x2 = cx, y2 = cy;
-    if (direction === "ArrowDown") {
+    let x1 = cx;
+    let y1 = cy;
+    let x2 = cx;
+    let y2 = cy;
+    if (direction === "down") {
       // Next short video: swipe upward from bottom to top
       y1 = h * 0.78;
       y2 = h * 0.22;
-    } else if (direction === "ArrowUp") {
+    } else if (direction === "up") {
       y1 = h * 0.22;
       y2 = h * 0.78;
-    } else if (direction === "ArrowLeft") {
+    } else if (direction === "left") {
       x1 = w * 0.8;
       x2 = w * 0.2;
     } else {
@@ -212,54 +293,61 @@ export class DisplayInputController {
       x2 = w * 0.8;
     }
     this.host.sendControl({
-      type: CTRL_CMD.EVENT_DATA,
-      event_type: "swipe",
-      displayName: this.host.displayName,
-      webWidth: w,
-      webHeight: h,
-      isfullScreen: this.host.isFullscreen(),
+      cmd: NC_CMD.INPUT_POINTER,
+      action: "swipe",
+      stageId: this.host.stageId,
+      viewportW: w,
+      viewportH: h,
+      fullscreen: this.host.isFullscreen(),
       x: Math.round(x1),
       y: Math.round(y1),
-      x2: Math.round(x2),
-      y2: Math.round(y2),
-      direction,
+      endX: Math.round(x2),
+      endY: Math.round(y2),
+      axisDir: direction,
     });
   }
 
-  sendPageScroll(direction: "ArrowUp" | "ArrowDown"): void {
-    const w = this.host.canvas.clientWidth || 360;
-    const h = this.host.canvas.clientHeight || 720;
-    const y1 = direction === "ArrowDown" ? h * 0.65 : h * 0.35;
-    const y2 = direction === "ArrowDown" ? h * 0.35 : h * 0.65;
+  sendPageScroll(direction: "up" | "down"): void {
+    this.host.onUserActivity?.();
+    const box = this.getContentRect();
+    const w = box.width > 1 ? Math.round(box.width) : (this.host.canvas.clientWidth || 360);
+    const h = box.height > 1 ? Math.round(box.height) : (this.host.canvas.clientHeight || 720);
+    const y1 = direction === "down" ? h * 0.65 : h * 0.35;
+    const y2 = direction === "down" ? h * 0.35 : h * 0.65;
     this.host.sendControl({
-      type: CTRL_CMD.EVENT_DATA,
-      event_type: "pagescroll",
-      displayName: this.host.displayName,
-      webWidth: w,
-      webHeight: h,
-      isfullScreen: this.host.isFullscreen(),
+      cmd: NC_CMD.INPUT_POINTER,
+      action: "scroll",
+      stageId: this.host.stageId,
+      viewportW: w,
+      viewportH: h,
+      fullscreen: this.host.isFullscreen(),
       x: Math.round(w / 2),
       y: Math.round(y1),
-      x2: Math.round(w / 2),
-      y2: Math.round(y2),
-      direction,
+      endX: Math.round(w / 2),
+      endY: Math.round(y2),
+      axisDir: direction,
     });
   }
 
-  sendHardKey(keycode: number, packageName?: string): void {
+  sendHardKey(keyCode: number): void {
+    this.host.onUserActivity?.();
     this.host.sendControl({
-      type: CTRL_CMD.KEY_CODE,
-      displayName: this.host.displayName,
-      packageName,
-      keycode,
+      cmd: NC_CMD.INPUT_KEY,
+      stageId: this.host.stageId,
+      keyCode,
     });
   }
 
   destroy(): void {
     if (this.wheelTimer !== null) clearTimeout(this.wheelTimer);
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver = null;
+    }
     this.closeTextInputOverlay();
     this.cleanupFns.forEach((fn) => fn());
     this.cleanupFns = [];
+    this.cachedContentRect = null;
   }
 
   private bindEvents(): void {
@@ -274,6 +362,20 @@ export class DisplayInputController {
       this.cleanupFns.push(() => el.removeEventListener(ev, fn, opts));
     };
 
+    if (typeof ResizeObserver !== "undefined") {
+      this.resizeObserver = new ResizeObserver(() => {
+        this.cachedContentRect = null;
+      });
+      this.resizeObserver.observe(c);
+      this.resizeObserver.observe(this.host.screenWrap);
+    }
+
+    on(window, "resize", () => this.invalidateLayoutCache(), { passive: true });
+    on(window, "scroll", () => this.invalidateLayoutCache(), {
+      passive: true,
+      capture: true,
+    });
+
     on(
       c,
       "pointerdown",
@@ -282,19 +384,29 @@ export class DisplayInputController {
         if (!this.host.isPlaying()) return;
         e.preventDefault();
         this.host.onFocus();
+        this.host.onUserActivity?.();
         const pt = this.toCanvasCoords(e.clientX, e.clientY);
         if (!pt) return;
         this.pointerDown = true;
         this.activePointerId = e.pointerId;
         this.lastValidX = pt.x;
         this.lastValidY = pt.y;
+        this.lastViewportW = pt.viewportW;
+        this.lastViewportH = pt.viewportH;
         this.lastMoveTs = performance.now();
         try {
           c.setPointerCapture(e.pointerId);
         } catch {
           // ignore
         }
-        this.emitTouch("touchstart", pt.x, pt.y, e.pointerId);
+        this.emitTouch(
+          "down",
+          pt.x,
+          pt.y,
+          pt.viewportW,
+          pt.viewportH,
+          e.pointerId,
+        );
       },
       { passive: false },
     );
@@ -309,6 +421,7 @@ export class DisplayInputController {
           return;
         }
         e.preventDefault();
+        this.host.onUserActivity?.();
         const pt = this.toCanvasCoords(e.clientX, e.clientY);
         if (!pt) {
           this.finishPointer(e.pointerId);
@@ -319,7 +432,16 @@ export class DisplayInputController {
           this.lastMoveTs = now;
           this.lastValidX = pt.x;
           this.lastValidY = pt.y;
-          this.emitTouch("touchmove", pt.x, pt.y, e.pointerId);
+          this.lastViewportW = pt.viewportW;
+          this.lastViewportH = pt.viewportH;
+          this.emitTouch(
+            "move",
+            pt.x,
+            pt.y,
+            pt.viewportW,
+            pt.viewportH,
+            e.pointerId,
+          );
         }
       },
       { passive: false },
@@ -361,7 +483,14 @@ export class DisplayInputController {
     this.pointerDown = false;
     this.activePointerId = null;
     if (this.lastValidX >= 0 && this.lastValidY >= 0) {
-      this.emitTouch("touchend", this.lastValidX, this.lastValidY, pointerId);
+      this.emitTouch(
+        "up",
+        this.lastValidX,
+        this.lastValidY,
+        this.lastViewportW,
+        this.lastViewportH,
+        pointerId,
+      );
     }
     this.lastValidX = -1;
     this.lastValidY = -1;
@@ -370,6 +499,7 @@ export class DisplayInputController {
   private handleWheel(e: WheelEvent): void {
     if (!this.host.isPlaying()) return;
     e.preventDefault();
+    this.host.onUserActivity?.();
     const now = performance.now();
     if (now < this.suppressUntil) return;
 
@@ -402,14 +532,37 @@ export class DisplayInputController {
       this.wheelActive = true;
       this.wheelX = pt.x;
       this.wheelY = pt.y;
+      this.wheelViewportW = pt.viewportW;
+      this.wheelViewportH = pt.viewportH;
       this.peakDelta = absDelta;
-      this.emitTouch("touchstart", this.wheelX, this.wheelY, 99);
+      this.emitTouch(
+        "down",
+        this.wheelX,
+        this.wheelY,
+        this.wheelViewportW,
+        this.wheelViewportH,
+        99,
+      );
     }
 
-    const box = this.getContentRect();
-    this.wheelX = Math.max(2, Math.min(box.width - 2, this.wheelX - e.deltaX * 0.8));
-    this.wheelY = Math.max(2, Math.min(box.height - 2, this.wheelY - e.deltaY * 0.8));
-    this.emitTouch("touchmove", this.wheelX, this.wheelY, 99);
+    this.wheelViewportW = pt.viewportW;
+    this.wheelViewportH = pt.viewportH;
+    this.wheelX = Math.max(
+      2,
+      Math.min(pt.viewportW - 2, this.wheelX - e.deltaX * 0.8),
+    );
+    this.wheelY = Math.max(
+      2,
+      Math.min(pt.viewportH - 2, this.wheelY - e.deltaY * 0.8),
+    );
+    this.emitTouch(
+      "move",
+      Math.round(this.wheelX),
+      Math.round(this.wheelY),
+      this.wheelViewportW,
+      this.wheelViewportH,
+      99,
+    );
 
     if (this.wheelTimer !== null) clearTimeout(this.wheelTimer);
     this.wheelTimer = window.setTimeout(() => this.endWheelGesture(), 80);
@@ -425,7 +578,14 @@ export class DisplayInputController {
       clearTimeout(this.wheelTimer);
       this.wheelTimer = null;
     }
-    this.emitTouch("touchend", this.wheelX, this.wheelY, 99);
+    this.emitTouch(
+      "up",
+      Math.round(this.wheelX),
+      Math.round(this.wheelY),
+      this.wheelViewportW,
+      this.wheelViewportH,
+      99,
+    );
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
@@ -447,71 +607,68 @@ export class DisplayInputController {
     }
   }
 
-  /**
-   * Computes the exact rendered video content sub-rectangle inside `<canvas>`
-   * accounting for `object-fit: contain` letterboxing/pillarboxing.
-   */
-  private getContentRect(): {
-    left: number;
-    top: number;
-    width: number;
-    height: number;
-  } {
-    const rect = this.host.canvas.getBoundingClientRect();
+  private getContentRect(): ContentBoxRect {
     const cw = this.host.canvas.width;
     const ch = this.host.canvas.height;
-    if (!cw || !ch || !rect.width || !rect.height) {
-      return {
-        left: rect.left,
-        top: rect.top,
-        width: rect.width || 1,
-        height: rect.height || 1,
-      };
+    if (
+      this.cachedContentRect &&
+      this.cachedContentRect.canvasW === cw &&
+      this.cachedContentRect.canvasH === ch &&
+      this.cachedContentRect.width > 1 &&
+      this.cachedContentRect.height > 1
+    ) {
+      return this.cachedContentRect;
     }
-    const contentAspect = cw / ch;
-    const boxAspect = rect.width / rect.height;
-    let drawW: number;
-    let drawH: number;
-    if (contentAspect > boxAspect) {
-      drawW = rect.width;
-      drawH = rect.width / contentAspect;
-    } else {
-      drawH = rect.height;
-      drawW = rect.height * contentAspect;
+
+    const rect = this.host.canvas.getBoundingClientRect();
+    const computed = computeContainedContentRect({
+      rectLeft: rect.left,
+      rectTop: rect.top,
+      rectWidth: rect.width,
+      rectHeight: rect.height,
+      canvasWidth: cw,
+      canvasHeight: ch,
+    });
+    if (rect.width > 0 && rect.height > 0) {
+      this.cachedContentRect = computed;
     }
-    return {
-      left: rect.left + (rect.width - drawW) / 2,
-      top: rect.top + (rect.height - drawH) / 2,
-      width: drawW,
-      height: drawH,
-    };
+    return computed;
   }
 
+  /**
+   * Single-pass coordinate calculation returning both touch point and content viewport bounds.
+   */
   private toCanvasCoords(
     clientX: number,
     clientY: number,
-  ): { x: number; y: number } | null {
+  ): { x: number; y: number; viewportW: number; viewportH: number } | null {
     const box = this.getContentRect();
     const x = clientX - box.left;
     const y = clientY - box.top;
     if (x < 0 || y < 0 || x > box.width || y > box.height) return null;
-    return { x: Math.round(x), y: Math.round(y) };
+    return {
+      x: Math.round(x),
+      y: Math.round(y),
+      viewportW: Math.max(1, Math.round(box.width)),
+      viewportH: Math.max(1, Math.round(box.height)),
+    };
   }
 
   private emitTouch(
-    eventType: "touchstart" | "touchmove" | "touchend",
+    action: "down" | "move" | "up",
     x: number,
     y: number,
+    viewportW: number,
+    viewportH: number,
     pointerId: number,
   ): void {
-    const box = this.getContentRect();
     this.host.sendControl({
-      type: CTRL_CMD.EVENT_DATA,
-      event_type: eventType,
-      displayName: this.host.displayName,
-      webWidth: Math.max(1, Math.round(box.width)),
-      webHeight: Math.max(1, Math.round(box.height)),
-      isfullScreen: this.host.isFullscreen(),
+      cmd: NC_CMD.INPUT_POINTER,
+      action,
+      stageId: this.host.stageId,
+      viewportW,
+      viewportH,
+      fullscreen: this.host.isFullscreen(),
       x,
       y,
       pointerId,

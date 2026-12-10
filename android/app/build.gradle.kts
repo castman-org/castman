@@ -140,7 +140,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
-    // WebRTC Android SDK (supports STUN + Cloudflare TURN UDP/TCP/TLS + Opus Audio + DataChannel)
+    // WebRTC Android SDK (host-only car-hotspot LAN DataChannel transport)
     implementation("io.getstream:stream-webrtc-android:1.3.8")
 
     // Conscrypt for TLSv1.3 exportKeyingMaterial (Android 11+ Wireless Debugging pairing, 16KB-aligned)

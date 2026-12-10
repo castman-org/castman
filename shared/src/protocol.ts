@@ -1,254 +1,315 @@
 /**
  * Shared signaling, DataChannel control, and multi-display protocol definitions
  * used by Cloudflare Worker, Web client, and mirrored by the Android client.
+ *
+ * Transport architecture: car-hotspot direct LAN WebRTC (zero TURN / zero STUN).
  */
 
-export const PACKET_TYPE = {
-  VIDEO_0: 0,
-  VIDEO_1: 1,
-  VIDEO_2: 2,
-  AUDIO: 10,
-  CONTROL: 20,
+export const DATA_CHANNELS = {
+  CONTROL: "nc.control",
+  VIDEO: ["nc.video.0", "nc.video.1", "nc.video.2"] as const,
+  AUDIO: "nc.audio",
 } as const;
 
-export type PacketType = (typeof PACKET_TYPE)[keyof typeof PACKET_TYPE];
+export type VideoChannelName = (typeof DATA_CHANNELS.VIDEO)[number];
 
-export const DISPLAY_NAMES = ["display_0", "display_1", "display_2"] as const;
-export type DisplayName = (typeof DISPLAY_NAMES)[number];
+export const STAGE_IDS = ["stage-0", "stage-1", "stage-2"] as const;
+export type StageId = (typeof STAGE_IDS)[number];
 
-export const LAUNCHER_PKG = "launcher";
+export const HOME_SCREEN_TARGET = "@niocast/home";
 
-export const CTRL_CMD = {
-  EVENT_DATA: "event_data",
-  REQUEST_ALL_APPS: "cmd_request_allapp",
-  RESPONSE_ALL_APPS: "cmd_response_allapp",
-  UPDATE_SIDEBAR_APPS: "cmd_update_sideapp",
-  GET_APP_ICON: "cmd_get_appicon",
-  RESPONSE_APP_ICON: "cmd_response_appicon",
-  OPEN_APP: "scrcpy_open_app",
-  CLOSE_APP: "scrcpy_close_app",
-  RESTART_APP: "scrcpy_restart_app",
-  DOUBLE_APP: "scrcpy_double_app",
-  KEY_CODE: "scrcpy_key_code",
-  INJECT_TEXT: "scrcpy_inject_text",
-  SCREEN_SWITCH: "scrcpy_screen_switch",
-  DISPLAY_CHANGE: "scrcpy_display_change",
-  DISPLAY_FULL: "cmd_display_full",
-  AV_BACKPRESSURE_STATS: "av_backpressure_stats",
-  BITRATE_CONTROL: "bitrate_control",
-  AUDIO_ROUTE: "audio_route",
-  STOP_CASTING: "stop_casting",
+export function stageIdToSlotIndex(stageId: StageId): 0 | 1 | 2 {
+  switch (stageId) {
+    case "stage-0":
+      return 0;
+    case "stage-1":
+      return 1;
+    case "stage-2":
+      return 2;
+  }
+}
+
+export function slotIndexToStageId(slotIndex: number): StageId {
+  if (slotIndex === 1) return "stage-1";
+  if (slotIndex === 2) return "stage-2";
+  return "stage-0";
+}
+
+export const NC_CMD = {
+  INPUT_POINTER: "input.pointer",
+  INPUT_KEY: "input.key",
+  INPUT_TEXT: "input.text",
+  APPS_LIST_REQ: "apps.list.req",
+  APPS_LIST_RES: "apps.list.res",
+  APPS_ICON_REQ: "apps.icon.req",
+  APPS_ICON_RES: "apps.icon.res",
+  SURFACE_OPEN: "surface.open",
+  SURFACE_CLOSE: "surface.close",
+  SURFACE_RELAUNCH: "surface.relaunch",
+  SURFACE_LAYOUT: "surface.layout",
+  SURFACE_FULLSCREEN: "surface.fullscreen",
+  SURFACE_ORIENTATION: "surface.orientation",
+  DEVICE_SCREEN_POWER: "device.screenPower",
+  DEVICE_SCREEN_POWER_ACK: "device.screenPowerAck",
+  STREAM_QUALITY: "stream.quality",
+  STREAM_TELEMETRY: "stream.telemetry",
+  AUDIO_OUTPUT: "audio.output",
+  SESSION_TERMINATE: "session.terminate",
 } as const;
 
-export type ControlCommandType = (typeof CTRL_CMD)[keyof typeof CTRL_CMD];
+export type NcCmd = (typeof NC_CMD)[keyof typeof NC_CMD];
 
 export type PeerRole = "web" | "phone";
 
-export type ActivationMethod = "none" | "wireless_adb" | "adb_tcpip";
+export type ActivationMode = "none" | "wireless_adb" | "adb_tcpip";
 
-export interface ActivationStatusPayload {
+export type TransportMode = "hotspot-lan";
+
+export type TransportPath = "lan-udp" | "lan-tcp" | "lan-prflx" | "unknown";
+
+export type QualityPreset = "auto" | "saver" | "balanced" | "hd";
+
+export type WifiBand = "2.4g" | "5g" | "6g" | "unknown";
+
+export type NetworkMismatchReason =
+  | "no_wifi"
+  | "subnet_mismatch"
+  | "mdns_masked"
+  | "lan_blocked";
+
+export type PointerAction = "down" | "move" | "up" | "swipe" | "scroll";
+
+export type PointerAxisDir = "up" | "down" | "left" | "right";
+
+export type AudioOutputRoute = "car" | "device";
+
+export type DeviceReadinessPayload = {
   /** 0=dev off, 1=usb debug off, 2=need wireless adb / 5555, 3=ready */
-  activeStatus: 0 | 1 | 2 | 3;
-  method: ActivationMethod;
-  usbConnected?: boolean;
-  deviceId?: string;
+  readyState: 0 | 1 | 2 | 3;
+  activationMode: ActivationMode;
   brand?: string;
   model?: string;
   appVersionName?: string;
   appVersionCode?: number;
-  appForeground?: boolean;
-  xiaomiSecurityAdbInputEnabled?: boolean | null;
-}
+  miuiInputAllowed?: boolean | null;
+  wifiConnected: boolean;
+  wifiBand?: WifiBand;
+  wifiIp?: string;
+  wifiPrefixLength?: number;
+};
 
-/**
- * Default STUN servers prioritized for Mainland China reachability,
- * with Cloudflare global STUN as fallback (omits Google STUN which is
- * unreachable in Mainland China).
- */
-export const DEFAULT_STUN_URLS = [
-  "stun:stun.miwifi.com:3478",
-  "stun:stun.chat.bilibili.com:3478",
-  "stun:stun.qq.com:3478",
-  "stun:stun.cloudflare.com:3478",
-] as const;
+export type SessionNegotiatePayload = {
+  iceRestart?: boolean;
+};
 
-export interface IceServerEntry {
-  urls: string | string[];
-  username?: string;
-  credential?: string;
-}
+export type NetworkMismatchPayload = {
+  reason: NetworkMismatchReason;
+  phoneWifiIp?: string;
+  carHostIp?: string;
+  detail?: string;
+};
 
-export interface IceServersResponse {
-  iceServers: IceServerEntry[];
-  hasTurn: boolean;
-  provider: "cloudflare-turn" | "custom-turn" | "hybrid-turn" | "stun-only";
-  ttl?: number;
-}
-
-export type TransportPath = "host" | "srflx" | "prflx" | "relay" | "unknown";
-
-export type QualityPreset = "auto" | "saver" | "balanced" | "hd";
-
-export interface BitrateControlMessage {
-  type: typeof CTRL_CMD.BITRATE_CONTROL;
-  displayName?: DisplayName;
-  /** Target video bitrate in bps (e.g. 500_000 .. 6_000_000) */
-  targetBitrateBps: number;
-  /** Target max FPS (15..60) */
-  maxFps: number;
-  /** Request an immediate IDR keyframe (e.g. after packet loss) */
-  requestKeyFrame?: boolean;
-  /** Quality preset chosen by user */
-  preset?: QualityPreset;
-  /** Detected active ICE path */
-  transportPath?: TransportPath;
-  /** Observed RTT in ms */
-  rttMs?: number;
-}
-
-export interface AppInfo {
+export interface AppEntry {
   name: string;
   packageName: string;
   isSystem?: boolean;
   icon?: string;
 }
 
-export interface TouchEventMessage {
-  type: typeof CTRL_CMD.EVENT_DATA;
-  event_type: "touchstart" | "touchmove" | "touchend" | "swipe" | "pagescroll";
-  displayName: DisplayName;
-  webWidth: number;
-  webHeight: number;
-  isfullScreen: boolean;
+export interface InputPointerMessage {
+  cmd: typeof NC_CMD.INPUT_POINTER;
+  action: PointerAction;
+  stageId: StageId;
+  viewportW: number;
+  viewportH: number;
+  fullscreen: boolean;
   x: number;
   y: number;
-  x2?: number;
-  y2?: number;
+  endX?: number;
+  endY?: number;
   pointerId?: number;
-  direction?: "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight";
+  axisDir?: PointerAxisDir;
 }
 
-export interface KeyCodeMessage {
-  type: typeof CTRL_CMD.KEY_CODE;
-  displayName: DisplayName;
-  packageName?: string;
-  keycode: number;
+export interface InputKeyMessage {
+  cmd: typeof NC_CMD.INPUT_KEY;
+  keyCode: number;
+  stageId?: StageId;
 }
 
-export interface InjectTextMessage {
-  type: typeof CTRL_CMD.INJECT_TEXT;
-  displayName: DisplayName;
-  textString: string;
+export interface InputTextMessage {
+  cmd: typeof NC_CMD.INPUT_TEXT;
+  text: string;
+  stageId?: StageId;
 }
 
-export interface ScreenSwitchMessage {
-  type: typeof CTRL_CMD.SCREEN_SWITCH;
-  screenOn: boolean;
+export interface AppsListReqMessage {
+  cmd: typeof NC_CMD.APPS_LIST_REQ;
 }
 
-export interface OpenAppMessage {
-  type: typeof CTRL_CMD.OPEN_APP;
-  displayName: DisplayName;
+export interface AppsListResMessage {
+  cmd: typeof NC_CMD.APPS_LIST_RES;
+  apps: AppEntry[];
+}
+
+export interface AppsIconReqMessage {
+  cmd: typeof NC_CMD.APPS_ICON_REQ;
+  packageName: string;
+}
+
+export interface AppsIconResMessage {
+  cmd: typeof NC_CMD.APPS_ICON_RES;
+  packageName: string;
+  dataUrl: string;
+}
+
+export interface SurfaceOpenMessage {
+  cmd: typeof NC_CMD.SURFACE_OPEN;
+  stageId: StageId;
   packageName: string;
   width?: number;
   height?: number;
   dpi?: number;
+  landscape?: boolean;
+  targetBitrateBps?: number;
+  maxFps?: number;
 }
 
-export interface CloseAppMessage {
-  type: typeof CTRL_CMD.CLOSE_APP;
-  displayName: DisplayName;
+export interface SurfaceCloseMessage {
+  cmd: typeof NC_CMD.SURFACE_CLOSE;
+  stageId: StageId;
+}
+
+export interface SurfaceRelaunchMessage {
+  cmd: typeof NC_CMD.SURFACE_RELAUNCH;
+  stageId: StageId;
   packageName: string;
 }
 
-export interface RestartAppMessage {
-  type: typeof CTRL_CMD.RESTART_APP;
-  displayName: DisplayName;
-  packageName: string;
+export interface SurfaceLayoutMessage {
+  cmd: typeof NC_CMD.SURFACE_LAYOUT;
+  stageId: StageId;
+  width: number;
+  height: number;
+  dpi?: number;
+  landscape?: boolean;
+  span?: 1 | 2;
+  targetBitrateBps?: number;
+  maxFps?: number;
 }
 
-export interface DoubleAppMessage {
-  type: typeof CTRL_CMD.DOUBLE_APP;
-  displayName: DisplayName;
-  packageName: string;
-  space: 1 | 2;
+export interface SurfaceFullscreenMessage {
+  cmd: typeof NC_CMD.SURFACE_FULLSCREEN;
+  stageId: StageId;
+  enabled: boolean;
   width?: number;
   height?: number;
 }
 
-export interface DisplayChangeMessage {
-  type: typeof CTRL_CMD.DISPLAY_CHANGE;
-  displayName: DisplayName;
-  needLandscape: boolean;
+export interface SurfaceOrientationMessage {
+  cmd: typeof NC_CMD.SURFACE_ORIENTATION;
+  stageId: StageId;
+  landscape: boolean;
 }
 
-export interface DisplayFullMessage {
-  type: typeof CTRL_CMD.DISPLAY_FULL;
-  displayName: DisplayName;
-  isfull: boolean;
-  width: number;
-  height: number;
+export interface DeviceScreenPowerMessage {
+  cmd: typeof NC_CMD.DEVICE_SCREEN_POWER;
+  poweredOn: boolean;
 }
 
-export interface RequestAllAppsMessage {
-  type: typeof CTRL_CMD.REQUEST_ALL_APPS;
+export interface DeviceScreenPowerAckMessage {
+  cmd: typeof NC_CMD.DEVICE_SCREEN_POWER_ACK;
+  poweredOn: boolean;
+  applied: boolean;
 }
 
-export interface ResponseAllAppsMessage {
-  type: typeof CTRL_CMD.RESPONSE_ALL_APPS;
-  listapp: AppInfo[];
+export interface StreamSlotQualityTarget {
+  stageId: StageId;
+  bitrateBps: number;
+  maxFps: number;
 }
 
-export interface GetAppIconMessage {
-  type: typeof CTRL_CMD.GET_APP_ICON;
-  packageName: string;
+export interface StreamQualityMessage {
+  cmd: typeof NC_CMD.STREAM_QUALITY;
+  stageId?: StageId;
+  bitrateBps?: number;
+  maxFps?: number;
+  requestKeyFrame?: boolean;
+  preset?: QualityPreset;
+  transportPath?: TransportPath;
+  rttMs?: number;
+  slots?: StreamSlotQualityTarget[];
 }
 
-export interface ResponseAppIconMessage {
-  type: typeof CTRL_CMD.RESPONSE_APP_ICON;
-  packageName: string;
-  icon: string;
+export interface StreamSlotTelemetry {
+  slot: number;
+  encodeFps: number;
+  encodeBitrateBps: number;
+  dcBufferedBytes: number;
+  daemonDrops: number;
+  sendDrops: number;
 }
 
-export interface AvBackpressureStatsMessage {
-  type: typeof CTRL_CMD.AV_BACKPRESSURE_STATS;
-  audioQueueFrames?: number;
-  audioQueueMax?: number;
-  audioDroppedFrames?: number;
-  videoBufferedBytes?: number;
-  currentBitrateBps?: number;
+export interface StreamAudioTelemetry {
+  captured: number;
+  silenceSkipped: number;
+  dropped: number;
+  dcBufferedBytes: number;
+  unsupportedReason?: string;
 }
 
-export interface AudioRouteMessage {
-  type: typeof CTRL_CMD.AUDIO_ROUTE;
-  /** "web" = capture REMOTE_SUBMIX to browser/car; "phone" = release capture to phone speaker/Bluetooth */
-  target: "web" | "phone";
+export interface StreamDeviceTelemetry {
+  thermalStatus: number;
+  wifiFreqMhz?: number;
+  wifiBand?: WifiBand;
+  wifiRssiDbm?: number;
+  wifiLinkMbps?: number;
 }
 
-export interface StopCastingMessage {
-  type: typeof CTRL_CMD.STOP_CASTING;
+export interface StreamTelemetryMessage {
+  cmd: typeof NC_CMD.STREAM_TELEMETRY;
+  slots: StreamSlotTelemetry[];
+  audio: StreamAudioTelemetry;
+  device: StreamDeviceTelemetry;
+}
+
+export interface AudioOutputMessage {
+  cmd: typeof NC_CMD.AUDIO_OUTPUT;
+  route: AudioOutputRoute;
+}
+
+export interface SessionTerminateMessage {
+  cmd: typeof NC_CMD.SESSION_TERMINATE;
   reason?: string;
 }
 
 export type ControlMessage =
-  | TouchEventMessage
-  | KeyCodeMessage
-  | InjectTextMessage
-  | ScreenSwitchMessage
-  | OpenAppMessage
-  | CloseAppMessage
-  | RestartAppMessage
-  | DoubleAppMessage
-  | DisplayChangeMessage
-  | DisplayFullMessage
-  | RequestAllAppsMessage
-  | ResponseAllAppsMessage
-  | GetAppIconMessage
-  | ResponseAppIconMessage
-  | AvBackpressureStatsMessage
-  | BitrateControlMessage
-  | AudioRouteMessage
-  | StopCastingMessage;
+  | InputPointerMessage
+  | InputKeyMessage
+  | InputTextMessage
+  | AppsListReqMessage
+  | AppsListResMessage
+  | AppsIconReqMessage
+  | AppsIconResMessage
+  | SurfaceOpenMessage
+  | SurfaceCloseMessage
+  | SurfaceRelaunchMessage
+  | SurfaceLayoutMessage
+  | SurfaceFullscreenMessage
+  | SurfaceOrientationMessage
+  | DeviceScreenPowerMessage
+  | DeviceScreenPowerAckMessage
+  | StreamQualityMessage
+  | StreamTelemetryMessage
+  | AudioOutputMessage
+  | SessionTerminateMessage;
+
+export type SignalingCmdType =
+  | "session.negotiate"
+  | "session.end"
+  | "device.probe"
+  | "device.readiness"
+  | "network.mismatch";
 
 /**
  * WebSocket signaling envelopes exchanged between Web, Phone, and Durable Object.
@@ -257,37 +318,28 @@ export type SignalingMessage =
   | { type: "ping"; ts?: number }
   | { type: "pong"; ts?: number }
   | {
-      type: "roomJoined";
+      type: "session.joined";
       roomId: string;
       role: PeerRole;
       peerId: string;
       peers: Array<{ role: PeerRole; name: string }>;
     }
-  | { type: "peerJoined"; role: PeerRole; name: string; roomSize: number }
-  | { type: "peerLeft"; role: PeerRole; name: string; roomSize: number }
-  | { type: "web:occupied"; activeName: string }
-  | { type: "web:takeover-request"; requesterName: string }
-  | { type: "web:superseded"; reason: "switched" | "expired" }
+  | { type: "peer.online"; role: PeerRole; name: string; roomSize: number }
+  | { type: "peer.offline"; role: PeerRole; name: string; roomSize: number }
+  | { type: "host.occupied"; activeName: string }
+  | { type: "host.superseded"; reason: "switched" | "expired" }
+  | { type: "offer"; role?: PeerRole; sdp: string }
+  | { type: "answer"; role?: PeerRole; sdp: string }
   | {
-      type: "signal";
-      signalType: "offer" | "answer" | "candidate";
+      type: "candidate";
       role?: PeerRole;
-      sdp?: string;
-      candidate?: string;
+      candidate: string;
       sdpMid?: string | null;
       sdpMLineIndex?: number | null;
     }
   | {
-      type: "cmd";
-      cmdType:
-        | "startOffer"
-        | "stopCasting"
-        | "webSize"
-        | "phoneSize"
-        | "activationStatus"
-        | "activationProbe"
-        | "openPhoneSetting"
-        | "openPhoneSettingResult";
+      type: "command";
+      cmdType: SignalingCmdType;
       role?: PeerRole;
       payload?: Record<string, unknown>;
     }
@@ -306,6 +358,14 @@ export const WS_CLOSE_CODE = {
   REPLACED_BY_SELF: 4003,
   ROOM_UNRECOVERABLE: 4004,
 } as const;
+
+export interface HealthResponse {
+  ok: boolean;
+  service?: string;
+  transportMode: TransportMode;
+  passcodeRequired: boolean;
+  ts?: number;
+}
 
 export interface RoomHealthResponse {
   ok: boolean;

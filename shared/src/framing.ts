@@ -1,336 +1,476 @@
-import type { PacketType } from "./protocol.ts";
-
 /**
- * Binary framing & fragmentation protocol shared across Web and Android.
+ * Native NIO Cast binary wire framing for WebRTC DataChannels (shared across Web and Android).
  *
- * Inner frame (magic 0xAA 0x55, 10-byte header):
- *   [0]    0xAA
- *   [1]    0x55
- *   [2..3] uint16 BE checksum = (version + type + sum(lenBytes[0..3]) + sum(payload)) & 0xFFFF
- *   [4]    uint8  version (= 1)
- *   [5]    uint8  type (0=VIDEO_0, 1=VIDEO_1, 2=VIDEO_2, 20=CONTROL)
- *   [6..9] uint32 BE payload length
- *   [10..] payload bytes
+ * Integrity is guaranteed by DTLS/SCTP (AEAD + CRC32C), so no redundant
+ * application-level checksums or double-envelopes are used.
  *
- * Outer fragment (magic 0xFB, 11-byte header, used over unordered DataChannel):
- *   [0]     0xFB (251)
- *   [1..2]  uint16 BE frameId (wrapping 0..65535)
- *   [3]     uint8  fragTotal (1..255)
- *   [4]     uint8  fragIdx (0..fragTotal-1)
- *   [5..10] uint48 BE ptsUs (microseconds timestamp)
- *   [11..]  fragment slice of an inner frame
+ * Over-the-Air Video Chunk ("NV", 16-byte fixed header on `nc.video.0..2`):
+ *   [0..1]   0x4E 0x56 ("NV")
+ *   [2]      uint8  ((version << 4) | (flags & 0x0F))
+ *                   version = 1; flags: 0x01=KEYFRAME, 0x02=CODEC_CONFIG
+ *   [3]      uint8  slotIndex (0..2)
+ *   [4..5]   uint16 BE frameSeq (per-slot monotonic, 0..65535 wrapping)
+ *   [6..7]   uint16 BE chunkIdx (0..chunkCount-1)
+ *   [8..9]   uint16 BE chunkCount (1..65535)
+ *   [10..15] uint48 BE ptsUs (CLOCK_MONOTONIC microseconds)
+ *   [16..]   raw Annex-B H.264 slice
+ *
+ * Over-the-Air Audio Packet ("NA", 12-byte fixed header on `nc.audio`):
+ *   [0..1]   0x4E 0x41 ("NA")
+ *   [2]      uint8  ((version << 4) | (flags & 0x0F))
+ *                   version = 1; flags: 0x01=SILENCE_RESUME
+ *   [3]      uint8  formatId (0x01=Opus 48kHz stereo 20ms)
+ *   [4..5]   uint16 BE audioSeq (increments only on sent packets)
+ *   [6..11]  uint48 BE ptsUs (CLOCK_MONOTONIC microseconds)
+ *   [12..]   raw RFC-6716 Opus bytes
  */
 
-export const FRAME_MAGIC_0 = 0xaa;
-export const FRAME_MAGIC_1 = 0x55;
-export const FRAME_HEADER_SIZE = 10;
-export const FRAME_VERSION = 1;
+export const WIRE_VERSION = 1;
 
-export const FRAG_MAGIC = 0xfb;
-export const FRAG_HEADER_SIZE = 11;
-/** Safe SCTP DataChannel message size across public TURN/NAT paths */
-export const DEFAULT_MAX_FRAG_PAYLOAD = 14_000;
+export const VIDEO_MAGIC_0 = 0x4e; // 'N'
+export const VIDEO_MAGIC_1 = 0x56; // 'V'
+export const VIDEO_HEADER_SIZE = 16;
 
-export interface InnerPacket {
-  version: number;
-  type: PacketType;
-  data: Uint8Array;
+export const VIDEO_FLAG_KEYFRAME = 0x01;
+export const VIDEO_FLAG_CODEC_CONFIG = 0x02;
+
+/** Optimal chunk size for car-hotspot LAN PR-SCTP DataChannels */
+export const DEFAULT_VIDEO_CHUNK_BYTES = 4_096;
+
+export const AUDIO_MAGIC_0 = 0x4e; // 'N'
+export const AUDIO_MAGIC_1 = 0x41; // 'A'
+export const AUDIO_HEADER_SIZE = 12;
+
+export const AUDIO_FLAG_SILENCE_RESUME = 0x01;
+export const AUDIO_FORMAT_OPUS_48K_STEREO_20MS = 0x01;
+
+export interface EncodeVideoChunksOptions {
+  slotIndex: number;
+  frameSeq: number;
+  ptsUs: number;
+  flags?: number;
+  maxChunkBytes?: number;
 }
 
-export interface ReassembledFrame {
-  payload: Uint8Array;
+export interface ParsedVideoChunk {
+  version: number;
+  flags: number;
+  slotIndex: number;
+  frameSeq: number;
+  chunkIdx: number;
+  chunkCount: number;
   ptsUs: number;
-  frameId: number;
+  payload: Uint8Array;
+}
+
+export interface AssembledVideoFrame {
+  slotIndex: number;
+  frameSeq: number;
+  ptsUs: number;
+  flags: number;
+  isKeyFrame: boolean;
+  isCodecConfig: boolean;
+  payload: Uint8Array;
   gap: boolean;
 }
 
-export function computeChecksum(
-  version: number,
-  type: number,
-  length: number,
-  data: Uint8Array,
-): number {
-  let sum =
-    version +
-    type +
-    ((length >>> 24) & 0xff) +
-    ((length >>> 16) & 0xff) +
-    ((length >>> 8) & 0xff) +
-    (length & 0xff);
-  for (let i = 0; i < data.length; i++) {
-    sum += data[i];
+export interface SlotAssemblerStats {
+  assembled: number;
+  gaps: number;
+  expired: number;
+  droppedStale: number;
+}
+
+export interface SlotFrameAssemblerOptions {
+  slotIndex?: number;
+  fragTtlMs?: number;
+  maxPending?: number;
+}
+
+export interface EncodeAudioPacketOptions {
+  audioSeq: number;
+  ptsUs: number;
+  flags?: number;
+  formatId?: number;
+}
+
+export interface ParsedAudioPacket {
+  version: number;
+  flags: number;
+  isSilenceResume: boolean;
+  formatId: number;
+  audioSeq: number;
+  ptsUs: number;
+  payload: Uint8Array;
+}
+
+/**
+ * Signed 16-bit modular sequence difference `a - b` in [-32768, 32767].
+ * Positive means `a` is ahead of `b`; negative means `a` is behind (stale).
+ */
+export function seqDiff16(a: number, b: number): number {
+  const diff = (a - b) & 0xffff;
+  return diff >= 0x8000 ? diff - 0x10000 : diff;
+}
+
+function writeUint48BE(out: Uint8Array, offset: number, value: number): void {
+  const safe = Math.max(0, Math.floor(value));
+  const hi = Math.floor(safe / 0x1_0000_0000) & 0xffff;
+  const lo = safe >>> 0;
+  out[offset] = (hi >>> 8) & 0xff;
+  out[offset + 1] = hi & 0xff;
+  out[offset + 2] = (lo >>> 24) & 0xff;
+  out[offset + 3] = (lo >>> 16) & 0xff;
+  out[offset + 4] = (lo >>> 8) & 0xff;
+  out[offset + 5] = lo & 0xff;
+}
+
+function readUint48BE(buf: Uint8Array, offset: number): number {
+  return (
+    buf[offset] * 0x100_0000_0000 +
+    buf[offset + 1] * 0x1_0000_0000 +
+    buf[offset + 2] * 0x100_0000 +
+    buf[offset + 3] * 0x1_0000 +
+    buf[offset + 4] * 0x100 +
+    buf[offset + 5]
+  );
+}
+
+/**
+ * Split a raw Annex-B H.264 access unit into 16-byte "NV" video chunks.
+ */
+export function encodeVideoChunks(
+  payload: Uint8Array,
+  options: EncodeVideoChunksOptions,
+): Uint8Array<ArrayBuffer>[] {
+  const maxChunkBytes = options.maxChunkBytes ?? DEFAULT_VIDEO_CHUNK_BYTES;
+  if (!Number.isInteger(maxChunkBytes) || maxChunkBytes <= 0) {
+    throw new Error(`Invalid maxChunkBytes: ${maxChunkBytes}`);
   }
-  return sum & 0xffff;
+  const chunkCount = Math.max(1, Math.ceil(payload.length / maxChunkBytes));
+  if (chunkCount > 0xffff) {
+    throw new Error(`Video frame too large (${chunkCount} > 65535 chunks)`);
+  }
+
+  const verAndFlags =
+    ((WIRE_VERSION & 0x0f) << 4) | ((options.flags ?? 0) & 0x0f);
+  const slotIndex = options.slotIndex & 0xff;
+  const frameSeq = options.frameSeq & 0xffff;
+  const chunks: Uint8Array<ArrayBuffer>[] = new Array(chunkCount);
+
+  for (let idx = 0; idx < chunkCount; idx++) {
+    const start = idx * maxChunkBytes;
+    const end = Math.min(payload.length, start + maxChunkBytes);
+    const slice = payload.subarray(start, end);
+    const out = new Uint8Array(VIDEO_HEADER_SIZE + slice.length);
+
+    out[0] = VIDEO_MAGIC_0;
+    out[1] = VIDEO_MAGIC_1;
+    out[2] = verAndFlags;
+    out[3] = slotIndex;
+    out[4] = (frameSeq >>> 8) & 0xff;
+    out[5] = frameSeq & 0xff;
+    out[6] = (idx >>> 8) & 0xff;
+    out[7] = idx & 0xff;
+    out[8] = (chunkCount >>> 8) & 0xff;
+    out[9] = chunkCount & 0xff;
+    writeUint48BE(out, 10, options.ptsUs);
+    out.set(slice, VIDEO_HEADER_SIZE);
+
+    chunks[idx] = out;
+  }
+
+  return chunks;
 }
 
-export function encodeInnerPacket(
-  type: PacketType,
-  data: Uint8Array,
-  version: number = FRAME_VERSION,
-): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(FRAME_HEADER_SIZE + data.length);
-  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
-  const checksum = computeChecksum(version, type, data.length, data);
-
-  out[0] = FRAME_MAGIC_0;
-  out[1] = FRAME_MAGIC_1;
-  view.setUint16(2, checksum, false);
-  out[4] = version;
-  out[5] = type;
-  view.setUint32(6, data.length, false);
-  out.set(data, FRAME_HEADER_SIZE);
-  return out;
-}
-
-export function parseSingleInnerPacket(buf: Uint8Array): InnerPacket | null {
+/**
+ * Parse a single 16-byte "NV" video chunk without copying its payload slice.
+ */
+export function parseVideoChunk(buf: Uint8Array): ParsedVideoChunk | null {
   if (
-    buf.length < FRAME_HEADER_SIZE ||
-    buf[0] !== FRAME_MAGIC_0 ||
-    buf[1] !== FRAME_MAGIC_1
+    buf.length < VIDEO_HEADER_SIZE ||
+    buf[0] !== VIDEO_MAGIC_0 ||
+    buf[1] !== VIDEO_MAGIC_1
   ) {
     return null;
   }
-  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  const checksum = view.getUint16(2, false);
-  const version = buf[4];
-  const type = buf[5] as PacketType;
-  const length = view.getUint32(6, false);
-  if (buf.length < FRAME_HEADER_SIZE + length) {
+  const version = (buf[2] >>> 4) & 0x0f;
+  if (version !== WIRE_VERSION) {
     return null;
   }
-  const payload = buf.subarray(FRAME_HEADER_SIZE, FRAME_HEADER_SIZE + length);
-  if (computeChecksum(version, type, length, payload) !== checksum) {
+  const flags = buf[2] & 0x0f;
+  const slotIndex = buf[3];
+  const frameSeq = (buf[4] << 8) | buf[5];
+  const chunkIdx = (buf[6] << 8) | buf[7];
+  const chunkCount = (buf[8] << 8) | buf[9];
+  if (chunkCount === 0 || chunkIdx >= chunkCount) {
     return null;
   }
-  return { version, type, data: payload };
+  const ptsUs = readUint48BE(buf, 10);
+  const payload = buf.subarray(VIDEO_HEADER_SIZE);
+
+  return {
+    version,
+    flags,
+    slotIndex,
+    frameSeq,
+    chunkIdx,
+    chunkCount,
+    ptsUs,
+    payload,
+  };
 }
 
-/**
- * Stateful stream parser for ordered channels (e.g. controlChannel) where packets
- * may arrive concatenated or split across chunks.
- */
-export class StreamPacketParser {
-  private buffer: Uint8Array = new Uint8Array(0);
-
-  push(chunk: Uint8Array): InnerPacket[] {
-    if (chunk.length === 0) return [];
-    const merged = new Uint8Array(this.buffer.length + chunk.length);
-    merged.set(this.buffer, 0);
-    merged.set(chunk, this.buffer.length);
-    this.buffer = merged;
-
-    const packets: InnerPacket[] = [];
-    while (this.buffer.length >= FRAME_HEADER_SIZE) {
-      const headerIdx = this.findMagic(this.buffer);
-      if (headerIdx === -1) {
-        this.buffer = new Uint8Array(0);
-        break;
-      }
-      if (this.buffer.length < headerIdx + FRAME_HEADER_SIZE) {
-        if (headerIdx > 0) {
-          this.buffer = this.buffer.slice(headerIdx);
-        }
-        break;
-      }
-      const view = new DataView(
-        this.buffer.buffer,
-        this.buffer.byteOffset + headerIdx,
-        FRAME_HEADER_SIZE,
-      );
-      const checksum = view.getUint16(2, false);
-      const version = this.buffer[headerIdx + 4];
-      const type = this.buffer[headerIdx + 5] as PacketType;
-      const length = view.getUint32(6, false);
-      const end = headerIdx + FRAME_HEADER_SIZE + length;
-      if (this.buffer.length < end) {
-        if (headerIdx > 0) {
-          this.buffer = this.buffer.slice(headerIdx);
-        }
-        break;
-      }
-      const payload = this.buffer.slice(headerIdx + FRAME_HEADER_SIZE, end);
-      if (computeChecksum(version, type, length, payload) !== checksum) {
-        // Corrupt header/checksum: advance past magic and resync
-        this.buffer = this.buffer.slice(headerIdx + 2);
-        continue;
-      }
-      packets.push({ version, type, data: payload });
-      this.buffer = this.buffer.slice(end);
-    }
-    return packets;
-  }
-
-  reset(): void {
-    this.buffer = new Uint8Array(0);
-  }
-
-  private findMagic(buf: Uint8Array): number {
-    for (let i = 0; i < buf.length - 1; i++) {
-      if (buf[i] === FRAME_MAGIC_0 && buf[i + 1] === FRAME_MAGIC_1) {
-        return i;
-      }
-    }
-    return -1;
-  }
-}
-
-/**
- * Split an encoded inner packet into 0xFB fragments for unordered WebRTC DataChannel.
- */
-export function fragmentFrame(
-  innerPacket: Uint8Array,
-  frameId: number,
-  ptsUs: number,
-  maxPayloadSize: number = DEFAULT_MAX_FRAG_PAYLOAD,
-): Uint8Array[] {
-  const safePts = Math.max(0, Math.floor(ptsUs));
-  const total = Math.max(1, Math.ceil(innerPacket.length / maxPayloadSize));
-  if (total > 255) {
-    throw new Error(`Frame too large to fragment (${total} > 255 chunks)`);
-  }
-  const id = frameId & 0xffff;
-  const fragments: Uint8Array[] = [];
-
-  for (let idx = 0; idx < total; idx++) {
-    const start = idx * maxPayloadSize;
-    const end = Math.min(innerPacket.length, start + maxPayloadSize);
-    const slice = innerPacket.subarray(start, end);
-    const out = new Uint8Array(FRAG_HEADER_SIZE + slice.length);
-    out[0] = FRAG_MAGIC;
-    out[1] = (id >>> 8) & 0xff;
-    out[2] = id & 0xff;
-    out[3] = total;
-    out[4] = idx;
-    // Write 48-bit big-endian ptsUs
-    const hi = Math.floor(safePts / 0x1_0000_0000);
-    const lo = safePts >>> 0;
-    out[5] = (hi >>> 8) & 0xff;
-    out[6] = hi & 0xff;
-    out[7] = (lo >>> 24) & 0xff;
-    out[8] = (lo >>> 16) & 0xff;
-    out[9] = (lo >>> 8) & 0xff;
-    out[10] = lo & 0xff;
-    out.set(slice, FRAG_HEADER_SIZE);
-    fragments.push(out);
-  }
-  return fragments;
-}
-
-interface PendingEntry {
-  fragTotal: number;
+interface PendingVideoEntry {
+  slotIndex: number;
+  flags: number;
+  chunkCount: number;
   ptsUs: number;
   parts: Array<Uint8Array | null>;
   received: number;
+  totalBytes: number;
   ts: number;
 }
 
 /**
- * Reassembles 0xFB fragments arriving over an unordered/unreliable DataChannel.
- * Detects sequence gaps so the WebCodecs decoder can skip directly to the next IDR frame.
+ * Per-slot "NV" video frame reassembler.
+ *
+ * Features:
+ * - Signed 16-bit sequence wrap-around (`seqDiff16`) rejecting stale/replayed frames
+ * - Zero-copy fast path for single-chunk frames (`chunkCount === 1`)
+ * - 16-bit chunk count support (>255 chunks)
+ * - TTL and bounded-capacity eviction for incomplete frames
+ * - Per-interval telemetry via `consumeStats()`
  */
-export class FrameReassembler {
-  private pending = new Map<number, PendingEntry>();
-  private lastDeliveredId = -1;
+export class SlotFrameAssembler {
+  private readonly pending = new Map<number, PendingVideoEntry>();
+  private readonly expectedSlotIndex?: number;
   private readonly fragTtlMs: number;
   private readonly maxPending: number;
+  private lastDeliveredSeq = -1;
 
-  constructor(fragTtlMs = 1000, maxPending = 64) {
-    this.fragTtlMs = fragTtlMs;
-    this.maxPending = maxPending;
+  private stats: SlotAssemblerStats = {
+    assembled: 0,
+    gaps: 0,
+    expired: 0,
+    droppedStale: 0,
+  };
+
+  constructor(options: SlotFrameAssemblerOptions = {}) {
+    this.expectedSlotIndex = options.slotIndex;
+    this.fragTtlMs = options.fragTtlMs ?? 400;
+    this.maxPending = options.maxPending ?? 32;
   }
 
-  push(chunk: Uint8Array, nowMs: number = Date.now()): ReassembledFrame | null {
-    if (chunk.length < FRAG_HEADER_SIZE || chunk[0] !== FRAG_MAGIC) {
+  push(chunk: Uint8Array, nowMs: number = Date.now()): AssembledVideoFrame | null {
+    const parsed = parseVideoChunk(chunk);
+    if (!parsed) {
       return null;
     }
-    const frameId = (chunk[1] << 8) | chunk[2];
-    const fragTotal = chunk[3];
-    const fragIdx = chunk[4];
-    if (fragTotal <= 0 || fragIdx >= fragTotal) {
+    if (
+      this.expectedSlotIndex !== undefined &&
+      parsed.slotIndex !== this.expectedSlotIndex
+    ) {
       return null;
     }
 
-    const ptsUs =
-      chunk[5] * 0x100_0000_0000 +
-      chunk[6] * 0x1_0000_0000 +
-      chunk[7] * 0x100_0000 +
-      chunk[8] * 0x1_0000 +
-      chunk[9] * 0x100 +
-      chunk[10];
-    const body = chunk.subarray(FRAG_HEADER_SIZE);
-
-    if (fragTotal === 1) {
-      return this.deliver(frameId, ptsUs, body);
+    if (this.lastDeliveredSeq !== -1) {
+      const diff = seqDiff16(parsed.frameSeq, this.lastDeliveredSeq);
+      if (diff <= 0) {
+        this.stats.droppedStale += 1;
+        return null;
+      }
     }
 
-    let entry = this.pending.get(frameId);
+    // Zero-copy fast path for single-chunk frames
+    if (parsed.chunkCount === 1) {
+      this.pending.delete(parsed.frameSeq);
+      const frame = this.deliver(
+        parsed.frameSeq,
+        parsed.slotIndex,
+        parsed.ptsUs,
+        parsed.flags,
+        parsed.payload,
+      );
+      this.cleanup(nowMs);
+      return frame;
+    }
+
+    let entry = this.pending.get(parsed.frameSeq);
     if (!entry) {
       entry = {
-        fragTotal,
-        ptsUs,
-        parts: new Array<Uint8Array | null>(fragTotal).fill(null),
+        slotIndex: parsed.slotIndex,
+        flags: parsed.flags,
+        chunkCount: parsed.chunkCount,
+        ptsUs: parsed.ptsUs,
+        parts: new Array<Uint8Array | null>(parsed.chunkCount).fill(null),
         received: 0,
+        totalBytes: 0,
         ts: nowMs,
       };
-      this.pending.set(frameId, entry);
+      this.pending.set(parsed.frameSeq, entry);
+    } else if (entry.chunkCount !== parsed.chunkCount) {
+      return null;
     }
 
-    if (entry.parts[fragIdx] === null) {
-      entry.parts[fragIdx] = body;
+    if (entry.parts[parsed.chunkIdx] === null) {
+      entry.parts[parsed.chunkIdx] = parsed.payload;
       entry.received += 1;
+      entry.totalBytes += parsed.payload.length;
+      entry.flags |= parsed.flags;
+    }
+
+    if (entry.received === entry.chunkCount) {
+      this.pending.delete(parsed.frameSeq);
+      const merged = new Uint8Array(entry.totalBytes);
+      let offset = 0;
+      for (let i = 0; i < entry.parts.length; i++) {
+        const part = entry.parts[i]!;
+        merged.set(part, offset);
+        offset += part.length;
+      }
+      const frame = this.deliver(
+        parsed.frameSeq,
+        entry.slotIndex,
+        entry.ptsUs,
+        entry.flags,
+        merged,
+      );
+      this.cleanup(nowMs);
+      return frame;
     }
 
     this.cleanup(nowMs);
-
-    if (entry.received === entry.fragTotal) {
-      this.pending.delete(frameId);
-      let totalBytes = 0;
-      for (const part of entry.parts) {
-        totalBytes += part!.length;
-      }
-      const merged = new Uint8Array(totalBytes);
-      let offset = 0;
-      for (const part of entry.parts) {
-        merged.set(part!, offset);
-        offset += part!.length;
-      }
-      return this.deliver(frameId, entry.ptsUs, merged);
-    }
-
     return null;
+  }
+
+  consumeStats(): SlotAssemblerStats {
+    const snapshot: SlotAssemblerStats = {
+      assembled: this.stats.assembled,
+      gaps: this.stats.gaps,
+      expired: this.stats.expired,
+      droppedStale: this.stats.droppedStale,
+    };
+    this.stats.assembled = 0;
+    this.stats.gaps = 0;
+    this.stats.expired = 0;
+    this.stats.droppedStale = 0;
+    return snapshot;
   }
 
   reset(): void {
     this.pending.clear();
-    this.lastDeliveredId = -1;
+    this.lastDeliveredSeq = -1;
+    this.stats.assembled = 0;
+    this.stats.gaps = 0;
+    this.stats.expired = 0;
+    this.stats.droppedStale = 0;
   }
 
   private deliver(
-    frameId: number,
+    frameSeq: number,
+    slotIndex: number,
     ptsUs: number,
+    flags: number,
     payload: Uint8Array,
-  ): ReassembledFrame {
+  ): AssembledVideoFrame {
     let gap = false;
-    if (this.lastDeliveredId !== -1) {
-      const expected = (this.lastDeliveredId + 1) & 0xffff;
-      if (frameId !== expected) {
+    if (this.lastDeliveredSeq !== -1) {
+      const diff = seqDiff16(frameSeq, this.lastDeliveredSeq);
+      if (diff > 1) {
         gap = true;
+        this.stats.gaps += 1;
       }
     }
-    this.lastDeliveredId = frameId;
-    return { payload, ptsUs, frameId, gap };
+    this.lastDeliveredSeq = frameSeq;
+    this.stats.assembled += 1;
+
+    // Any older incomplete frames can no longer be delivered once frameSeq has advanced
+    for (const pendingSeq of this.pending.keys()) {
+      if (seqDiff16(pendingSeq, frameSeq) <= 0) {
+        this.pending.delete(pendingSeq);
+        this.stats.expired += 1;
+      }
+    }
+
+    return {
+      slotIndex,
+      frameSeq,
+      ptsUs,
+      flags,
+      isKeyFrame: (flags & VIDEO_FLAG_KEYFRAME) !== 0,
+      isCodecConfig: (flags & VIDEO_FLAG_CODEC_CONFIG) !== 0,
+      payload,
+      gap,
+    };
   }
 
   private cleanup(nowMs: number): void {
-    for (const [id, entry] of this.pending) {
+    for (const [seq, entry] of this.pending) {
       if (nowMs - entry.ts > this.fragTtlMs) {
-        this.pending.delete(id);
+        this.pending.delete(seq);
+        this.stats.expired += 1;
       }
     }
     while (this.pending.size > this.maxPending) {
       const oldestKey = this.pending.keys().next().value;
       if (oldestKey === undefined) break;
       this.pending.delete(oldestKey);
+      this.stats.expired += 1;
     }
   }
+}
+
+/**
+ * Encode a raw RFC-6716 Opus packet with the 12-byte "NA" header.
+ */
+export function encodeAudioPacket(
+  opusPayload: Uint8Array,
+  options: EncodeAudioPacketOptions,
+): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(AUDIO_HEADER_SIZE + opusPayload.length);
+  const seq = options.audioSeq & 0xffff;
+
+  out[0] = AUDIO_MAGIC_0;
+  out[1] = AUDIO_MAGIC_1;
+  out[2] = ((WIRE_VERSION & 0x0f) << 4) | ((options.flags ?? 0) & 0x0f);
+  out[3] = (options.formatId ?? AUDIO_FORMAT_OPUS_48K_STEREO_20MS) & 0xff;
+  out[4] = (seq >>> 8) & 0xff;
+  out[5] = seq & 0xff;
+  writeUint48BE(out, 6, options.ptsUs);
+  out.set(opusPayload, AUDIO_HEADER_SIZE);
+
+  return out;
+}
+
+/**
+ * Parse a 12-byte "NA" audio packet without copying its Opus payload slice.
+ */
+export function parseAudioPacket(buf: Uint8Array): ParsedAudioPacket | null {
+  if (
+    buf.length < AUDIO_HEADER_SIZE ||
+    buf[0] !== AUDIO_MAGIC_0 ||
+    buf[1] !== AUDIO_MAGIC_1
+  ) {
+    return null;
+  }
+  const version = (buf[2] >>> 4) & 0x0f;
+  if (version !== WIRE_VERSION) {
+    return null;
+  }
+  const flags = buf[2] & 0x0f;
+  const formatId = buf[3];
+  const audioSeq = (buf[4] << 8) | buf[5];
+  const ptsUs = readUint48BE(buf, 6);
+  const payload = buf.subarray(AUDIO_HEADER_SIZE);
+
+  return {
+    version,
+    flags,
+    isSilenceResume: (flags & AUDIO_FLAG_SILENCE_RESUME) !== 0,
+    formatId,
+    audioSeq,
+    ptsUs,
+    payload,
+  };
 }

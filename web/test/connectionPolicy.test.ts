@@ -4,31 +4,33 @@ import {
   evaluateDataPlaneRecovery,
   FAILED_REBUILD_DELAY_MS,
   formatCastStatusText,
+  formatNetworkMismatchGuidance,
+  HOTSPOT_CONNECT_WATCHDOG_MS,
+  isLanDirectPath,
   LAN_DISCONNECTED_REBUILD_DELAY_MS,
   MAX_CONSECUTIVE_REBUILDS,
-  PUBLIC_DISCONNECTED_REBUILD_DELAY_MS,
-  shouldIgnoreSignalingPeerLeft,
+  shouldIgnoreSignalingPeerOffline,
   UNRECOVERABLE_DISCONNECTED_MS,
   UNRECOVERABLE_FAILED_OFFLINE_MS,
 } from "../src/core/connectionPolicy.ts";
 
-test("shouldIgnoreSignalingPeerLeft protects active WebRTC sessions from signaling churn", () => {
+test("shouldIgnoreSignalingPeerOffline protects active hotspot WebRTC sessions from cloud signaling churn", () => {
   assert.equal(
-    shouldIgnoreSignalingPeerLeft({
+    shouldIgnoreSignalingPeerOffline({
       inCastView: true,
       dataPlaneSessionActive: true,
     }),
     true,
   );
   assert.equal(
-    shouldIgnoreSignalingPeerLeft({
+    shouldIgnoreSignalingPeerOffline({
       inCastView: false,
       dataPlaneSessionActive: true,
     }),
     false,
   );
   assert.equal(
-    shouldIgnoreSignalingPeerLeft({
+    shouldIgnoreSignalingPeerOffline({
       inCastView: true,
       dataPlaneSessionActive: false,
     }),
@@ -36,10 +38,18 @@ test("shouldIgnoreSignalingPeerLeft protects active WebRTC sessions from signali
   );
 });
 
-test("LAN disconnected while public signaling is offline waits for local ICE recovery instead of destroying PC", () => {
+test("isLanDirectPath classifies hotspot LAN UDP/TCP/PRFLX paths", () => {
+  assert.equal(isLanDirectPath("lan-udp"), true);
+  assert.equal(isLanDirectPath("lan-tcp"), true);
+  assert.equal(isLanDirectPath("lan-prflx"), true);
+  assert.equal(isLanDirectPath("unknown"), false);
+  assert.equal(HOTSPOT_CONNECT_WATCHDOG_MS, 10_000);
+});
+
+test("hotspot LAN disconnected while cloud signaling is offline waits for local ICE recovery instead of destroying PC", () => {
   const decision = evaluateDataPlaneRecovery({
     severity: "disconnected",
-    transportPath: "host",
+    transportPath: "lan-udp",
     canRenegotiate: false,
     rebuildAttempts: 0,
   });
@@ -51,36 +61,35 @@ test("LAN disconnected while public signaling is offline waits for local ICE rec
   });
 });
 
-test("LAN disconnected with signaling online waits longer than public path before rebuilding", () => {
-  const lan = evaluateDataPlaneRecovery({
+test("hotspot LAN disconnected with signaling online waits LAN grace window before rebuilding", () => {
+  const udpDecision = evaluateDataPlaneRecovery({
     severity: "disconnected",
-    transportPath: "host",
+    transportPath: "lan-udp",
     canRenegotiate: true,
     rebuildAttempts: 0,
   });
-  const pub = evaluateDataPlaneRecovery({
+  const tcpDecision = evaluateDataPlaneRecovery({
     severity: "disconnected",
-    transportPath: "relay",
+    transportPath: "lan-tcp",
     canRenegotiate: true,
     rebuildAttempts: 0,
   });
 
-  assert.deepEqual(lan, {
+  assert.deepEqual(udpDecision, {
     kind: "rebuild",
     delayMs: LAN_DISCONNECTED_REBUILD_DELAY_MS,
   });
-  assert.deepEqual(pub, {
+  assert.deepEqual(tcpDecision, {
     kind: "rebuild",
-    delayMs: PUBLIC_DISCONNECTED_REBUILD_DELAY_MS,
+    delayMs: LAN_DISCONNECTED_REBUILD_DELAY_MS,
   });
-  assert.ok(LAN_DISCONNECTED_REBUILD_DELAY_MS > PUBLIC_DISCONNECTED_REBUILD_DELAY_MS);
 });
 
 test("Hard failure rebuilds when signaling is online, waits briefly offline, and exits once retries are exhausted", () => {
   assert.deepEqual(
     evaluateDataPlaneRecovery({
       severity: "failed",
-      transportPath: "host",
+      transportPath: "lan-udp",
       canRenegotiate: true,
       rebuildAttempts: 0,
     }),
@@ -90,7 +99,7 @@ test("Hard failure rebuilds when signaling is online, waits briefly offline, and
   assert.deepEqual(
     evaluateDataPlaneRecovery({
       severity: "channel_closed",
-      transportPath: "host",
+      transportPath: "lan-prflx",
       canRenegotiate: false,
       rebuildAttempts: 0,
     }),
@@ -103,30 +112,63 @@ test("Hard failure rebuilds when signaling is online, waits briefly offline, and
 
   const exhausted = evaluateDataPlaneRecovery({
     severity: "failed",
-    transportPath: "host",
+    transportPath: "lan-udp",
     canRenegotiate: true,
     rebuildAttempts: MAX_CONSECUTIVE_REBUILDS,
   });
   assert.equal(exhausted.kind, "fatal");
 });
 
-test("formatCastStatusText keeps LAN direct indicator green even when public signaling is offline", () => {
+test("formatCastStatusText renders hotspot-only LAN status across UDP/TCP/offline signaling states", () => {
   const lanOffline = formatCastStatusText({
     connectionState: "connected",
-    transportPath: "host",
+    transportPath: "lan-udp",
     signalingConnected: false,
     phoneOnline: false,
   });
   assert.equal(lanOffline.indicator, "online");
-  assert.match(lanOffline.text, /LAN 直连/);
-  assert.match(lanOffline.text, /公网离线/);
+  assert.match(lanOffline.text, /热点 LAN 直连/);
+  assert.match(lanOffline.text, /信令离线/);
 
   const lanOnline = formatCastStatusText({
     connectionState: "connected",
-    transportPath: "host",
+    transportPath: "lan-udp",
     signalingConnected: true,
     phoneOnline: true,
   });
   assert.equal(lanOnline.indicator, "online");
-  assert.equal(lanOnline.text, "LAN 直连投屏中");
+  assert.equal(lanOnline.text, "热点 LAN 直连投屏中");
+
+  const lanTcp = formatCastStatusText({
+    connectionState: "connected",
+    transportPath: "lan-tcp",
+    signalingConnected: true,
+    phoneOnline: true,
+  });
+  assert.equal(lanTcp.indicator, "online");
+  assert.match(lanTcp.text, /TCP/);
+});
+
+test("formatNetworkMismatchGuidance produces actionable Chinese copy for all 4 mismatch reasons", () => {
+  const noWifi = formatNetworkMismatchGuidance({ reason: "no_wifi" });
+  assert.match(noWifi.title, /未连接/);
+  assert.match(noWifi.actionHint, /5 GHz/);
+
+  const subnet = formatNetworkMismatchGuidance({
+    reason: "subnet_mismatch",
+    phoneWifiIp: "192.168.1.25",
+    carHostIp: "192.168.43.1",
+  });
+  assert.match(subnet.title, /不在同一/);
+  assert.match(subnet.detail, /不同子网/);
+  assert.match(subnet.detail, /192\.168\.1\.25/);
+  assert.match(subnet.detail, /192\.168\.43\.1/);
+
+  const mdns = formatNetworkMismatchGuidance({ reason: "mdns_masked" });
+  assert.match(mdns.title, /mDNS/);
+  assert.match(mdns.actionHint, /授权局域网直连/);
+
+  const blocked = formatNetworkMismatchGuidance({ reason: "lan_blocked" });
+  assert.match(blocked.title, /受阻/);
+  assert.match(blocked.actionHint, /VPN/);
 });

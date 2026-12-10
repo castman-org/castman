@@ -34,7 +34,7 @@ data class WirelessPairingUiState(
  *   2. Immediately pops a heads-up notification with a RemoteInput inline reply box so the
  *      user can type the 6-digit pairing code WITHOUT leaving the system pairing dialog.
  *   3. Completes SPAKE2 TLSv1.3 pairing, auto-discovers `_adb-tls-connect._tcp`, and launches
- *      `CastDaemon` in one seamless step.
+ *      `DisplayHostDaemon` in one seamless step.
  */
 class WirelessPairingService : Service() {
 
@@ -202,6 +202,13 @@ class WirelessPairingService : Service() {
     private fun stopScanning() {
         pairingMdns?.stop()
         pairingMdns = null
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "WirelessPairingService FGS timeout (startId=$startId, fgsType=$fgsType); stopping")
+        stopScanning()
+        _state.value = WirelessPairingUiState(message = "无线调试配对监听已超时停止，请重新点击开始配对")
+        stopSelf()
     }
 
     override fun onDestroy() {

@@ -17,7 +17,7 @@ import android.view.MotionEvent
 import android.view.Surface
 
 /**
- * Reflection bridge for Android hidden/system APIs executed inside CastDaemon
+ * Reflection bridge for Android hidden/system APIs executed inside DisplayHostDaemon
  * under shell privileges (UID 2000 via built-in Wireless Debugging or local ADB tcpip 5555).
  * Supports Android 8 through Android 17 (API 37).
  */
@@ -191,7 +191,7 @@ object HiddenApi {
     /**
      * Mirrors physical main display (displayId = 0) onto the MediaCodec input Surface.
      * On Android 11..17 uses `DisplayManager.createVirtualDisplay(name, w, h, displayIdToMirror, surface)`
-     * (same API used by scrcpy 2.4+/3.x after SurfaceControl.createDisplay was removed in Android 14).
+     * after SurfaceControl.createDisplay was removed in Android 14.
      */
     fun createMainScreenMirrorVirtualDisplay(
         name: String,
@@ -782,6 +782,72 @@ object HiddenApi {
         }
     }
 
+    /**
+     * Adds [packageName] to the system Doze power-save whitelist using UID-2000 shell privileges
+     * via `IDeviceIdleController.addPowerSaveWhitelistApp`, falling back to `dumpsys deviceidle`.
+     */
+    fun addPowerSaveWhitelistApp(packageName: String): Boolean {
+        val binderOk = runCatching {
+            val smClass = Class.forName("android.os.ServiceManager")
+            val binder = smClass.getMethod("getService", String::class.java)
+                .invoke(null, "deviceidle") as? IBinder ?: return@runCatching false
+            val stubClass = Class.forName("android.os.IDeviceIdleController\$Stub")
+            val controller = stubClass.getMethod("asInterface", IBinder::class.java)
+                .invoke(null, binder) ?: return@runCatching false
+            controller.javaClass.getMethod("addPowerSaveWhitelistApp", String::class.java)
+                .invoke(controller, packageName)
+            Log.i(TAG, "Whitelisted $packageName in Doze via IDeviceIdleController")
+            true
+        }.getOrElse { t ->
+            Log.w(TAG, "IDeviceIdleController whitelist failed: ${t.cause?.message ?: t.message}")
+            false
+        }
+        if (binderOk) return true
+        return runCatching {
+            val proc = Runtime.getRuntime().exec(
+                arrayOf("dumpsys", "deviceidle", "whitelist", "+$packageName"),
+            )
+            val code = proc.waitFor()
+            Log.i(TAG, "Whitelisted $packageName via dumpsys deviceidle (exit=$code)")
+            code == 0
+        }.getOrElse { t ->
+            Log.w(TAG, "dumpsys deviceidle whitelist failed: ${t.message}")
+            false
+        }
+    }
+
+    /**
+     * Acquires a session-scoped `PARTIAL_WAKE_LOCK` inside DisplayHostDaemon (UID 2000)
+     * so physical screen-off never throttles MediaCodec encoding.
+     */
+    fun acquireShellPartialWakeLock(
+        tag: String = "niocast:daemon_wakelock",
+        timeoutMs: Long = 12 * 60 * 60 * 1000L,
+    ): android.os.PowerManager.WakeLock? {
+        return runCatching {
+            val pm = getShellContext()?.getSystemService(android.os.PowerManager::class.java)
+                ?: return@runCatching null
+            val wl = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, tag)
+            wl.setReferenceCounted(false)
+            wl.acquire(timeoutMs)
+            Log.i(TAG, "Acquired UID-2000 PARTIAL_WAKE_LOCK ($tag)")
+            wl
+        }.getOrElse { t ->
+            Log.w(TAG, "acquireShellPartialWakeLock failed: ${t.cause?.message ?: t.message}")
+            null
+        }
+    }
+
+    fun releaseShellWakeLock(wakeLock: android.os.PowerManager.WakeLock?) {
+        if (wakeLock == null) return
+        runCatching {
+            if (wakeLock.isHeld) {
+                wakeLock.release()
+                Log.i(TAG, "Released UID-2000 PARTIAL_WAKE_LOCK")
+            }
+        }
+    }
+
     fun getShellContext(): android.content.Context? = getSystemContext()
 
     private fun getSystemContext(): android.content.Context? {
@@ -791,7 +857,7 @@ object HiddenApi {
                 ?: atClass.getMethod("systemMain").invoke(null)
             val base = atClass.getMethod("getSystemContext").invoke(at) as? android.content.Context
                 ?: return null
-            // CastDaemon runs under UID 2000 (shell), so packageName/opPackageName/AttributionSource
+            // DisplayHostDaemon runs under UID 2000 (shell), so packageName/opPackageName/AttributionSource
             // MUST be "com.android.shell" to satisfy DisplayManager & AudioRecord UID checks.
             object : android.content.ContextWrapper(base) {
                 override fun getPackageName(): String = "com.android.shell"

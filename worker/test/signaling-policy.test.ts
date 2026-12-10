@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  isRelayableSignalingMessage,
   isSameClientReconnect,
-  shouldNotifyPeerLeft,
+  shouldNotifyPeerOffline,
 } from "../src/signaling-policy.ts";
 
 test("isSameClientReconnect allows seamless reconnect for identical web clientId", () => {
@@ -30,24 +31,44 @@ test("isSameClientReconnect allows seamless reconnect for identical web clientId
   );
 });
 
-test("shouldNotifyPeerLeft suppresses peerLeft when same role still has an active socket", () => {
+test("shouldNotifyPeerOffline suppresses peer.offline when same role still has an active socket", () => {
   assert.equal(
-    shouldNotifyPeerLeft("phone", [
+    shouldNotifyPeerOffline("phone", [
       { role: "web", clientId: "w1" },
       { role: "phone" },
     ]),
     false,
   );
   assert.equal(
-    shouldNotifyPeerLeft("phone", [{ role: "web", clientId: "w1" }]),
+    shouldNotifyPeerOffline("phone", [{ role: "web", clientId: "w1" }]),
     true,
   );
   assert.equal(
-    shouldNotifyPeerLeft("web", [
+    shouldNotifyPeerOffline("web", [
       { role: "web", clientId: "w1" },
       { role: "phone" },
     ]),
     false,
   );
-  assert.equal(shouldNotifyPeerLeft("web", [{ role: "phone" }]), true);
+  assert.equal(shouldNotifyPeerOffline("web", [{ role: "phone" }]), true);
+});
+
+test("isRelayableSignalingMessage accepts only offer, answer, candidate, and command", () => {
+  assert.equal(isRelayableSignalingMessage({ type: "offer" }), true);
+  assert.equal(isRelayableSignalingMessage({ type: "answer" }), true);
+  assert.equal(isRelayableSignalingMessage({ type: "candidate" }), true);
+  assert.equal(isRelayableSignalingMessage({ type: "command" }), true);
+
+  assert.equal(isRelayableSignalingMessage({ type: "ping" }), false);
+  assert.equal(isRelayableSignalingMessage({ type: "pong" }), false);
+  assert.equal(isRelayableSignalingMessage({ type: "session.joined" }), false);
+  assert.equal(isRelayableSignalingMessage({ type: "host.occupied" }), false);
+  assert.equal(isRelayableSignalingMessage({ type: "host.superseded" }), false);
+  assert.equal(
+    isRelayableSignalingMessage({ type: "web:takeover-request" }),
+    false,
+  );
+  assert.equal(isRelayableSignalingMessage({ type: "signal" }), false);
+  assert.equal(isRelayableSignalingMessage({ type: "cmd" }), false);
+  assert.equal(isRelayableSignalingMessage(null), false);
 });

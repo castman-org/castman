@@ -16,7 +16,7 @@ const GRANT_TTL_MS = 5 * 60 * 1000;
 /**
  * One Durable Object per 6-digit pairing code.
  * Handles QR / room-code handshake between car browser and Android phone
- * across public internet without an external database.
+ * for hotspot-LAN WebRTC casting sessions without an external database.
  */
 export class PairingGrant extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {

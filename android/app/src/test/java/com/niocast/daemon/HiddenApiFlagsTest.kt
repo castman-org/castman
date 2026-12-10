@@ -48,7 +48,8 @@ class HiddenApiFlagsTest {
         val apkPath = "/data/app/~~abc==/com.niocast.cloud-xyz==/base.apk"
         val cmd = PrivilegeManager.buildDaemonLaunchCommandForApk(apkPath)
 
-        assertFalse(cmd.contains("com.niocast.daemon.CastDaemon"))
+        assertFalse(cmd.contains("com.niocast.daemon.DisplayHostDaemon"))
+        assertTrue(cmd.contains("S=DisplayHostDaemon"))
         assertTrue(cmd.contains("pkill -f"))
         assertTrue(cmd.contains("CLASSPATH=\"$apkPath\""))
         assertTrue(cmd.contains("exec app_process /"))

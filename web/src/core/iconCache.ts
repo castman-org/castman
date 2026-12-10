@@ -1,6 +1,6 @@
 /**
  * Lightweight IndexedDB cache for Android app icons (base64 data URLs)
- * to avoid re-transmitting icons over public TURN links on every session.
+ * to avoid re-transmitting icons across hotspot casting sessions.
  */
 const DB_NAME = "niocast_icons";
 const STORE_NAME = "icons";

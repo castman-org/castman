@@ -1,44 +1,175 @@
 import {
-  CTRL_CMD,
-  encodeInnerPacket,
-  FrameReassembler,
-  PACKET_TYPE,
-  parseSingleInnerPacket,
-  StreamPacketParser,
+  DATA_CHANNELS,
+  NC_CMD,
+  SlotFrameAssembler,
+  STAGE_IDS,
   type ControlMessage,
-  type IceServersResponse,
+  type NetworkMismatchPayload,
   type QualityPreset,
   type SignalingMessage,
+  type StageId,
+  type StreamSlotQualityTarget,
+  type StreamTelemetryMessage,
   type TransportPath,
 } from "@niocast/shared";
-import type { EdgeApiClient, SignalingClient } from "./signaling.ts";
-import { OpusAudioPlayer } from "./audioPlayer.ts";
-import { IceServerCache } from "./iceCache.ts";
+import { OpusAudioPlayer, type AudioPlayerStats } from "./audioPlayer.ts";
 import {
   evaluateDataPlaneRecovery,
   FAILED_REBUILD_DELAY_MS,
+  HOTSPOT_CONNECT_WATCHDOG_MS,
+  isLanDirectPath,
   LAN_DISCONNECTED_REBUILD_DELAY_MS,
   MAX_CONSECUTIVE_REBUILDS,
-  PUBLIC_DISCONNECTED_REBUILD_DELAY_MS,
   REBUILD_TIMEOUT_MS,
   UNRECOVERABLE_DISCONNECTED_MS,
   UNRECOVERABLE_FAILED_OFFLINE_MS,
   type DataPlaneIssueSeverity,
 } from "./connectionPolicy.ts";
-import { computeAdaptiveBitrate } from "./videoDecoder.ts";
+import type { SignalingClient } from "./signaling.ts";
+import {
+  HotspotAbrController,
+  type PacingMode,
+  type VideoDecoderMetrics,
+} from "./videoDecoder.ts";
+
+export interface ParsedIceCandidate {
+  foundation: string;
+  component: number;
+  protocol: "udp" | "tcp" | string;
+  priority: number;
+  address: string;
+  port: number;
+  type: "host" | "srflx" | "prflx" | "relay" | string;
+  tcpType?: "active" | "passive" | "so" | string;
+}
+
+const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+/**
+ * Structured RFC 5245/8445 SDP ICE candidate parser.
+ */
+export function parseIceCandidateLine(
+  candidateStr: string,
+): ParsedIceCandidate | null {
+  if (!candidateStr || typeof candidateStr !== "string") return null;
+  const trimmed = candidateStr.trim().replace(/^a=/i, "");
+  if (!trimmed.toLowerCase().startsWith("candidate:")) return null;
+  const body = trimmed.slice("candidate:".length).trim();
+  const tokens = body.split(/\s+/);
+  if (tokens.length < 8) return null;
+
+  const foundation = tokens[0];
+  const component = Number(tokens[1]);
+  const protocol = tokens[2].toLowerCase();
+  const priority = Number(tokens[3]);
+  const address = tokens[4];
+  const port = Number(tokens[5]);
+  if (
+    !foundation ||
+    !Number.isFinite(component) ||
+    !Number.isFinite(priority) ||
+    !address ||
+    !Number.isFinite(port)
+  ) {
+    return null;
+  }
+
+  let type = "";
+  let tcpType: string | undefined;
+  for (let i = 6; i + 1 < tokens.length; i += 2) {
+    const key = tokens[i].toLowerCase();
+    const val = tokens[i + 1].toLowerCase();
+    if (key === "typ") {
+      type = val;
+    } else if (key === "tcptype") {
+      tcpType = val;
+    }
+  }
+  if (!type) return null;
+
+  return {
+    foundation,
+    component,
+    protocol,
+    priority,
+    address,
+    port,
+    type,
+    tcpType,
+  };
+}
+
+/**
+ * Strict hotspot-only ICE candidate gate: allows ONLY `typ host` candidates
+ * (blocks `srflx`, `relay`, `prflx`, and malformed lines).
+ */
+export function isAllowedHotspotHostCandidate(candidateStr: string): boolean {
+  const parsed = parseIceCandidateLine(candidateStr);
+  return parsed !== null && parsed.type === "host" &&
+    (isPrivateIpv4(parsed.address) || isMdnsLocalAddress(parsed.address));
+}
+
+export function filterHotspotSdp(sdp: string): string {
+  return sdp.split("\n").filter((line) =>
+    !/^a=candidate:/i.test(line) || isAllowedHotspotHostCandidate(line)
+  ).join("\n");
+}
+
+export function isMdnsLocalAddress(addr: string): boolean {
+  return addr.trim().toLowerCase().endsWith(".local");
+}
+
+export function isPrivateIpv4(ip: string): boolean {
+  const m = IPV4_RE.exec(ip.trim());
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  const c = Number(m[3]);
+  const d = Number(m[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+  if (a === 10) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 169 && b === 254) return true;
+  return false;
+}
+
+export function isSameIpv4Subnet(ipA: string, ipB: string, prefixLength = 24): boolean {
+  if (!isPrivateIpv4(ipA) || !isPrivateIpv4(ipB)) return false;
+  if (!Number.isInteger(prefixLength) || prefixLength < 1 || prefixLength > 32) return false;
+  const toInt = (ip: string) => ip.trim().split(".").reduce((value, octet) =>
+    (value << 8) | Number(octet), 0);
+  const shift = 32 - prefixLength;
+  return (toInt(ipA) >>> shift) === (toInt(ipB) >>> shift);
+}
+
+export interface ActiveSlotSnapshot {
+  stageId: StageId;
+  isFocused: boolean;
+  droppedRecent: number;
+  metrics: VideoDecoderMetrics;
+}
 
 export interface TransportDiagnostics {
-  turnProvider: string;
   transportPath: TransportPath;
+  protocol: string;
+  tcpType: string;
   localAddr: string;
   remoteAddr: string;
   localHostSummary: string;
+  mdnsUnmasked: boolean;
   rttMs: number;
+  peakRttMs: number;
+  actualRecvBps: number;
   targetBitrateBps: number;
+  aggregateBitrateBps: number;
   maxFps: number;
-  audioPackets: number;
-  audioLost: number;
-  audioJitterMs: number | null;
+  decodedFps: number;
+  isHardwareAccelerated: boolean;
+  pacingMode: PacingMode;
+  videoBufferMs: number;
+  audioStats: AudioPlayerStats;
+  remoteTelemetry: StreamTelemetryMessage | null;
 }
 
 export interface WebRtcCallbacks {
@@ -47,6 +178,7 @@ export interface WebRtcCallbacks {
     h264Data: Uint8Array,
     ptsUs?: number,
     gap?: boolean,
+    flags?: number,
   ) => void;
   onControlMessage: (msg: ControlMessage) => void;
   onConnectionStateChange: (state: RTCPeerConnectionState) => void;
@@ -54,37 +186,53 @@ export interface WebRtcCallbacks {
   canRenegotiateViaSignaling: () => boolean;
   onChannelsReady: () => void;
   onDiagnostics: (diag: TransportDiagnostics) => void;
-  getActiveSlotCount: () => number;
-  consumeRecentDrops: () => number;
+  getActiveSlotSnapshots: () => ActiveSlotSnapshot[];
+  onRttUpdate?: (rttMs: number) => void;
+  onNetworkMismatch?: (payload: NetworkMismatchPayload) => void;
+  onLateUnmaskRestart?: () => void;
 }
 
-const VIDEO_TYPE_TO_SLOT: Record<number, number> = {
-  [PACKET_TYPE.VIDEO_0]: 0,
-  [PACKET_TYPE.VIDEO_1]: 1,
-  [PACKET_TYPE.VIDEO_2]: 2,
-};
+export interface UnmaskLocalIpResult {
+  ok: boolean;
+  state: "granted" | "denied" | "timeout" | "unsupported" | "error";
+  error?: string;
+}
 
 /**
- * Public-network-capable WebRTC client:
- * - Dynamically retrieves Cloudflare Realtime TURN credentials (UDP 3478/443 + TLS TCP 443)
- * - Relays ALL ICE candidates (host + srflx + relay) so LAN fast-path works when available
- *   and public TURN relay automatically punches through car hotspot AP client isolation.
- * - Uses unordered DataChannel for ultra-low-latency H.264 multi-slot streams,
- *   ordered DataChannel for control, and native WebRTC AudioTrack (Opus) for audio.
+ * Hotspot-Only (Zero-TURN / Zero-STUN) WebRTC client:
+ * - Constructs RTCPeerConnection with `iceServers: []` and filters strictly to `typ host`
+ *   candidates (UDP + ICE-TCP passive) for <50 ms local gathering.
+ * - Uses `nc.control` (reliable raw UTF-8 JSON), per-slot `nc.video.0..2` (`SlotFrameAssembler`
+ *   over 16 B `"NV"` chunks), and `nc.audio` (`OpusAudioPlayer` over 12 B `"NA"` packets).
+ * - Polls WebRTC stats every 1,000 ms to drive the car-hotspot AIMD ABR state machine.
  */
 export class WebRtcManager {
   private pc: RTCPeerConnection | null = null;
   private controlChannel: RTCDataChannel | null = null;
-  private videoChannel: RTCDataChannel | null = null;
+  private videoChannels: Array<RTCDataChannel | null> = [null, null, null];
   private audioChannel: RTCDataChannel | null = null;
-  private audioPlayer = new OpusAudioPlayer();
+  private readonly assemblers: [SlotFrameAssembler, SlotFrameAssembler, SlotFrameAssembler] = [
+    new SlotFrameAssembler({ slotIndex: 0 }),
+    new SlotFrameAssembler({ slotIndex: 1 }),
+    new SlotFrameAssembler({ slotIndex: 2 }),
+  ];
+  private readonly audioPlayer = new OpusAudioPlayer();
+  private readonly abr = new HotspotAbrController();
+  private readonly textDecoder = new TextDecoder();
+
   private pendingRemoteCandidates: RTCIceCandidateInit[] = [];
   private pendingLocalCandidates: RTCIceCandidate[] = [];
   private answerSent = false;
+  private channelsReadyEmitted = false;
+
+  // Recovery & watchdog timers
   private iceRestartDebounceTimer: number | null = null;
   private unrecoverableTimer: number | null = null;
   private unrecoverableDeadline = 0;
   private rebuildTimeoutTimer: number | null = null;
+  private connectWatchdogTimer: number | null = null;
+
+  // Transport & recovery state
   private activeTransportPath: TransportPath = "unknown";
   private lastEffectiveState: RTCPeerConnectionState | "idle" = "idle";
   private hasEverConnected = false;
@@ -93,60 +241,120 @@ export class WebRtcManager {
   private pendingRebuildOnSignaling = false;
   private currentIssueSeverity: DataPlaneIssueSeverity | null = null;
   private disconnectedSince: number | null = null;
-  private reassembler = new FrameReassembler();
-  private controlParser = new StreamPacketParser();
-  private videoStreamParser = new StreamPacketParser();
-  private textEncoder = new TextEncoder();
-  private textDecoder = new TextDecoder();
+
+  // mDNS unmasking & host candidate tracking
+  private localIpUnmasked = false;
+  private localIpPermissionDenied = false;
+  private unmaskPromptPending = false;
+  private unmaskInFlight: Promise<UnmaskLocalIpResult> | null = null;
+  private localHostCandidates = new Set<string>();
+  private localIpv4Candidates = new Set<string>();
+  private remoteIpv4Candidates = new Set<string>();
+  private phoneWifiConnected: boolean | null = null;
+  private phoneWifiIp: string | null = null;
+  private phoneWifiPrefixLength = 24;
+
+  // 1 s AIMD & telemetry state
   private statsTimer: number | null = null;
   private qualityPreset: QualityPreset = "auto";
-  private lastIceInfo: IceServersResponse | null = null;
-  private audioGestureHooked = false;
-  private localIpUnmasked = false;
-  private localIpUnmaskAttempted = false;
-  private lastUnmaskResult: { ok: boolean; error?: string } | null = null;
-  private localHostCandidates = new Set<string>();
   private lastBitrateSentBps = 0;
   private lastFpsSent = 0;
+  private lastSlotsSignature = "";
+  private lastSlotTargets = new Map<StageId, StreamSlotQualityTarget>();
+  private rttHistory: Array<{ ts: number; rttMs: number }> = [];
+  private prevVideoBytesReceived = 0;
+  private prevStatsTimestampMs = 0;
+  private latestRemoteTelemetry: StreamTelemetryMessage | null = null;
+  private prevSenderDaemonDrops = 0;
+  private prevSenderSendDrops = 0;
 
-  private readonly api: EdgeApiClient;
-  private readonly iceCache: IceServerCache;
   private readonly signaling: SignalingClient;
   private readonly callbacks: WebRtcCallbacks;
 
-  constructor(
-    api: EdgeApiClient,
-    signaling: SignalingClient,
-    callbacks: WebRtcCallbacks,
-  ) {
-    this.api = api;
-    this.iceCache = new IceServerCache((roomId) =>
-      this.api.fetchIceServers(roomId),
-    );
+  constructor(signaling: SignalingClient, callbacks: WebRtcCallbacks) {
     this.signaling = signaling;
     this.callbacks = callbacks;
   }
 
-  prefetchIceServers(roomId: string): void {
-    this.iceCache.prefetch(roomId);
-  }
-
-  invalidateIceCache(roomId?: string): void {
-    this.iceCache.invalidate(roomId);
-  }
-
   setQualityPreset(preset: QualityPreset): void {
     this.qualityPreset = preset;
-    this.lastBitrateSentBps = 0; // force immediate re-evaluation
+    this.lastBitrateSentBps = 0;
+    this.lastSlotsSignature = "";
     void this.pollStatsAndAdapt(true);
   }
 
+  setPhoneWifiStatus(wifiConnected: boolean, wifiIp?: string, prefixLength = 24): void {
+    this.phoneWifiConnected = wifiConnected;
+    this.phoneWifiIp = wifiIp?.trim() || null;
+    this.phoneWifiPrefixLength = prefixLength;
+  }
+
+  onRemoteTelemetry(msg: StreamTelemetryMessage): void {
+    this.latestRemoteTelemetry = msg;
+  }
+
+  syncVideoBufferTargetMs(videoBufferMs: number): void {
+    this.audioPlayer.setVideoBufferTargetMs(videoBufferMs);
+  }
+
+  notifyFocusChanged(): void {
+    if (this.isTransportHealthy()) {
+      void this.pollStatsAndAdapt(true);
+    }
+  }
+
+  getCurrentSlotTarget(stageId: StageId): {
+    targetBitrateBps: number;
+    maxFps: number;
+  } {
+    const existing = this.lastSlotTargets.get(stageId);
+    if (existing) {
+      return {
+        targetBitrateBps: existing.bitrateBps,
+        maxFps: existing.maxFps,
+      };
+    }
+    const state = this.abr.getCurrentState();
+    return {
+      targetBitrateBps: state.aggregateBitrateBps,
+      maxFps: state.maxFps,
+    };
+  }
+
+  /**
+   * Arms the 10-second hotspot connection watchdog when Web requests negotiation
+   * so we detect Wi-Fi / subnet / mDNS / firewall issues even before ICE fails.
+   */
+  armConnectWatchdog(): void {
+    this.clearConnectWatchdog();
+    this.connectWatchdogTimer = window.setTimeout(() => {
+      this.connectWatchdogTimer = null;
+      if (this.isClosing || this.isTransportHealthy()) return;
+      const mismatch = this.diagnoseHotspotMismatch();
+      this.callbacks.onNetworkMismatch?.(mismatch);
+      if (this.signaling.isConnected()) {
+        this.signaling.send({
+          type: "command",
+          cmdType: "network.mismatch",
+          payload: mismatch as unknown as Record<string, unknown>,
+        });
+      }
+    }, HOTSPOT_CONNECT_WATCHDOG_MS);
+  }
+
   async handleSignal(
-    msg: Extract<SignalingMessage, { type: "signal" }>,
+    msg: Extract<SignalingMessage, { type: "offer" | "answer" | "candidate" }>,
   ): Promise<void> {
-    if (msg.signalType === "offer" && msg.sdp) {
+    if (msg.type === "offer" && msg.sdp) {
       await this.handleOffer(msg.sdp);
-    } else if (msg.signalType === "candidate" && msg.candidate) {
+    } else if (msg.type === "candidate" && msg.candidate) {
+      if (!isAllowedHotspotHostCandidate(msg.candidate)) {
+        return;
+      }
+      const parsed = parseIceCandidateLine(msg.candidate);
+      if (parsed && isPrivateIpv4(parsed.address)) {
+        this.remoteIpv4Candidates.add(parsed.address);
+      }
       const candidateInit: RTCIceCandidateInit = {
         candidate: msg.candidate,
         sdpMid: msg.sdpMid ?? undefined,
@@ -164,23 +372,37 @@ export class WebRtcManager {
     }
   }
 
+  /**
+   * Sends a raw UTF-8 JSON control message over reliable `nc.control`.
+   */
   sendControl(msg: ControlMessage): boolean {
     if (!this.controlChannel || this.controlChannel.readyState !== "open") {
       return false;
     }
-    const jsonBytes = this.textEncoder.encode(JSON.stringify(msg));
-    const packet = encodeInnerPacket(PACKET_TYPE.CONTROL, jsonBytes);
-    this.controlChannel.send(packet);
-    return true;
+    try {
+      this.controlChannel.send(JSON.stringify(msg));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
-  requestKeyFrame(): void {
-    this.sendControl({
-      type: CTRL_CMD.BITRATE_CONTROL,
-      targetBitrateBps: this.lastBitrateSentBps || 2_200_000,
-      maxFps: this.lastFpsSent || 45,
+  /**
+   * Resets a single slot's frame reassembler (e.g. on slot restart/re-open)
+   * so sequence tracking starts cleanly from the next arriving frame.
+   */
+  resetSlotAssembler(slotIndex: number): void {
+    this.assemblers[slotIndex]?.reset();
+  }
+
+  /**
+   * Requests an immediate IDR keyframe, strictly scoped to `stageId` when provided.
+   */
+  requestKeyFrame(stageId?: StageId): boolean {
+    return this.sendControl({
+      cmd: NC_CMD.STREAM_QUALITY,
+      stageId,
       requestKeyFrame: true,
-      preset: this.qualityPreset,
     });
   }
 
@@ -197,7 +419,11 @@ export class WebRtcManager {
   }
 
   isLanDirect(): boolean {
-    return this.activeTransportPath === "host";
+    return isLanDirectPath(this.activeTransportPath);
+  }
+
+  isMdnsUnmasked(): boolean {
+    return this.localIpUnmasked || this.localIpv4Candidates.size > 0;
   }
 
   getConnectionState(): RTCPeerConnectionState | "idle" {
@@ -206,9 +432,7 @@ export class WebRtcManager {
 
   /**
    * Returns true ONLY when the WebRTC transport is genuinely healthy (`connected`/`completed`)
-   * AND the reliable control DataChannel has not closed.
-   * Note: during ICE `disconnected`, DataChannels remain `open`, so this deliberately returns
-   * `false` for `disconnected` so recovery and unrecoverable watchdogs never bail out early.
+   * AND the reliable `nc.control` DataChannel has not closed.
    */
   isTransportHealthy(): boolean {
     if (!this.pc || this.isClosing) return false;
@@ -230,22 +454,17 @@ export class WebRtcManager {
     return conn === "connected" || ice === "connected" || ice === "completed";
   }
 
-  /**
-   * Returns true while a WebRTC session is running OR undergoing recovery
-   * (including waiting for LAN ICE self-healing while public signaling is offline).
-   */
   isSessionActive(): boolean {
     if (this.isClosing) return false;
     if (this.rebuildTimeoutTimer !== null) return true;
     return this.pc !== null && this.lastEffectiveState !== "closed";
   }
 
-  /**
-   * Called when public signaling reconnects and the phone peer is online again.
-   * If the data plane had previously degraded while offline, kick off recovery now.
-   */
   onSignalingAvailable(): void {
-    if (!this.pendingRebuildOnSignaling || !this.callbacks.canRenegotiateViaSignaling()) {
+    if (
+      !this.pendingRebuildOnSignaling ||
+      !this.callbacks.canRenegotiateViaSignaling()
+    ) {
       return;
     }
     if (this.isTransportHealthy()) {
@@ -253,20 +472,17 @@ export class WebRtcManager {
       this.currentIssueSeverity = null;
       return;
     }
-    if (!this.pc) {
-      return;
-    }
+    if (!this.pc) return;
     const targetPc = this.pc;
     const severity = this.currentIssueSeverity ?? "disconnected";
     if (severity === "failed" || severity === "channel_closed") {
       this.scheduleRebuild(FAILED_REBUILD_DELAY_MS, targetPc);
       return;
     }
-    const baseDelay = this.isLanDirect()
-      ? LAN_DISCONNECTED_REBUILD_DELAY_MS
-      : PUBLIC_DISCONNECTED_REBUILD_DELAY_MS;
-    const elapsed = this.disconnectedSince ? Date.now() - this.disconnectedSince : baseDelay;
-    const remaining = Math.max(0, baseDelay - elapsed);
+    const elapsed = this.disconnectedSince
+      ? Date.now() - this.disconnectedSince
+      : LAN_DISCONNECTED_REBUILD_DELAY_MS;
+    const remaining = Math.max(0, LAN_DISCONNECTED_REBUILD_DELAY_MS - elapsed);
     this.scheduleRebuild(remaining, targetPc);
   }
 
@@ -276,40 +492,27 @@ export class WebRtcManager {
       clearInterval(this.statsTimer);
       this.statsTimer = null;
     }
+    this.clearConnectWatchdog();
     this.clearRecoveryTimers(resetRecovery);
-    this.stopAudioElement();
     this.audioPlayer.release();
-    if (this.controlChannel) {
+
+    const detachChannel = (ch: RTCDataChannel | null) => {
+      if (!ch) return;
       try {
-        this.controlChannel.onopen = null;
-        this.controlChannel.onmessage = null;
-        this.controlChannel.onclose = null;
+        ch.onopen = null;
+        ch.onmessage = null;
+        ch.onclose = null;
       } catch {
         // ignore
       }
-    }
-    if (this.videoChannel) {
-      try {
-        this.videoChannel.onopen = null;
-        this.videoChannel.onmessage = null;
-        this.videoChannel.onclose = null;
-      } catch {
-        // ignore
-      }
-    }
-    if (this.audioChannel) {
-      try {
-        this.audioChannel.onopen = null;
-        this.audioChannel.onmessage = null;
-        this.audioChannel.onclose = null;
-      } catch {
-        // ignore
-      }
-    }
+    };
+    detachChannel(this.controlChannel);
+    this.videoChannels.forEach(detachChannel);
+    detachChannel(this.audioChannel);
+
     if (this.pc) {
       try {
         this.pc.onicecandidate = null;
-        this.pc.ontrack = null;
         this.pc.ondatachannel = null;
         this.pc.onconnectionstatechange = null;
         this.pc.oniceconnectionstatechange = null;
@@ -319,16 +522,21 @@ export class WebRtcManager {
       }
       this.pc = null;
     }
+
     this.controlChannel = null;
-    this.videoChannel = null;
+    this.videoChannels = [null, null, null];
     this.audioChannel = null;
     this.pendingRemoteCandidates = [];
     this.pendingLocalCandidates = [];
     this.localHostCandidates.clear();
+    this.localIpv4Candidates.clear();
+    this.remoteIpv4Candidates.clear();
     this.answerSent = false;
-    this.reassembler.reset();
-    this.controlParser.reset();
-    this.videoStreamParser.reset();
+    this.channelsReadyEmitted = false;
+    this.assemblers.forEach((a) => a.reset());
+    this.prevVideoBytesReceived = 0;
+    this.prevStatsTimestampMs = 0;
+
     if (resetRecovery) {
       this.activeTransportPath = "unknown";
       this.lastEffectiveState = "idle";
@@ -337,8 +545,221 @@ export class WebRtcManager {
       this.pendingRebuildOnSignaling = false;
       this.currentIssueSeverity = null;
       this.disconnectedSince = null;
+      this.abr.reset();
+      this.lastBitrateSentBps = 0;
+      this.lastFpsSent = 0;
+      this.lastSlotsSignature = "";
+      this.lastSlotTargets.clear();
+      this.rttHistory = [];
+      this.latestRemoteTelemetry = null;
+      this.prevSenderDaemonDrops = 0;
+      this.prevSenderSendDrops = 0;
     }
     this.isClosing = false;
+  }
+
+  /**
+   * Requests microphone permission solely to unmask browser mDNS (`*.local`) host candidates
+   * into real local LAN IPv4 addresses (stops tracks immediately; records nothing).
+   *
+   * Key guarantees:
+   * - Queries `navigator.permissions.query({ name: "microphone" })` first:
+   *   - `"granted"` -> immediate fast unmask
+   *   - `"denied"` -> non-blocking immediate return
+   *   - `"prompt"` -> waits up to `6_000 ms` without permanently locking out retries on timeout
+   * - If user clicks Allow AFTER the timeout while still negotiating, automatically triggers
+   *   `session.negotiate { iceRestart: true }`.
+   */
+  async unmaskLocalIpCandidates(options?: {
+    force?: boolean;
+    timeoutMs?: number;
+  }): Promise<UnmaskLocalIpResult> {
+    const force = options?.force ?? false;
+    if (this.localIpUnmasked) {
+      return { ok: true, state: "granted" };
+    }
+    if (!force && this.localIpPermissionDenied) {
+      return {
+        ok: false,
+        state: "denied",
+        error: "麦克风权限已被拒绝，将尝试通过手机局域网候选被动直连",
+      };
+    }
+    if (this.unmaskInFlight) {
+      return this.unmaskInFlight;
+    }
+    if (!force && this.unmaskPromptPending) {
+      return {
+        ok: false,
+        state: "timeout",
+        error: "浏览器麦克风授权弹窗仍在等待确认（确认后将自动触发重连）",
+      };
+    }
+
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
+      return {
+        ok: false,
+        state: "unsupported",
+        error: "当前浏览器不支持 getUserMedia（可能非 HTTPS 安全上下文）",
+      };
+    }
+
+    let permState: PermissionState | "unknown" = "unknown";
+    try {
+      if (navigator.permissions?.query) {
+        const status = await navigator.permissions.query({
+          name: "microphone" as PermissionName,
+        });
+        permState = status.state;
+      }
+    } catch {
+      permState = "unknown";
+    }
+
+    if (permState === "denied" && !force) {
+      this.localIpPermissionDenied = true;
+      return {
+        ok: false,
+        state: "denied",
+        error: "浏览器已拒绝麦克风权限（可在地址栏重新授权）",
+      };
+    }
+
+    const defaultTimeout =
+      permState === "granted" ? 1_500 : force ? 8_000 : 6_000;
+    const timeoutMs = options?.timeoutMs ?? defaultTimeout;
+
+    let timedOut = false;
+    let timer: number | null = null;
+    this.unmaskPromptPending = true;
+
+    const runPromise = (async (): Promise<UnmaskLocalIpResult> => {
+      try {
+        const mediaPromise = navigator.mediaDevices
+          .getUserMedia({ audio: true })
+          .then(
+            (stream): UnmaskLocalIpResult => {
+              this.unmaskPromptPending = false;
+              stream.getTracks().forEach((t) => t.stop());
+              this.localIpUnmasked = true;
+              this.localIpPermissionDenied = false;
+              if (timedOut) {
+                this.handleLateUnmaskGranted();
+              }
+              return { ok: true, state: "granted" };
+            },
+            (err): UnmaskLocalIpResult => {
+              this.unmaskPromptPending = false;
+              const name = (err as Error)?.name || "";
+              const msg = (err as Error)?.message || String(err);
+              const isDenied =
+                name === "NotAllowedError" || name === "PermissionDeniedError";
+              if (isDenied) {
+                this.localIpPermissionDenied = true;
+              }
+              return {
+                ok: false,
+                state: isDenied ? "denied" : "error",
+                error: name && name !== "Error" ? `${name}: ${msg}` : msg,
+              };
+            },
+          );
+
+        const timeoutPromise = new Promise<UnmaskLocalIpResult>((resolve) => {
+          timer = window.setTimeout(() => {
+            timedOut = true;
+            resolve({
+              ok: false,
+              state: "timeout",
+              error: "等待浏览器授权本地 IP 超时（稍后点「允许」将自动触发重连）",
+            });
+          }, timeoutMs);
+        });
+
+        return await Promise.race([mediaPromise, timeoutPromise]);
+      } finally {
+        if (timer !== null) {
+          clearTimeout(timer);
+        }
+        // Clear in-flight handle ONLY after race finishes so timeout never permanently locks retries
+        this.unmaskInFlight = null;
+      }
+    })();
+
+    this.unmaskInFlight = runPromise;
+    return runPromise;
+  }
+
+  getLocalHostSummary(): string {
+    if (this.localHostCandidates.size === 0) return "尚未收集";
+    return Array.from(this.localHostCandidates).join(", ");
+  }
+
+  private handleLateUnmaskGranted(): void {
+    if (this.isClosing) return;
+    if (!this.isTransportHealthy() && this.signaling.isConnected()) {
+      this.signaling.send({
+        type: "command",
+        cmdType: "session.negotiate",
+        payload: { iceRestart: true },
+      });
+      this.armConnectWatchdog();
+      this.callbacks.onLateUnmaskRestart?.();
+    }
+  }
+
+  private diagnoseHotspotMismatch(): NetworkMismatchPayload {
+    const carHostIp = Array.from(this.localIpv4Candidates)[0];
+    const phoneWifiIp =
+      this.phoneWifiIp ?? Array.from(this.remoteIpv4Candidates)[0];
+
+    if (this.phoneWifiConnected === false) {
+      return {
+        reason: "no_wifi",
+        carHostIp,
+        detail: "手机端尚未连接 Wi-Fi 热点",
+      };
+    }
+
+    if (carHostIp && phoneWifiIp && !Array.from(this.localIpv4Candidates).some(
+      (ip) => isSameIpv4Subnet(ip, phoneWifiIp, this.phoneWifiPrefixLength),
+    )) {
+      return {
+        reason: "subnet_mismatch",
+        phoneWifiIp,
+        carHostIp,
+        detail: `车机 ${carHostIp} 与手机 ${phoneWifiIp} 不在同一子网`,
+      };
+    }
+
+    const hasOnlyMdns =
+      this.localHostCandidates.size > 0 &&
+      this.localIpv4Candidates.size === 0 &&
+      !this.localIpUnmasked;
+    if (hasOnlyMdns) {
+      return {
+        reason: "mdns_masked",
+        phoneWifiIp,
+        detail: "车机浏览器仅上报了 .local mDNS 候选",
+      };
+    }
+
+    return {
+      reason: "lan_blocked",
+      phoneWifiIp,
+      carHostIp,
+      detail: "10 秒内未能建立热点 UDP/TCP 直连，请检查车机热点设置或手机 VPN",
+    };
+  }
+
+  private clearConnectWatchdog(): void {
+    if (this.connectWatchdogTimer !== null) {
+      clearTimeout(this.connectWatchdogTimer);
+      this.connectWatchdogTimer = null;
+    }
   }
 
   private clearRecoveryTimers(clearRebuildTimeout: boolean): void {
@@ -363,7 +784,6 @@ export class WebRtcManager {
   ): void {
     if (this.pc !== targetPc || this.isClosing) return;
 
-    // Escalate severity monotonically until the connection recovers
     const isHard = severity === "failed" || severity === "channel_closed";
     if (
       this.currentIssueSeverity === null ||
@@ -373,6 +793,13 @@ export class WebRtcManager {
     }
     if (this.disconnectedSince === null) {
       this.disconnectedSince = Date.now();
+    }
+
+    // If initial handshake failed before ever connecting, surface hotspot mismatch immediately
+    if (isHard && !this.hasEverConnected) {
+      this.clearConnectWatchdog();
+      const mismatch = this.diagnoseHotspotMismatch();
+      this.callbacks.onNetworkMismatch?.(mismatch);
     }
 
     const effectiveSeverity = this.currentIssueSeverity;
@@ -390,13 +817,11 @@ export class WebRtcManager {
 
     if (decision.kind === "rebuild") {
       this.pendingRebuildOnSignaling = false;
-      // On escalation (disconnected -> failed/channel_closed), reset debounce to shorter delay
       if (isHard && this.iceRestartDebounceTimer !== null) {
         clearTimeout(this.iceRestartDebounceTimer);
         this.iceRestartDebounceTimer = null;
       }
       this.scheduleRebuild(decision.delayMs, targetPc);
-      // Also arm an unrecoverable safety net in case signaling drops mid-wait
       this.ensureUnrecoverableTimer(
         isHard
           ? UNRECOVERABLE_FAILED_OFFLINE_MS + decision.delayMs
@@ -406,8 +831,6 @@ export class WebRtcManager {
       return;
     }
 
-    // wait_local_recovery: NEVER destroy the PeerConnection while signaling is offline;
-    // let ICE self-heal locally on LAN and only exit once truly unrecoverable.
     this.pendingRebuildOnSignaling = decision.waitForSignaling;
     if (this.iceRestartDebounceTimer !== null) {
       clearTimeout(this.iceRestartDebounceTimer);
@@ -426,8 +849,6 @@ export class WebRtcManager {
       if (this.pc !== targetPc || this.isClosing) return;
       if (this.isTransportHealthy()) return;
 
-      // Re-verify signaling right before tearing down PC so we NEVER suicide a LAN PC
-      // if public internet dropped during the debounce window!
       if (!this.callbacks.canRenegotiateViaSignaling()) {
         this.pendingRebuildOnSignaling = true;
         const isHard =
@@ -469,7 +890,6 @@ export class WebRtcManager {
       if (this.pc !== targetPc || this.isClosing) return;
       if (this.isTransportHealthy()) return;
 
-      // Last chance: if signaling recovered before the deadline and retries remain, try rebuild
       if (
         this.callbacks.canRenegotiateViaSignaling() &&
         this.rebuildAttempts < MAX_CONSECUTIVE_REBUILDS
@@ -478,17 +898,14 @@ export class WebRtcManager {
         return;
       }
 
-      const reason = this.isLanDirect()
-        ? "LAN 直连数据通道已中断且无法恢复，已退出投屏"
-        : "投屏数据连接已断开且无法恢复，已退出投屏";
-      this.triggerFatalDisconnect(reason);
+      this.triggerFatalDisconnect("热点 LAN 直连数据通道已中断且无法恢复，已退出投屏");
     }, delayMs);
   }
 
   private rebuildPeerConnection(): void {
     if (this.isClosing) return;
     if (this.rebuildAttempts >= MAX_CONSECUTIVE_REBUILDS) {
-      this.triggerFatalDisconnect("投屏数据连接多次恢复失败，已退出投屏");
+      this.triggerFatalDisconnect("热点直连数据通道多次恢复失败，已退出投屏");
       return;
     }
     if (!this.callbacks.canRenegotiateViaSignaling()) {
@@ -501,14 +918,15 @@ export class WebRtcManager {
     this.close(false);
 
     const sent = this.signaling.send({
-      type: "cmd",
-      cmdType: "startOffer",
+      type: "command",
+      cmdType: "session.negotiate",
       payload: { iceRestart: false },
     });
     if (!sent) {
-      this.triggerFatalDisconnect("投屏数据连接中断，且信令不可用无法重连");
+      this.triggerFatalDisconnect("热点数据连接中断，且信令不可用无法重连");
       return;
     }
+    this.armConnectWatchdog();
 
     if (this.rebuildTimeoutTimer !== null) {
       clearTimeout(this.rebuildTimeoutTimer);
@@ -522,7 +940,7 @@ export class WebRtcManager {
       ) {
         this.rebuildPeerConnection();
       } else {
-        this.triggerFatalDisconnect("投屏数据连接重建超时且无法恢复，已退出投屏");
+        this.triggerFatalDisconnect("热点直连重建超时且无法恢复，已退出投屏");
       }
     }, REBUILD_TIMEOUT_MS);
   }
@@ -534,6 +952,7 @@ export class WebRtcManager {
   }
 
   private async handleOffer(remoteSdp: string): Promise<void> {
+    remoteSdp = filterHotspotSdp(remoteSdp);
     // Reuse existing PeerConnection for ICE Restart when still alive
     if (
       this.pc &&
@@ -541,63 +960,63 @@ export class WebRtcManager {
       this.pc.signalingState !== "closed"
     ) {
       try {
+        this.answerSent = false;
         await this.pc.setRemoteDescription({ type: "offer", sdp: remoteSdp });
         const answer = await this.pc.createAnswer();
         await this.pc.setLocalDescription(answer);
-        this.signaling.send({
-          type: "signal",
-          signalType: "answer",
-          sdp: this.pc.localDescription?.sdp,
-        });
+        if (this.pc.localDescription?.sdp) {
+          this.signaling.send({
+            type: "answer",
+            sdp: filterHotspotSdp(this.pc.localDescription.sdp),
+          });
+        }
+        this.answerSent = true;
+        while (this.pendingLocalCandidates.length > 0) {
+          this.emitCandidate(this.pendingLocalCandidates.shift()!);
+        }
+        this.armConnectWatchdog();
         return;
       } catch (err) {
         console.warn("[WebRTC] ICE restart reuse failed, rebuilding PC:", err);
       }
     }
 
+    // Android's trickle callback can run before the initial offer is sent.
+    const earlyCandidates = this.pc ? [] : this.pendingRemoteCandidates;
     this.close(false);
+    this.pendingRemoteCandidates = earlyCandidates;
     this.activeTransportPath = "unknown";
     this.lastEffectiveState = "connecting";
 
-    // Unmask browser mDNS (*.local) host candidates ONCE with a short timeout
-    // so Android native WebRTC can connect directly over LAN (<5ms) whenever possible,
-    // without blocking offer handling if the car browser denies or ignores getUserMedia.
-    if (!this.localIpUnmaskAttempted) {
-      await this.unmaskLocalIpCandidates({ force: false, timeoutMs: 2_500 });
+    // Opportunistically unmask local LAN IPv4 without double-blocking if a prompt is already open
+    if (
+      !this.localIpUnmasked &&
+      !this.localIpPermissionDenied &&
+      !this.unmaskPromptPending
+    ) {
+      await this.unmaskLocalIpCandidates({ force: false, timeoutMs: 2_000 });
     }
 
-    // Reuse prefetched ICE/TURN credentials immediately (0ms), or bound fetch wait
-    // so cross-border HTTP slowness never stalls WebRTC answer generation.
-    const roomId = this.signaling.getRoomId() || "default";
-    const iceInfo = await this.iceCache.getOrFetch(roomId, {
-      forceRefresh: this.lastIceInfo?.provider === "stun-only",
-      waitTimeoutMs: 5_000,
-    });
-    this.lastIceInfo = iceInfo;
-
+    // Zero-TURN / Zero-STUN pure hotspot LAN PeerConnection
     const pc = new RTCPeerConnection({
-      iceServers: iceInfo.iceServers as RTCIceServer[],
+      iceServers: [],
       bundlePolicy: "max-bundle",
       rtcpMuxPolicy: "require",
       iceTransportPolicy: "all",
-      iceCandidatePoolSize: 8,
+      iceCandidatePoolSize: 4,
     });
     this.pc = pc;
     this.answerSent = false;
+    this.channelsReadyEmitted = false;
+    this.armConnectWatchdog();
 
     pc.ondatachannel = (ev) => this.attachDataChannel(ev.channel);
-    pc.ontrack = (ev) => this.attachAudioTrack(ev);
-
-    try {
-      pc.addTransceiver("audio", { direction: "recvonly" });
-    } catch {
-      // ignore if SDP already specifies audio transceiver
-    }
 
     pc.onicecandidate = (ev) => {
       if (!ev.candidate) return;
-      // CRITICAL: buffer local candidates until AFTER `answer` is sent so
-      // Android never receives candidates before setRemoteDescription(answer).
+      if (!isAllowedHotspotHostCandidate(ev.candidate.candidate)) {
+        return;
+      }
       if (!this.answerSent) {
         this.pendingLocalCandidates.push(ev.candidate);
         return;
@@ -631,6 +1050,7 @@ export class WebRtcManager {
         this.pendingRebuildOnSignaling = false;
         this.currentIssueSeverity = null;
         this.disconnectedSince = null;
+        this.clearConnectWatchdog();
         this.clearRecoveryTimers(true);
         this.callbacks.onConnectionStateChange("connected");
         this.startStatsLoop();
@@ -652,11 +1072,12 @@ export class WebRtcManager {
 
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
-    this.signaling.send({
-      type: "signal",
-      signalType: "answer",
-      sdp: pc.localDescription?.sdp,
-    });
+    if (pc.localDescription?.sdp) {
+      this.signaling.send({
+        type: "answer",
+        sdp: filterHotspotSdp(pc.localDescription.sdp),
+      });
+    }
     this.answerSent = true;
 
     while (this.pendingLocalCandidates.length > 0) {
@@ -664,89 +1085,20 @@ export class WebRtcManager {
     }
   }
 
-  async unmaskLocalIpCandidates(options?: {
-    force?: boolean;
-    timeoutMs?: number;
-  }): Promise<{ ok: boolean; error?: string }> {
-    const force = options?.force ?? false;
-    const timeoutMs = options?.timeoutMs ?? (force ? 8_000 : 2_500);
-
-    if (this.localIpUnmasked) return { ok: true };
-    if (!force && this.localIpUnmaskAttempted && this.lastUnmaskResult) {
-      return this.lastUnmaskResult;
-    }
-
-    this.localIpUnmaskAttempted = true;
-    if (!navigator.mediaDevices?.getUserMedia) {
-      this.lastUnmaskResult = {
-        ok: false,
-        error: "当前浏览器不支持 getUserMedia（可能非 HTTPS 环境）",
-      };
-      return this.lastUnmaskResult;
-    }
-
-    let timedOut = false;
-    let timer: number | null = null;
-    try {
-      const mediaPromise = navigator.mediaDevices
-        .getUserMedia({ audio: true })
-        .then(
-          (stream) => {
-            stream.getTracks().forEach((t) => t.stop());
-            if (timedOut) {
-              this.localIpUnmasked = true;
-              this.lastUnmaskResult = { ok: true };
-            }
-            return { ok: true as const };
-          },
-          (err) => {
-            const name = (err as Error)?.name || "";
-            const msg = (err as Error)?.message || String(err);
-            return {
-              ok: false as const,
-              error: name && name !== "Error" ? `${name}: ${msg}` : msg,
-            };
-          },
-        );
-
-      const timeoutPromise = new Promise<{ ok: false; error: string }>(
-        (resolve) => {
-          timer = window.setTimeout(() => {
-            timedOut = true;
-            resolve({ ok: false, error: "请求麦克风权限超时" });
-          }, timeoutMs);
-        },
-      );
-
-      const result = await Promise.race([mediaPromise, timeoutPromise]);
-      if (result.ok) {
-        this.localIpUnmasked = true;
-      }
-      this.lastUnmaskResult = result;
-      return result;
-    } finally {
-      if (timer !== null) {
-        clearTimeout(timer);
-      }
-    }
-  }
-
-  getLocalHostSummary(): string {
-    if (this.localHostCandidates.size === 0) return "尚未收集";
-    return Array.from(this.localHostCandidates).join(", ");
-  }
-
   private emitCandidate(candidate: RTCIceCandidate): void {
-    const parts = candidate.candidate.split(/\s+/);
-    const addr = parts[4];
-    const typeIdx = parts.indexOf("typ");
-    const candType = typeIdx >= 0 ? parts[typeIdx + 1] : "";
-    if (candType === "host" && addr) {
-      this.localHostCandidates.add(addr);
+    const parsed = parseIceCandidateLine(candidate.candidate);
+    if (!parsed || parsed.type !== "host") return;
+
+    const protoTag = parsed.tcpType
+      ? `${parsed.protocol}/${parsed.tcpType}`
+      : parsed.protocol;
+    this.localHostCandidates.add(`${parsed.address} (${protoTag})`);
+    if (!isMdnsLocalAddress(parsed.address) && isPrivateIpv4(parsed.address)) {
+      this.localIpv4Candidates.add(parsed.address);
     }
+
     this.signaling.send({
-      type: "signal",
-      signalType: "candidate",
+      type: "candidate",
       candidate: candidate.candidate,
       sdpMid: candidate.sdpMid,
       sdpMLineIndex: candidate.sdpMLineIndex,
@@ -755,7 +1107,8 @@ export class WebRtcManager {
 
   private attachDataChannel(channel: RTCDataChannel): void {
     channel.binaryType = "arraybuffer";
-    if (channel.label === "controlChannel") {
+
+    if (channel.label === DATA_CHANNELS.CONTROL) {
       this.controlChannel = channel;
       channel.onopen = () => this.checkChannelsReady();
       channel.onclose = () => {
@@ -765,122 +1118,68 @@ export class WebRtcManager {
         }
       };
       channel.onmessage = (ev) => {
-        const bytes = new Uint8Array(ev.data as ArrayBuffer);
-        const packets = this.controlParser.push(bytes);
-        for (const pkt of packets) {
-          if (pkt.type !== PACKET_TYPE.CONTROL) continue;
-          try {
-            const msg = JSON.parse(
-              this.textDecoder.decode(pkt.data),
-            ) as ControlMessage;
-            this.callbacks.onControlMessage(msg);
-          } catch {
-            // ignore malformed control JSON
+        try {
+          const text =
+            typeof ev.data === "string"
+              ? ev.data
+              : this.textDecoder.decode(new Uint8Array(ev.data as ArrayBuffer));
+          const msg = JSON.parse(text) as ControlMessage;
+          if (msg.cmd === NC_CMD.STREAM_TELEMETRY) {
+            this.onRemoteTelemetry(msg);
           }
+          this.callbacks.onControlMessage(msg);
+        } catch {
+          // ignore malformed control JSON
         }
       };
-    } else if (channel.label === "videoChannel") {
-      this.videoChannel = channel;
+      return;
+    }
+
+    const videoSlotIdx = DATA_CHANNELS.VIDEO.indexOf(
+      channel.label as (typeof DATA_CHANNELS.VIDEO)[number],
+    );
+    if (videoSlotIdx >= 0) {
+      this.videoChannels[videoSlotIdx] = channel;
+      const assembler = this.assemblers[videoSlotIdx];
       channel.onopen = () => {
-        this.reassembler.reset();
+        assembler.reset();
         this.checkChannelsReady();
       };
       channel.onmessage = (ev) => {
         const bytes = new Uint8Array(ev.data as ArrayBuffer);
-        if (bytes.length >= 11 && bytes[0] === 0xfb) {
-          const frame = this.reassembler.push(bytes);
-          if (!frame) return;
-          const inner = parseSingleInnerPacket(frame.payload);
-          if (!inner) return;
-          const slotIdx = VIDEO_TYPE_TO_SLOT[inner.type];
-          if (slotIdx !== undefined) {
-            this.callbacks.onVideoPacket(
-              slotIdx,
-              inner.data,
-              frame.ptsUs,
-              frame.gap,
-            );
-          }
-          return;
-        }
-        // Fallback: unfragmented 0xAA55 inner packet
-        const packets = this.videoStreamParser.push(bytes);
-        for (const pkt of packets) {
-          const slotIdx = VIDEO_TYPE_TO_SLOT[pkt.type];
-          if (slotIdx !== undefined) {
-            this.callbacks.onVideoPacket(slotIdx, pkt.data);
-          }
-        }
+        const frame = assembler.push(bytes);
+        if (!frame) return;
+        this.callbacks.onVideoPacket(
+          frame.slotIndex,
+          frame.payload,
+          frame.ptsUs,
+          frame.gap,
+          frame.flags,
+        );
       };
-    } else if (channel.label === "audioChannel") {
+      return;
+    }
+
+    if (channel.label === DATA_CHANNELS.AUDIO) {
       this.audioChannel = channel;
       channel.onopen = () => {
         this.audioPlayer.init();
       };
       channel.onmessage = (ev) => {
         const bytes = new Uint8Array(ev.data as ArrayBuffer);
-        const inner = parseSingleInnerPacket(bytes);
-        if (inner && inner.type === PACKET_TYPE.AUDIO) {
-          this.audioPlayer.feedPacket(inner.data);
-        }
+        this.audioPlayer.feedPacket(bytes);
       };
     }
   }
 
   private checkChannelsReady(): void {
+    if (this.channelsReadyEmitted) return;
     if (
       this.controlChannel?.readyState === "open" &&
-      this.videoChannel?.readyState === "open"
+      this.videoChannels[0]?.readyState === "open"
     ) {
+      this.channelsReadyEmitted = true;
       this.callbacks.onChannelsReady();
-    }
-  }
-
-  private attachAudioTrack(ev: RTCTrackEvent): void {
-    const track = ev.track;
-    if (!track || track.kind !== "audio") return;
-    const audioEl = document.getElementById(
-      "phoneAudio",
-    ) as HTMLAudioElement | null;
-    if (!audioEl) return;
-
-    const stream = ev.streams?.[0] ?? new MediaStream([track]);
-    audioEl.srcObject = stream;
-    audioEl.autoplay = true;
-    audioEl.muted = false;
-    audioEl.play().catch(() => {
-      this.hookAudioGestureResume(audioEl);
-    });
-  }
-
-  private hookAudioGestureResume(audioEl: HTMLAudioElement): void {
-    if (this.audioGestureHooked) return;
-    this.audioGestureHooked = true;
-    const events = ["pointerdown", "click", "touchstart", "keydown"];
-    const resume = () => {
-      audioEl
-        .play()
-        .then(() => {
-          this.audioGestureHooked = false;
-          events.forEach((e) => document.removeEventListener(e, resume, true));
-        })
-        .catch(() => {});
-    };
-    events.forEach((e) => document.addEventListener(e, resume, true));
-  }
-
-  private stopAudioElement(): void {
-    const audioEl = document.getElementById(
-      "phoneAudio",
-    ) as HTMLAudioElement | null;
-    if (!audioEl) return;
-    try {
-      audioEl.pause();
-      const stream = audioEl.srcObject as MediaStream | null;
-      stream?.getTracks().forEach((t) => t.stop());
-      audioEl.srcObject = null;
-    } catch {
-      // ignore
     }
   }
 
@@ -889,7 +1188,7 @@ export class WebRtcManager {
     void this.pollStatsAndAdapt(true);
     this.statsTimer = window.setInterval(() => {
       void this.pollStatsAndAdapt(false);
-    }, 3000);
+    }, 1_000);
   }
 
   private async pollStatsAndAdapt(forceSend: boolean): Promise<void> {
@@ -902,11 +1201,12 @@ export class WebRtcManager {
       return;
     }
     try {
+      const nowMs = Date.now();
       const stats = await this.pc.getStats();
       const byId = new Map<string, Record<string, unknown>>();
       let transportSelectedPairId: string | null = null;
       let fallbackPair: Record<string, unknown> | null = null;
-      let audioInbound: Record<string, unknown> | null = null;
+      let totalVideoBytesReceived = 0;
 
       stats.forEach((report) => {
         const rec = report as unknown as Record<string, unknown>;
@@ -921,8 +1221,11 @@ export class WebRtcManager {
         ) {
           fallbackPair = rec;
         }
-        if (report.type === "inbound-rtp" && rec.kind === "audio") {
-          audioInbound = rec;
+        if (report.type === "data-channel") {
+          const label = String(rec.label ?? "");
+          if (label.startsWith("nc.video.")) {
+            totalVideoBytesReceived += Number(rec.bytesReceived ?? 0);
+          }
         }
       });
 
@@ -939,90 +1242,174 @@ export class WebRtcManager {
 
       const localType = String(localCand?.["candidateType"] ?? "unknown");
       const remoteType = String(remoteCand?.["candidateType"] ?? "unknown");
-      const localIp = String(localCand?.["address"] ?? localCand?.["ip"] ?? "");
-      const remoteIp = String(remoteCand?.["address"] ?? remoteCand?.["ip"] ?? "");
-      const isPrivateIp = (ip: string) =>
-        /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|fe80:|fd)/i.test(ip);
+      const localProto = String(localCand?.["protocol"] ?? "").toLowerCase();
+      const remoteProto = String(remoteCand?.["protocol"] ?? "").toLowerCase();
+      const protocol = localProto || remoteProto || "udp";
+      const tcpType = String(
+        localCand?.["tcpType"] ?? remoteCand?.["tcpType"] ?? "",
+      );
 
       let transportPath: TransportPath = "unknown";
-      if (localType === "relay" || remoteType === "relay") {
-        transportPath = "relay";
-      } else if (
-        (localType === "host" && remoteType === "host") ||
-        (localType === "host" &&
-          remoteType === "prflx" &&
-          (!remoteIp || isPrivateIp(remoteIp))) ||
-        (remoteType === "host" &&
-          localType === "prflx" &&
-          (!localIp || isPrivateIp(localIp)))
-      ) {
-        // Peer-reflexive (prflx) paired with local LAN host happens when direct LAN UDP
-        // arrives faster than cloud signaling delivers the peer's host candidate.
-        transportPath = "host";
-      } else if (localType === "srflx" || remoteType === "srflx") {
-        transportPath = "srflx";
+      if (protocol === "tcp") {
+        transportPath = "lan-tcp";
       } else if (localType === "prflx" || remoteType === "prflx") {
-        transportPath = "prflx";
+        transportPath = "lan-prflx";
       } else if (localType === "host" || remoteType === "host") {
-        transportPath = "host";
+        transportPath = "lan-udp";
       }
-
       this.activeTransportPath = transportPath;
 
       const rttSec = Number(selectedPair?.["currentRoundTripTime"] ?? 0);
       const rttMs = Math.round(rttSec * 1000);
-      const drops = this.callbacks.consumeRecentDrops();
+      this.rttHistory.push({ ts: nowMs, rttMs });
+      const cutoff = nowMs - 10_000;
+      while (this.rttHistory.length > 0 && this.rttHistory[0].ts < cutoff) {
+        this.rttHistory.shift();
+      }
+      let peakRttMs = rttMs;
+      for (const sample of this.rttHistory) {
+        if (sample.rttMs > peakRttMs) peakRttMs = sample.rttMs;
+      }
+      this.callbacks.onRttUpdate?.(rttMs);
 
-      const abr = computeAdaptiveBitrate({
+      // Actual received video throughput from RTCDataChannelStats
+      let actualRecvBps = 0;
+      if (this.prevStatsTimestampMs > 0 && totalVideoBytesReceived >= this.prevVideoBytesReceived) {
+        const dtSec = Math.max(0.25, (nowMs - this.prevStatsTimestampMs) / 1000);
+        actualRecvBps = Math.round(
+          ((totalVideoBytesReceived - this.prevVideoBytesReceived) * 8) / dtSec,
+        );
+      }
+      this.prevVideoBytesReceived = totalVideoBytesReceived;
+      this.prevStatsTimestampMs = nowMs;
+
+      // Per-slot assembler gap/expiry telemetry
+      let assemblerGapsRecent = 0;
+      let assemblerExpiredRecent = 0;
+      for (const assembler of this.assemblers) {
+        const s = assembler.consumeStats();
+        assemblerGapsRecent += s.gaps;
+        assemblerExpiredRecent += s.expired;
+      }
+
+      // Active slot decoder metrics & focus info
+      const snapshots = this.callbacks.getActiveSlotSnapshots();
+      const activeSlots =
+        snapshots.length > 0
+          ? snapshots.map((s) => ({
+              stageId: s.stageId,
+              isFocused: s.isFocused,
+            }))
+          : [{ stageId: STAGE_IDS[0], isFocused: true }];
+      const droppedFramesRecent = snapshots.reduce(
+        (acc, s) => acc + s.droppedRecent,
+        0,
+      );
+
+      // Sender telemetry (Android 1 s stream.telemetry)
+      const telemetry = this.latestRemoteTelemetry;
+      let senderBufferedBytes = 0;
+      let totalDaemonDrops = 0;
+      let totalSendDrops = 0;
+      if (telemetry) {
+        for (const s of telemetry.slots) {
+          senderBufferedBytes = Math.max(senderBufferedBytes, s.dcBufferedBytes);
+          totalDaemonDrops += s.daemonDrops;
+          totalSendDrops += s.sendDrops;
+        }
+      }
+      const senderDropsRecent =
+        Math.max(0, totalDaemonDrops - this.prevSenderDaemonDrops) +
+        Math.max(0, totalSendDrops - this.prevSenderSendDrops);
+      this.prevSenderDaemonDrops = totalDaemonDrops;
+      this.prevSenderSendDrops = totalSendDrops;
+
+      const abrDecision = this.abr.step({
         preset: this.qualityPreset,
-        transportPath,
         rttMs,
-        activeSlotCount: this.callbacks.getActiveSlotCount(),
-        droppedFramesRecent: drops,
+        peakRttMs,
+        activeSlots,
+        droppedFramesRecent,
+        assemblerGapsRecent,
+        assemblerExpiredRecent,
+        senderBufferedBytes,
+        senderDropsRecent,
+        thermalStatus: telemetry?.device.thermalStatus,
+        wifiBand: telemetry?.device.wifiBand,
+        nowMs,
       });
 
-      const bitrateChanged =
-        Math.abs(abr.targetBitrateBps - this.lastBitrateSentBps) > 250_000 ||
-        abr.maxFps !== this.lastFpsSent;
+      this.lastSlotTargets.clear();
+      for (const slotTarget of abrDecision.slots) {
+        this.lastSlotTargets.set(slotTarget.stageId, slotTarget);
+      }
 
+      const slotsSig = abrDecision.slots
+        .map((s) => `${s.stageId}:${Math.round(s.bitrateBps / 100_000)}:${s.maxFps}`)
+        .join("|");
+      const bitrateChanged =
+        Math.abs(abrDecision.targetBitrateBps - this.lastBitrateSentBps) > 250_000 ||
+        abrDecision.maxFps !== this.lastFpsSent ||
+        slotsSig !== this.lastSlotsSignature;
+
+      // Fix ABR cache overwrite bug: ONLY update cached lastSent* if sendControl() actually succeeded!
       if (forceSend || bitrateChanged) {
-        this.lastBitrateSentBps = abr.targetBitrateBps;
-        this.lastFpsSent = abr.maxFps;
-        this.sendControl({
-          type: CTRL_CMD.BITRATE_CONTROL,
-          targetBitrateBps: abr.targetBitrateBps,
-          maxFps: abr.maxFps,
+        const sent = this.sendControl({
+          cmd: NC_CMD.STREAM_QUALITY,
+          bitrateBps: abrDecision.targetBitrateBps,
+          maxFps: abrDecision.maxFps,
           preset: this.qualityPreset,
           transportPath,
           rttMs,
+          slots: abrDecision.slots,
         });
+        if (sent) {
+          this.lastBitrateSentBps = abrDecision.targetBitrateBps;
+          this.lastFpsSent = abrDecision.maxFps;
+          this.lastSlotsSignature = slotsSig;
+        }
       }
 
-      const jitterCount = Number(audioInbound?.["jitterBufferEmittedCount"] ?? 0);
-      const jitterDelay = Number(audioInbound?.["jitterBufferDelay"] ?? 0);
-      const rtpAudioJitterMs =
-        jitterCount > 0 ? Math.round((jitterDelay / jitterCount) * 1000) : null;
-      const opusStats = this.audioPlayer.getStats();
+      const focusedSnapshot =
+        snapshots.find((s) => s.isFocused) ?? snapshots[0];
+      const decodedFps = focusedSnapshot?.metrics.actualDecodedFps ?? 0;
+      const isHardwareAccelerated =
+        focusedSnapshot?.metrics.isHardwareAccelerated ?? true;
+      const pacingMode: PacingMode =
+        focusedSnapshot?.metrics.mode ?? "interactive";
+      const videoBufferMs = focusedSnapshot?.metrics.bufferMs ?? 0;
+
+      // Keep audio player synced with focused video pacing buffer
+      this.audioPlayer.setVideoBufferTargetMs(videoBufferMs);
+      const audioStats = this.audioPlayer.getStats();
+
+      const localAddrStr = `${localType}:${localProto || "-"}${
+        localCand?.["tcpType"] ? `/${String(localCand["tcpType"])}` : ""
+      } ${String(localCand?.["address"] ?? localCand?.["ip"] ?? "-")}`;
+      const remoteAddrStr = `${remoteType}:${remoteProto || "-"}${
+        remoteCand?.["tcpType"] ? `/${String(remoteCand["tcpType"])}` : ""
+      } ${String(remoteCand?.["address"] ?? remoteCand?.["ip"] ?? "-")}`;
 
       this.callbacks.onDiagnostics({
-        turnProvider: this.lastIceInfo?.provider ?? "unknown",
         transportPath,
-        localAddr: `${localType}:${String(localCand?.["protocol"] ?? "")} ${String(
-          localCand?.["address"] ?? localCand?.["ip"] ?? "-",
-        )}`,
-        remoteAddr: `${remoteType}:${String(remoteCand?.["protocol"] ?? "")} ${String(
-          remoteCand?.["address"] ?? remoteCand?.["ip"] ?? "-",
-        )}`,
+        protocol,
+        tcpType,
+        localAddr: localAddrStr,
+        remoteAddr: remoteAddrStr,
         localHostSummary: this.getLocalHostSummary(),
+        mdnsUnmasked: this.isMdnsUnmasked(),
         rttMs,
-        targetBitrateBps: abr.targetBitrateBps,
-        maxFps: abr.maxFps,
-        audioPackets:
-          opusStats.packets > 0
-            ? opusStats.packets
-            : Number(audioInbound?.["packetsReceived"] ?? 0),
-        audioLost: Number(audioInbound?.["packetsLost"] ?? 0),
-        audioJitterMs: opusStats.bufferMs ?? rtpAudioJitterMs,
+        peakRttMs,
+        actualRecvBps,
+        targetBitrateBps: abrDecision.targetBitrateBps,
+        aggregateBitrateBps: abrDecision.aggregateBitrateBps,
+        maxFps: abrDecision.maxFps,
+        decodedFps,
+        isHardwareAccelerated,
+        pacingMode,
+        videoBufferMs,
+        audioStats,
+        remoteTelemetry: telemetry,
       });
     } catch {
       // ignore transient getStats errors

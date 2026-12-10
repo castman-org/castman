@@ -40,14 +40,14 @@ test("computeSlotLayouts matches decoded video aspect ratio to eliminate side bl
     wrapperHeight: 700,
     slots: [
       {
-        id: "display_0",
+        id: "stage-0",
         space: 1,
         isFullscreen: false,
         videoWidth: 576,
         videoHeight: 1280, // 0.45 aspect (20:9 main screen)
       },
       {
-        id: "display_1",
+        id: "stage-1",
         space: 1,
         isFullscreen: false,
         videoWidth: 544,
@@ -79,9 +79,9 @@ test("computeSlotLayouts scales height proportionally when 3 slots share a narro
     wrapperWidth: 780,
     wrapperHeight: 680,
     slots: [
-      { id: "display_0", space: 1, isFullscreen: false, videoWidth: 576, videoHeight: 1280 },
-      { id: "display_1", space: 1, isFullscreen: false, videoWidth: 576, videoHeight: 1280 },
-      { id: "display_2", space: 1, isFullscreen: false, videoWidth: 576, videoHeight: 1280 },
+      { id: "stage-0", space: 1, isFullscreen: false, videoWidth: 576, videoHeight: 1280 },
+      { id: "stage-1", space: 1, isFullscreen: false, videoWidth: 576, videoHeight: 1280 },
+      { id: "stage-2", space: 1, isFullscreen: false, videoWidth: 576, videoHeight: 1280 },
     ],
   });
 
@@ -100,7 +100,7 @@ test("computeSlotLayouts fits fullscreen portrait mirror cleanly without side bl
     wrapperHeight: 660,
     slots: [
       {
-        id: "display_0",
+        id: "stage-0",
         space: 1,
         isFullscreen: true,
         videoWidth: 576,
@@ -108,7 +108,7 @@ test("computeSlotLayouts fits fullscreen portrait mirror cleanly without side bl
         preferFillContainer: false,
       },
       {
-        id: "display_1",
+        id: "stage-1",
         space: 1,
         isFullscreen: false,
         videoWidth: 576,
@@ -126,7 +126,7 @@ test("computeSlotLayouts fits fullscreen portrait mirror cleanly without side bl
     wrapperHeight: 660,
     slots: [
       {
-        id: "display_1",
+        id: "stage-1",
         space: 1,
         isFullscreen: true,
         videoWidth: 576,

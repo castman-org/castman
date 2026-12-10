@@ -1,6 +1,12 @@
 package com.niocast.daemon
 
+import android.media.MediaCodecInfo
+import com.niocast.protocol.LoopbackFlags
+import com.niocast.protocol.LoopbackStreamType
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -23,7 +29,7 @@ class VirtualDisplayMetricsTest {
             val (encW, encH) = VirtualDisplaySession.computeAlignedSize(
                 reqW = 576,
                 reqH = 1280,
-                isLauncher = true,
+                isHomeScreen = true,
                 mainLogicalSize = Pair(realW, realH),
             )
             assertEquals("Width must be 16px aligned for ${realW}x${realH}", 0, encW % 16)
@@ -41,21 +47,19 @@ class VirtualDisplayMetricsTest {
 
     @Test
     fun mainScreenMirrorFixes1200x2670And1080x2340TruncationBlackBars() {
-        // Previously 1200x2670 scaled to 575.3x1280 and truncated to 560x1280 (2.66% aspect error)
         val (w1, h1) = VirtualDisplaySession.computeAlignedSize(
             reqW = 576,
             reqH = 1280,
-            isLauncher = true,
+            isHomeScreen = true,
             mainLogicalSize = Pair(1200, 2670),
         )
         assertEquals(576, w1)
         assertEquals(1280, h1)
 
-        // Previously 1080x2340 scaled to 590.7x1280 and truncated to 576x1280 (2.5% aspect error)
         val (w2, h2) = VirtualDisplaySession.computeAlignedSize(
             reqW = 576,
             reqH = 1280,
-            isLauncher = true,
+            isHomeScreen = true,
             mainLogicalSize = Pair(1080, 2340),
         )
         assertEquals(576, w2)
@@ -67,7 +71,7 @@ class VirtualDisplayMetricsTest {
         val (w, h) = VirtualDisplaySession.computeAlignedSize(
             reqW = 590,
             reqH = 1278,
-            isLauncher = false,
+            isHomeScreen = false,
             mainLogicalSize = null,
         )
         assertEquals(592, w)
@@ -76,7 +80,6 @@ class VirtualDisplayMetricsTest {
 
     @Test
     fun logicalMetricsMatchMainDisplayDensityAndPreserveEncoderAspectRatio() {
-        // Xiaomi 15 Pro (1440x3200 @ 600dpi) with 1x portrait 576x1280 slot
         val (logW, logH, logDpi) = VirtualDisplaySession.computeLogicalMetricsMatchingMain(
             encW = 576,
             encH = 1280,
@@ -98,7 +101,6 @@ class VirtualDisplayMetricsTest {
     fun logicalMetricsKeepConsistentDpScaleAcross1x2xAndFullscreen() {
         val main = Triple(1440, 3200, 560)
 
-        // 2x wide slot (1088x1280)
         val (w2x, h2x, dpi2x) = VirtualDisplaySession.computeLogicalMetricsMatchingMain(
             encW = 1088,
             encH = 1280,
@@ -108,7 +110,6 @@ class VirtualDisplayMetricsTest {
         assertEquals(560, dpi2x)
         assertTrue(abs((w2x.toDouble() / h2x.toDouble()) - (1088.0 / 1280.0)) < 0.002)
 
-        // Fullscreen landscape slot (1280x720)
         val (wFull, hFull, dpiFull) = VirtualDisplaySession.computeLogicalMetricsMatchingMain(
             encW = 1280,
             encH = 720,
@@ -121,7 +122,6 @@ class VirtualDisplayMetricsTest {
 
     @Test
     fun logicalMetricsScaleDpiProportionallyWhenClampedAtMaxEdge() {
-        // Very narrow slot (320x1280) on 1440x3200 @ 600dpi would desire 1440x5760 -> clamped to 3600 long edge
         val (logW, logH, logDpi) = VirtualDisplaySession.computeLogicalMetricsMatchingMain(
             encW = 320,
             encH = 1280,
@@ -130,7 +130,6 @@ class VirtualDisplayMetricsTest {
         )
         assertEquals(900, logW)
         assertEquals(3600, logH)
-        // Clamped ratio 3600/5760 = 0.625 -> 600 * 0.625 = 375dpi, keeping sw = 900/(375/160) = 384dp!
         assertEquals(375, logDpi)
     }
 
@@ -148,46 +147,153 @@ class VirtualDisplayMetricsTest {
     }
 
     @Test
-    fun resolveResizeDpiAlwaysReturnsPositiveDensityForLauncherAndIndependentDisplays() {
-        // Launcher mirror uses Display 0 DPI when available, never 0
+    fun resolveResizeDpiAlwaysReturnsPositiveDensityForHomeScreenAndIndependentDisplays() {
         assertEquals(
             560,
             VirtualDisplaySession.resolveResizeDpi(
-                isLauncher = true,
+                isHomeScreen = true,
                 logicalDpi = null,
                 mainDpi = 560,
                 fallbackDpi = 236,
             ),
         )
-        // Launcher mirror falls back to positive DPI when Display 0 metrics are unavailable
         assertEquals(
             236,
             VirtualDisplaySession.resolveResizeDpi(
-                isLauncher = true,
+                isHomeScreen = true,
                 logicalDpi = null,
                 mainDpi = null,
                 fallbackDpi = 236,
             ),
         )
-        // Independent display uses logicalDpi matching Display 0
         assertEquals(
             600,
             VirtualDisplaySession.resolveResizeDpi(
-                isLauncher = false,
+                isHomeScreen = false,
                 logicalDpi = 600,
                 mainDpi = 600,
                 fallbackDpi = 236,
             ),
         )
-        // Guard against invalid <= 0 inputs
         assertEquals(
             160,
             VirtualDisplaySession.resolveResizeDpi(
-                isLauncher = true,
+                isHomeScreen = true,
                 logicalDpi = null,
                 mainDpi = null,
                 fallbackDpi = 0,
             ),
         )
+    }
+
+    @Test
+    fun fpsHotSwapRespectsDeltaAnd8sHysteresisWindow() {
+        assertFalse(VirtualDisplaySession.shouldHotSwapFps(60, 55, 10_000L))
+        assertFalse(VirtualDisplaySession.shouldHotSwapFps(60, 30, 7_999L))
+        assertTrue(VirtualDisplaySession.shouldHotSwapFps(60, 30, 8_000L))
+        assertTrue(VirtualDisplaySession.shouldHotSwapFps(30, 60, 12_000L))
+    }
+
+    @Test
+    fun preferredProfileLevelChoosesHigh42ThenMainFallback() {
+        val highAndMain = listOf(
+            Pair(MediaCodecInfo.CodecProfileLevel.AVCProfileMain, MediaCodecInfo.CodecProfileLevel.AVCLevel41),
+            Pair(MediaCodecInfo.CodecProfileLevel.AVCProfileHigh, MediaCodecInfo.CodecProfileLevel.AVCLevel5),
+        )
+        val highChoice = VirtualDisplaySession.selectPreferredProfileLevel(highAndMain)
+        assertEquals(
+            Pair(MediaCodecInfo.CodecProfileLevel.AVCProfileHigh, MediaCodecInfo.CodecProfileLevel.AVCLevel42),
+            highChoice,
+        )
+
+        val mainOnly = listOf(
+            Pair(MediaCodecInfo.CodecProfileLevel.AVCProfileMain, MediaCodecInfo.CodecProfileLevel.AVCLevel41),
+        )
+        val mainChoice = VirtualDisplaySession.selectPreferredProfileLevel(mainOnly)
+        assertEquals(
+            Pair(MediaCodecInfo.CodecProfileLevel.AVCProfileMain, MediaCodecInfo.CodecProfileLevel.AVCLevel41),
+            mainChoice,
+        )
+    }
+
+    @Test
+    fun prependCodecConfigAddsSpsPpsToRawIdrWithoutDuplicating() {
+        val spsPps = byteArrayOf(0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0xCE.toByte())
+        val rawIdr = byteArrayOf(0, 0, 0, 1, 0x65, 0x88.toByte(), 0x11)
+        val combined = VirtualDisplaySession.prependCodecConfigIfNeeded(rawIdr, spsPps)
+        assertArrayEquals(spsPps + rawIdr, combined)
+
+        // Already starts with SPS (NAL type 7): must NOT double-prepend
+        val alreadyPrefixed = VirtualDisplaySession.prependCodecConfigIfNeeded(combined, spsPps)
+        assertArrayEquals(combined, alreadyPrefixed)
+    }
+
+    @Test
+    fun audioSilenceDetectorHandlesFullAndTailBytes() {
+        val zeroBuf = ByteArray(3_840)
+        assertTrue(AudioCaptureSession.isAllZeroPcm(zeroBuf))
+
+        val nonZeroMiddle = ByteArray(3_840)
+        nonZeroMiddle[1200] = 1
+        assertFalse(AudioCaptureSession.isAllZeroPcm(nonZeroMiddle))
+
+        // Unaligned tail check (size % 8 != 0)
+        val tailZero = ByteArray(13)
+        assertTrue(AudioCaptureSession.isAllZeroPcm(tailZero))
+        tailZero[12] = 0x7F
+        assertFalse(AudioCaptureSession.isAllZeroPcm(tailZero))
+    }
+
+    @Test
+    fun daemonOutboundSchedulerPrioritizesAudioAndHandlesPerSlotOverflowTailDrop() {
+        val requestedIdrSlots = mutableListOf<Int>()
+        val scheduler = DaemonOutboundScheduler(
+            maxAudioQueue = 4,
+            maxVideoQueuePerSlot = 2,
+            onRequestKeyFrame = { slot -> requestedIdrSlots.add(slot) },
+        )
+
+        // Enqueue video first, then audio -> audio MUST drain strictly before video
+        scheduler.enqueueVideo(0, byteArrayOf(1), 100L, LoopbackFlags.KEYFRAME)
+        scheduler.enqueueAudio(byteArrayOf(9), 105L, LoopbackFlags.NONE)
+
+        val first = scheduler.takeNext(10L)
+        assertNotNull(first)
+        assertEquals(LoopbackStreamType.AUDIO_OPUS, first!!.frame.streamType)
+        assertEquals(0, first.frame.seq)
+
+        val second = scheduler.takeNext(10L)
+        assertNotNull(second)
+        assertEquals(LoopbackStreamType.VIDEO_0, second!!.frame.streamType)
+        assertEquals(0, second.frame.seq)
+
+        // Fill slot 1 queue (capacity 2) with P-frames, then overflow with a 3rd P-frame
+        scheduler.enqueueVideo(1, byteArrayOf(10), 200L, LoopbackFlags.NONE) // seq 0
+        scheduler.enqueueVideo(1, byteArrayOf(11), 216L, LoopbackFlags.NONE) // seq 1
+        scheduler.enqueueVideo(1, byteArrayOf(12), 232L, LoopbackFlags.NONE) // seq 2 -> triggers overflow purge
+
+        assertTrue(scheduler.isSlotAwaitingIdr(1))
+        assertEquals(listOf(1), requestedIdrSlots)
+        assertTrue(scheduler.snapshotVideoDrops(1) >= 3L)
+
+        // Subsequent P-frame on slot 1 is skipped until IDR arrives
+        scheduler.enqueueVideo(1, byteArrayOf(13), 248L, LoopbackFlags.NONE) // seq 3 skipped
+        assertTrue(scheduler.isSlotAwaitingIdr(1))
+
+        // Slot 0 remains completely unaffected by slot 1 overflow!
+        scheduler.enqueueVideo(0, byteArrayOf(2), 250L, LoopbackFlags.NONE) // seq 1 on slot 0
+        val slot0Frame = scheduler.takeNext(10L)
+        assertNotNull(slot0Frame)
+        assertEquals(0, slot0Frame!!.frame.slotId)
+        assertEquals(1, slot0Frame.frame.seq)
+
+        // Next IDR on slot 1 clears awaitingIdr and passes through with monotonic seq 4
+        scheduler.enqueueVideo(1, byteArrayOf(99), 266L, LoopbackFlags.KEYFRAME)
+        assertFalse(scheduler.isSlotAwaitingIdr(1))
+        val idrFrame = scheduler.takeNext(10L)
+        assertNotNull(idrFrame)
+        assertEquals(1, idrFrame!!.frame.slotId)
+        assertEquals(4, idrFrame.frame.seq)
+        assertEquals(LoopbackFlags.KEYFRAME, idrFrame.frame.flags)
     }
 }

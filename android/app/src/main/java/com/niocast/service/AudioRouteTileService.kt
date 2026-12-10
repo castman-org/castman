@@ -19,25 +19,25 @@ class AudioRouteTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        val st = CastForegroundService.state.value
+        val st = NioCastSessionService.state.value
         if (!st.running) {
             refreshTile()
             return
         }
-        val intent = Intent(this, CastForegroundService::class.java).apply {
-            action = CastForegroundService.ACTION_TOGGLE_AUDIO_ROUTE
+        val intent = Intent(this, NioCastSessionService::class.java).apply {
+            action = NioCastSessionService.ACTION_TOGGLE_AUDIO_ROUTE
         }
         startService(intent)
         // Optimistically update tile right away; service will also trigger requestListeningState
-        updateTileUi(running = true, audioToWeb = !st.audioToWeb)
+        updateTileUi(running = true, audioToCar = !st.audioToCar)
     }
 
     private fun refreshTile() {
-        val st = CastForegroundService.state.value
-        updateTileUi(running = st.running, audioToWeb = st.audioToWeb)
+        val st = NioCastSessionService.state.value
+        updateTileUi(running = st.running, audioToCar = st.audioToCar)
     }
 
-    private fun updateTileUi(running: Boolean, audioToWeb: Boolean) {
+    private fun updateTileUi(running: Boolean, audioToCar: Boolean) {
         val tile = qsTile ?: return
         tile.label = "NIO Cast 声音"
         if (!running) {
@@ -45,7 +45,7 @@ class AudioRouteTileService : TileService() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 tile.subtitle = "未投屏"
             }
-        } else if (audioToWeb) {
+        } else if (audioToCar) {
             tile.state = Tile.STATE_ACTIVE
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 tile.subtitle = "车机/网页播放"

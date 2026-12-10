@@ -1,12 +1,15 @@
-import type { TransportPath } from "@niocast/shared";
+import type {
+  NetworkMismatchPayload,
+  TransportPath,
+} from "@niocast/shared";
 
 export const LAN_DISCONNECTED_REBUILD_DELAY_MS = 12_000;
-export const PUBLIC_DISCONNECTED_REBUILD_DELAY_MS = 6_000;
 export const FAILED_REBUILD_DELAY_MS = 2_000;
 export const UNRECOVERABLE_DISCONNECTED_MS = 30_000;
 export const UNRECOVERABLE_FAILED_OFFLINE_MS = 5_000;
 export const MAX_CONSECUTIVE_REBUILDS = 3;
 export const REBUILD_TIMEOUT_MS = 18_000;
+export const HOTSPOT_CONNECT_WATCHDOG_MS = 10_000;
 
 export type DataPlaneIssueSeverity =
   | "disconnected"
@@ -18,25 +21,38 @@ export type RecoveryDecision =
   | { kind: "wait_local_recovery"; fatalAfterMs: number; waitForSignaling: boolean }
   | { kind: "fatal"; reason: string };
 
+export interface NetworkMismatchGuidance {
+  title: string;
+  detail: string;
+  actionHint: string;
+}
+
 /**
- * Signaling `peerLeft` must NEVER tear down an established WebRTC data plane
- * (especially LAN direct connections that do not traverse the public internet).
+ * Signaling `peer.offline` must NEVER tear down an established car-hotspot LAN WebRTC
+ * data plane (direct hotspot traffic continues even when cellular/cloud signaling drops).
  */
-export function shouldIgnoreSignalingPeerLeft(params: {
+export function shouldIgnoreSignalingPeerOffline(params: {
   inCastView: boolean;
   dataPlaneSessionActive: boolean;
 }): boolean {
   return params.inCastView && params.dataPlaneSessionActive;
 }
 
+export function isLanDirectPath(transportPath: TransportPath): boolean {
+  return (
+    transportPath === "lan-udp" ||
+    transportPath === "lan-tcp" ||
+    transportPath === "lan-prflx"
+  );
+}
+
 /**
- * Pure state-transition policy for WebRTC data-plane issues.
+ * Pure state-transition policy for hotspot LAN WebRTC data-plane issues.
  *
- * Core guarantee for LAN direct:
- * - While public signaling is offline, NEVER destroy a transiently `disconnected`
- *   PeerConnection just to call `startOffer` (which would fail without signaling).
- *   Let ICE self-heal locally on LAN and only declare fatal disconnect once the
- *   data plane is genuinely unrecoverable.
+ * Core guarantee:
+ * - While cloud signaling is offline, NEVER destroy a transiently `disconnected`
+ *   PeerConnection just to call `session.negotiate` (which cannot succeed offline).
+ *   Allow hotspot ICE to self-heal locally and only exit once genuinely unrecoverable.
  */
 export function evaluateDataPlaneRecovery(params: {
   severity: DataPlaneIssueSeverity;
@@ -50,17 +66,13 @@ export function evaluateDataPlaneRecovery(params: {
   if (params.rebuildAttempts >= maxRebuilds) {
     return {
       kind: "fatal",
-      reason: "投屏数据连接多次恢复失败，已退出投屏",
+      reason: "热点直连数据通道多次恢复失败，已退出投屏",
     };
   }
 
   if (params.severity === "disconnected") {
     if (params.canRenegotiate) {
-      const delayMs =
-        params.transportPath === "host"
-          ? LAN_DISCONNECTED_REBUILD_DELAY_MS
-          : PUBLIC_DISCONNECTED_REBUILD_DELAY_MS;
-      return { kind: "rebuild", delayMs };
+      return { kind: "rebuild", delayMs: LAN_DISCONNECTED_REBUILD_DELAY_MS };
     }
     return {
       kind: "wait_local_recovery",
@@ -87,36 +99,41 @@ export function formatCastStatusText(params: {
   signalingConnected: boolean;
   phoneOnline: boolean;
 }): { indicator: "online" | "connecting" | "error"; text: string } {
-  const isLan = params.transportPath === "host";
   const signalingHealthy = params.signalingConnected && params.phoneOnline;
 
   if (params.connectionState === "connected") {
-    if (isLan) {
+    if (params.transportPath === "lan-tcp") {
       return {
         indicator: "online",
-        text: signalingHealthy ? "LAN 直连投屏中" : "LAN 直连投屏中（公网离线）",
+        text: signalingHealthy
+          ? "热点 LAN TCP 直连投屏中"
+          : "热点 LAN TCP 直连中（信令离线）",
+      };
+    }
+    if (isLanDirectPath(params.transportPath)) {
+      return {
+        indicator: "online",
+        text: signalingHealthy
+          ? "热点 LAN 直连投屏中"
+          : "热点 LAN 直连投屏中（信令离线）",
       };
     }
     return {
       indicator: "online",
-      text: signalingHealthy
-        ? "公网/局域网投屏中"
-        : "投屏运行中（信令重连中）",
+      text: signalingHealthy ? "热点直连投屏中" : "热点直连运行中（信令重连中）",
     };
   }
 
   if (params.connectionState === "disconnected") {
-    if (isLan && !signalingHealthy) {
+    if (!signalingHealthy) {
       return {
         indicator: "connecting",
-        text: "LAN 网络波动，等待本地自愈…",
+        text: "热点 LAN 波动，等待本地自愈…",
       };
     }
     return {
       indicator: "error",
-      text: isLan
-        ? "LAN 连接波动，正在等待恢复…"
-        : "网络波动，正在尝试恢复连接…",
+      text: "热点 LAN 连接波动，正在等待恢复…",
     };
   }
 
@@ -127,13 +144,57 @@ export function formatCastStatusText(params: {
     return {
       indicator: "error",
       text: signalingHealthy
-        ? "数据连接中断，正在尝试重建…"
-        : "数据连接中断，等待恢复…",
+        ? "热点数据连接中断，正在尝试重建…"
+        : "热点数据连接中断，等待恢复…",
     };
   }
 
   return {
     indicator: "connecting",
-    text: "正在建立 WebRTC 连接…",
+    text: "正在建立热点 LAN 直连…",
   };
+}
+
+/**
+ * Formats actionable Chinese troubleshooting copy for `network.mismatch` events
+ * or 10-second hotspot connection watchdog expirations.
+ */
+export function formatNetworkMismatchGuidance(
+  payload: NetworkMismatchPayload,
+): NetworkMismatchGuidance {
+  const ipSuffix =
+    payload.phoneWifiIp || payload.carHostIp
+      ? `（手机 ${payload.phoneWifiIp ?? "未获取"} / 车机 ${payload.carHostIp ?? "未知"}）`
+      : "";
+
+  switch (payload.reason) {
+    case "no_wifi":
+      return {
+        title: "手机未连接车机 Wi-Fi 热点",
+        detail: `本方案采用纯局域网直连，检测到手机当前未连接 Wi-Fi 热点${ipSuffix}。`,
+        actionHint: "请在手机系统设置中连接当前车机的 5 GHz Wi-Fi 热点后重新点击「开始投屏」。",
+      };
+    case "subnet_mismatch":
+      return {
+        title: "手机与车机不在同一局域网网段",
+        detail: `检测到手机与车机处于不同子网${ipSuffix}，无法建立本地直连。`,
+        actionHint: "请确认手机连的是当前车机热点（而非家庭/公司 Wi-Fi 或另一台热点），再点击「重新协商直连」。",
+      };
+    case "mdns_masked":
+      return {
+        title: "车机浏览器隐藏了本地 IP（mDNS）",
+        detail: `浏览器仅上报了 .local 匿名地址${ipSuffix}，导致直连握手超时。`,
+        actionHint: "请点击「授权局域网直连」允许麦克风权限（仅用于解除本地 IP 隐藏，不录音），系统会自动重新协商。",
+      };
+    case "lan_blocked":
+    default:
+      return {
+        title: "车机热点局域网直连受阻",
+        detail:
+          payload.detail ||
+          `10 秒内未能建立热点 UDP/TCP 直连${ipSuffix}，可能被热点防火墙、VPN 或 AP 隔离拦截。`,
+        actionHint:
+          "请关闭手机 VPN / 私人代理，确认手机直连车机 5 GHz 热点，然后点击「授权局域网直连」或「重新协商直连」。",
+      };
+  }
 }

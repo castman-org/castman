@@ -1,14 +1,27 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { shouldSubmitOnEnterKey } from "../src/core/inputController.ts";
+import {
+  computeContainedContentRect,
+  shouldSubmitOnEnterKey,
+} from "../src/core/inputController.ts";
+import {
+  buildNioCastFocusWavBytes,
+  isCinemaApp,
+  MEDIA_FOCUS_DURATION_SEC,
+  MEDIA_FOCUS_ELEMENT_ID,
+  MEDIA_FOCUS_SAMPLE_RATE,
+  MEDIA_FOCUS_VOLUME,
+} from "../src/core/mediaKey.ts";
+import { PASSCODE_STORAGE_KEY } from "../src/core/signaling.ts";
 import {
   computeBottomDockClearancePx,
   DEFAULT_CAR_BOTTOM_DOCK_PX,
   detectCarBrowserEnv,
+  THEME_STORAGE_KEY,
 } from "../src/core/themeAndEnv.ts";
 
 test("shouldSubmitOnEnterKey blocks Chinese IME composition commits and Shift+Enter", () => {
-  // Normal Enter submits
   assert.equal(
     shouldSubmitOnEnterKey({
       key: "Enter",
@@ -21,7 +34,6 @@ test("shouldSubmitOnEnterKey blocks Chinese IME composition commits and Shift+En
     true,
   );
 
-  // Shift+Enter inserts newline instead of submitting
   assert.equal(
     shouldSubmitOnEnterKey({
       key: "Enter",
@@ -34,7 +46,6 @@ test("shouldSubmitOnEnterKey blocks Chinese IME composition commits and Shift+En
     false,
   );
 
-  // Active IME composition (standard flag, manual tracker, or keyCode 229) must NOT submit
   assert.equal(
     shouldSubmitOnEnterKey({
       key: "Enter",
@@ -69,7 +80,6 @@ test("shouldSubmitOnEnterKey blocks Chinese IME composition commits and Shift+En
     false,
   );
 
-  // WebKit/Safari fires Enter keydown right after compositionend when confirming Pinyin
   assert.equal(
     shouldSubmitOnEnterKey({
       key: "Enter",
@@ -82,7 +92,6 @@ test("shouldSubmitOnEnterKey blocks Chinese IME composition commits and Shift+En
     false,
   );
 
-  // Subsequent Enter after composition settles DOES submit
   assert.equal(
     shouldSubmitOnEnterKey({
       key: "Enter",
@@ -96,8 +105,37 @@ test("shouldSubmitOnEnterKey blocks Chinese IME composition commits and Shift+En
   );
 });
 
+test("computeContainedContentRect calculates exact letterboxed/pillarboxed video box in one pass", () => {
+  // Portrait 9:18 canvas inside square 400x400 box -> pillarboxed 200x400 at left + 100
+  const pillar = computeContainedContentRect({
+    rectLeft: 10,
+    rectTop: 20,
+    rectWidth: 400,
+    rectHeight: 400,
+    canvasWidth: 540,
+    canvasHeight: 1080,
+  });
+  assert.equal(pillar.left, 110);
+  assert.equal(pillar.top, 20);
+  assert.equal(pillar.width, 200);
+  assert.equal(pillar.height, 400);
+
+  // Landscape 16:9 canvas inside 320x360 box -> letterboxed 320x180 at top + 90
+  const letter = computeContainedContentRect({
+    rectLeft: 0,
+    rectTop: 0,
+    rectWidth: 320,
+    rectHeight: 360,
+    canvasWidth: 1280,
+    canvasHeight: 720,
+  });
+  assert.equal(letter.left, 0);
+  assert.equal(letter.top, 90);
+  assert.equal(letter.width, 320);
+  assert.equal(letter.height, 180);
+});
+
 test("detectCarBrowserEnv identifies NIO/Android Automotive/Linux car browsers without flagging desktop or phones", () => {
-  // NIO Banyan Android Automotive browser
   assert.equal(
     detectCarBrowserEnv({
       userAgent: "Mozilla/5.0 (Linux; Android 12; NIO) AppleWebKit/537.36 Chrome/114.0.0.0 Safari/537.36",
@@ -111,7 +149,6 @@ test("detectCarBrowserEnv identifies NIO/Android Automotive/Linux car browsers w
     true,
   );
 
-  // Generic Android Automotive Chromium (no NIO token in UA, large screen)
   assert.equal(
     detectCarBrowserEnv({
       userAgent: "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/114.0.0.0 Safari/537.36",
@@ -125,7 +162,6 @@ test("detectCarBrowserEnv identifies NIO/Android Automotive/Linux car browsers w
     true,
   );
 
-  // Desktop-site mode on NIO / Linux car browser
   assert.equal(
     detectCarBrowserEnv({
       userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/114.0.0.0 Safari/537.36",
@@ -139,7 +175,6 @@ test("detectCarBrowserEnv identifies NIO/Android Automotive/Linux car browsers w
     true,
   );
 
-  // Standard macOS desktop browser -> false
   assert.equal(
     detectCarBrowserEnv({
       userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36",
@@ -153,7 +188,6 @@ test("detectCarBrowserEnv identifies NIO/Android Automotive/Linux car browsers w
     false,
   );
 
-  // Handheld Android phone -> false
   assert.equal(
     detectCarBrowserEnv({
       userAgent: "Mozilla/5.0 (Linux; Android 14; Xiaomi 15 Pro) AppleWebKit/537.36 Chrome/125.0.0.0 Mobile Safari/537.36",
@@ -183,4 +217,31 @@ test("computeBottomDockClearancePx applies default car clearance and respects ov
     computeBottomDockClearancePx({ isCarEnv: true, storedBottomInset: "80" }),
     80,
   );
+});
+
+test("NIO Cast branding and media controls match the web app and manifest", () => {
+  assert.equal(THEME_STORAGE_KEY, "niocast_theme");
+  assert.equal(PASSCODE_STORAGE_KEY, "niocast_passcode");
+  assert.equal(MEDIA_FOCUS_ELEMENT_ID, "niocast-media-focus");
+  assert.equal(MEDIA_FOCUS_SAMPLE_RATE, 16_000);
+  assert.equal(MEDIA_FOCUS_DURATION_SEC, 20);
+  assert.equal(MEDIA_FOCUS_VOLUME, 0.01);
+  assert.equal(isCinemaApp("tv.danmaku.bili"), true);
+  assert.equal(isCinemaApp("com.ss.android.ugc.aweme"), true);
+  assert.equal(isCinemaApp("com.autonavi.minimap"), false);
+
+  const wav = buildNioCastFocusWavBytes(1, 16_000);
+  assert.equal(wav.length, 44 + 16_000 * 2);
+  const dv = new DataView(wav.buffer);
+  assert.equal(dv.getUint32(24, true), 16_000);
+
+  const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const manifest = readFileSync(
+    new URL("../public/manifest.webmanifest", import.meta.url),
+    "utf8",
+  );
+  assert.equal(indexHtml.includes("diag-turn-provider"), false, "TURN row must be removed");
+  assert.match(indexHtml, /<title>NIO Cast[^<]*<\/title>/);
+  assert.match(manifest, /"name":\s*"NIO Cast[^"]*"/);
+  assert.equal(manifest.includes("公网"), false);
 });

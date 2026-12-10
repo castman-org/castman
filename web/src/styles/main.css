@@ -238,14 +238,20 @@ body {
   font-weight: 600;
 }
 
-.badge-transport.relay {
-  background: rgba(245, 158, 11, 0.18);
-  color: var(--warn);
-}
-
-.badge-transport.host {
+.badge-transport.lan-udp,
+.badge-transport.lan-prflx {
   background: rgba(34, 197, 94, 0.18);
   color: var(--success);
+}
+
+.badge-transport.lan-tcp {
+  background: rgba(59, 130, 246, 0.18);
+  color: var(--brand);
+}
+
+.badge-transport.unknown {
+  background: rgba(245, 158, 11, 0.18);
+  color: var(--warn);
 }
 
 .badge-metrics {
@@ -1005,6 +1011,26 @@ input[type="password"]:focus {
 
 .diag-row span {
   color: var(--text-muted);
+}
+
+.diag-row strong {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.diag-alert {
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: var(--text);
+}
+
+.diag-alert.error {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.4);
 }
 
 .modal-footer {

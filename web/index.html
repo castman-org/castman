@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#0b0f17" />
   <link rel="manifest" href="/manifest.webmanifest" />
-  <title>NIO Cast — 公网多屏车机投屏中控</title>
+  <title>NIO Cast — 蔚来车机多屏互联</title>
   <script>
     (function () {
       try {
@@ -40,7 +40,7 @@
           <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.389 5.389 0 0 1-4.4 2.26 5.403 5.403 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"/></svg>
           <span>熄屏</span>
         </button>
-        <button class="sb-btn" id="btn-diagnostics" title="公网链路与画质调节">
+        <button class="sb-btn" id="btn-diagnostics" title="热点直连链路与画质调节">
           <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/></svg>
           <span>网络</span>
         </button>
@@ -74,11 +74,11 @@
           <span class="badge badge-metrics" id="metrics-badge" style="display:none;">--</span>
         </div>
         <div class="topbar-right">
-          <select id="quality-select" class="quality-select" title="公网自适应画质模式">
-            <option value="auto">画质: 公网自适应</option>
-            <option value="saver">画质: 省流 1.2M / 30fps</option>
-            <option value="balanced">画质: 均衡 2.5M / 45fps</option>
-            <option value="hd">画质: 高清 5M / 60fps</option>
+          <select id="quality-select" class="quality-select" title="车机热点自适应画质模式">
+            <option value="auto">画质: 热点自适应</option>
+            <option value="saver">画质: 省流 1.5M / 30fps</option>
+            <option value="balanced">画质: 均衡 3.5M / 60fps</option>
+            <option value="hd">画质: 高清 8M / 60fps</option>
           </select>
           <button class="top-btn" id="btn-audio-route" style="display:none;" title="在车机网页与手机扬声器/蓝牙之间切换音频输出">🔊 输出: 车机网页</button>
           <button class="top-btn" id="btn-mute-audio" style="display:none;" title="网页端静音/取消静音">静音</button>
@@ -106,12 +106,12 @@
 
           <div class="pairing-info">
             <h1>NIO Cast</h1>
-            <p class="subtitle">公网直连 / Cloudflare TURN 穿透 · 车机热点隔离也能连</p>
+            <p class="subtitle">手机连车机 Wi-Fi 热点 · 零中继局域网超低延迟直连</p>
 
             <div class="feature-pills">
-              <span class="pill">公网 STUN + Cloudflare TURN</span>
+              <span class="pill">车机热点 LAN 直连</span>
               <span class="pill">3 路独立虚拟屏并行</span>
-              <span class="pill">WebCodecs 低延迟硬解</span>
+              <span class="pill">WebCodecs 60fps 硬解</span>
               <span class="pill">方向盘切歌 / 刷短视频</span>
             </div>
 
@@ -182,27 +182,29 @@
     </div>
   </div>
 
-  <!-- Network & TURN Diagnostics Modal -->
+  <!-- Hotspot LAN & Stream Diagnostics Modal -->
   <div class="modal-overlay" id="diag-modal" style="display:none;">
     <div class="modal-card">
       <div class="modal-header">
-        <h2>公网连接与传输诊断</h2>
+        <h2>热点直连链路与性能诊断</h2>
         <button class="modal-close" data-close="diag-modal">✕</button>
       </div>
       <div class="diag-body" id="diag-body">
+        <div class="diag-alert" id="diag-mismatch-alert" style="display:none;"></div>
         <div class="diag-row"><span>信令房间</span><strong id="diag-room">--</strong></div>
-        <div class="diag-row"><span>TURN 服务提供方</span><strong id="diag-turn-provider">--</strong></div>
-        <div class="diag-row"><span>当前 ICE 传输路径</span><strong id="diag-ice-path">--</strong></div>
+        <div class="diag-row"><span>直连传输路径</span><strong id="diag-ice-path">--</strong></div>
         <div class="diag-row"><span>本地 / 远端地址</span><strong id="diag-ice-addrs">--</strong></div>
-        <div class="diag-row"><span>本地 Host 候选</span><strong id="diag-local-hosts">--</strong></div>
-        <div class="diag-row"><span>实时 RTT 延迟</span><strong id="diag-rtt">--</strong></div>
-        <div class="diag-row"><span>当前自适应码率</span><strong id="diag-bitrate">--</strong></div>
-        <div class="diag-row"><span>音频接收统计</span><strong id="diag-audio">--</strong></div>
+        <div class="diag-row"><span>本地 Host / mDNS 状态</span><strong id="diag-local-hosts">--</strong></div>
+        <div class="diag-row"><span>实时 / 峰值 RTT</span><strong id="diag-rtt">--</strong></div>
+        <div class="diag-row"><span>手机 Wi-Fi 频段与信号</span><strong id="diag-wifi">--</strong></div>
+        <div class="diag-row"><span>视频码率 / 帧率 / 硬解</span><strong id="diag-bitrate">--</strong></div>
+        <div class="diag-row"><span>手机温控与发送背压</span><strong id="diag-sender">--</strong></div>
+        <div class="diag-row"><span>音频接收与缓冲</span><strong id="diag-audio">--</strong></div>
       </div>
       <div class="modal-footer">
         <button class="ghost-btn" id="btn-unmask-lan">授权局域网直连</button>
         <button class="ghost-btn" id="btn-force-idr">请求关键帧</button>
-        <button class="primary-btn" id="btn-ice-restart">重新协商连接</button>
+        <button class="primary-btn" id="btn-ice-restart">重新协商直连</button>
       </div>
     </div>
   </div>
@@ -338,8 +340,8 @@
             <div class="manual-step">
               <div class="step-num">3</div>
               <div class="step-content">
-                <h3>连接车机 / 电脑大屏开始投屏</h3>
-                <p>在车机浏览器打开本网页，使用手机 App 点击 <strong>「扫码连接」</strong> 或输入 6 位配对码（也支持收藏固定房间号链接如 <code>?room=mycar2026</code>），手机上线后点击网页上的 <strong>「开始投屏」</strong> 即可同时开启最多 3 个独立虚拟屏。</p>
+                <h3>连接车机热点与大屏开始投屏</h3>
+                <p>请先将手机连接至车机 Wi-Fi 热点（推荐 5 GHz 频段以避开蓝牙干扰），在车机浏览器打开本网页，使用手机 App 点击 <strong>「扫码连接」</strong> 或输入 6 位配对码（也支持收藏固定房间号链接如 <code>?room=mycar2026</code>），手机上线后点击网页上的 <strong>「开始投屏」</strong> 即可同时开启最多 3 个独立虚拟屏。</p>
               </div>
             </div>
           </div>
@@ -348,7 +350,7 @@
         <!-- Tab 2: Wireless Debugging Activation -->
         <div class="manual-panel" data-manual-panel="wireless">
           <div class="manual-callout info">
-            <strong>适用条件：</strong> Android 11 及以上系统，手机在<strong>激活时</strong>需连接任意 Wi-Fi（家里、公司或临时热点均可）。激活成功后，上车切换 4G/5G 移动网络或关闭无线调试仍可正常投屏，直到手机重启。
+            <strong>适用条件：</strong> Android 11 及以上系统，手机在<strong>激活时</strong>需连接任意 Wi-Fi（家里、公司或车机热点均可）。激活成功后，上车只需将手机连上车机 Wi-Fi 热点即可极速直连投屏（即使关闭无线调试开关也有效，直到手机重启）。
           </div>
 
           <h3 class="manual-section-title">第一步：开启「开发者选项」</h3>
@@ -677,7 +679,7 @@
             </div>
             <div class="faq-item">
               <h4>Q4：手机连着车机热点，网页一直转圈或提示连接失败？</h4>
-              <p>车机热点常开启 AP 隔离，系统会自动切换至 Cloudflare 公网 TURN 中继穿透。点击左侧「网络」按钮可查看当前路径（<code>LAN 直连</code> / <code>公网 STUN</code> / <code>公网 TURN 中继</code>），并可点击「重新协商连接」或切换「省流」画质。</p>
+              <p>本方案采用<strong>车机热点局域网直连</strong>（零中继、不走公网流量）：① 请确认手机已连上当前车机的 Wi-Fi 热点，且未连接到其他 Wi-Fi；② 优先使用 <strong>5 GHz 车机热点</strong>以减少 2.4 GHz 蓝牙共存抖动；③ 若浏览器隐藏了本地 IP（<code>.local</code> mDNS），请点击左侧「网络 → 授权局域网直连」授予麦克风权限（仅用于解除本地 IP 隐藏，不录音）；④ 若仍超时，请点击「重新协商直连」或查看网络诊断中的子网排查提示。</p>
             </div>
             <div class="faq-item">
               <h4>Q5：部分应用投屏黑屏、老手机无声音，或行车中途提示后台服务断开？</h4>
@@ -691,9 +693,6 @@
 
   <!-- Toast notification -->
   <div class="toast-container" id="toast-container"></div>
-
-  <!-- Hidden Opus WebRTC Audio Element -->
-  <audio id="phoneAudio" autoplay playsinline style="display:none;"></audio>
 
   <script type="module" src="/src/main.ts"></script>
 </body>
