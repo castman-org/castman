@@ -224,7 +224,7 @@
         </div>
         <div class="activate-option">
           <h3>方式二：浏览器 WebUSB 一键开启 5555 端口</h3>
-          <p>用数据线将手机连接到电脑 Chrome / Edge，开启「USB 调试」（小米/红米需同时开启「USB 调试（安全设置）」），点击下方按钮直接执行 <code>adb tcpip 5555</code>：</p>
+          <p>用数据线将手机连接到电脑 Chrome / Edge，开启「USB 调试」（小米/红米需同时开启「USB 调试（安全设置）」，三星 One UI 6/7 需先关闭「设置 → 安全和隐私 → 自动拦截程序」），点击下方按钮直接执行 <code>adb tcpip 5555</code>：</p>
           <div class="webusb-status" id="webusb-status">准备就绪（需在支持 WebUSB 的桌面浏览器使用）</div>
           <div class="webusb-actions">
             <button class="primary-btn" id="btn-webusb-run">连接手机并激活 tcpip 5555</button>
@@ -258,7 +258,7 @@
               <strong>NIO Cast for Android</strong>
               <span class="badge" id="apk-version-badge">检测版本中…</span>
             </div>
-            <p class="apk-subtitle" id="apk-status-desc">由 Cloudflare 边缘网络直链托管，无需科学上网，支持 Android 8.0+ 手机安装。</p>
+            <p class="apk-subtitle" id="apk-status-desc">由 Cloudflare 边缘网络直链托管，无需科学上网，手机浏览器或电脑均可直接下载安装。</p>
             <div class="apk-meta-list">
               <div class="apk-meta-row"><span>安装包文件</span><strong id="apk-filename">niocast-latest.apk</strong></div>
               <div class="apk-meta-row"><span>支持架构</span><strong id="apk-abi">arm64-v8a / armeabi-v7a</strong></div>
@@ -276,6 +276,10 @@
               <button class="ghost-btn" id="btn-download-to-manual" type="button">安装后如何激活？</button>
             </div>
           </div>
+        </div>
+        <div class="manual-callout danger" id="download-compat-notice">
+          <strong>系统兼容性说明：</strong>
+          推荐 <strong>Android 11–15</strong> 免电脑无线调试激活；<strong>Android 8–10</strong> 需使用 WebUSB / 电脑 <code>adb tcpip 5555</code> 激活（其中 Android 8–9 缺少内置 Opus 编码器，网页内录音频受限）；<strong>不支持纯血鸿蒙 HarmonyOS NEXT 5.0+（含「卓易通」/「出境易」沙箱容器）</strong>。
         </div>
         <div class="manual-callout info">
           <strong>安装提示：</strong>
@@ -296,7 +300,7 @@
         <button class="manual-tab active" data-manual-tab="quickstart" type="button">快速上手</button>
         <button class="manual-tab" data-manual-tab="wireless" type="button">无线调试激活（推荐）</button>
         <button class="manual-tab" data-manual-tab="webusb" type="button">WebUSB / 电脑激活</button>
-        <button class="manual-tab" data-manual-tab="brands" type="button">品牌必看设置</button>
+        <button class="manual-tab" data-manual-tab="brands" type="button">机型支持与品牌设置</button>
         <button class="manual-tab" data-manual-tab="faq" type="button">车机连接与排查</button>
       </div>
       <div class="manual-body">
@@ -310,9 +314,10 @@
               <div class="step-num">1</div>
               <div class="step-content">
                 <h3>下载并安装手机端 App</h3>
-                <p>在 Android 8.0 及以上手机上下载安装 NIO Cast APK，并授予通知权限（用于无线调试配对码回复）与相机权限（用于扫码连接车机）。</p>
+                <p>在 Android 8.0 及以上手机上下载安装 NIO Cast APK（推荐 <strong>Android 11–15</strong> 体验完整免电脑无线激活与系统内录；<strong>不支持纯血鸿蒙 HarmonyOS NEXT 5.0+</strong>），并授予通知权限（用于无线调试配对码回复）与相机权限（用于扫码连接车机）。</p>
                 <div class="step-actions">
                   <button class="primary-btn" id="btn-manual-open-download" type="button">打开下载弹窗 / 扫码下载</button>
+                  <button class="ghost-btn" data-jump-manual="brands" type="button">查看机型支持一览与品牌设置 →</button>
                 </div>
               </div>
             </div>
@@ -411,7 +416,7 @@
               <div class="step-num">1</div>
               <div class="step-content">
                 <h3>手机开启「USB 调试」</h3>
-                <p>先按「无线调试激活」中的第一步开启开发者选项，然后进入 <strong>设置 → 开发者选项</strong>，打开 <strong>「USB 调试」</strong>（小米/红米手机必须同时打开 <strong>「USB 调试（安全设置）」</strong>）。</p>
+                <p>先按「无线调试激活」中的第一步开启开发者选项，然后进入 <strong>设置 → 开发者选项</strong>，打开 <strong>「USB 调试」</strong>（小米/红米手机必须同时打开 <strong>「USB 调试（安全设置）」</strong>；三星 One UI 6/7 需先关闭 <strong>「设置 → 安全和隐私 → 自动拦截程序」</strong>）。</p>
               </div>
             </div>
             <div class="manual-step">
@@ -437,44 +442,202 @@
           </div>
         </div>
 
-        <!-- Tab 4: Brand Settings -->
+        <!-- Tab 4: Brand Settings & Device Compatibility -->
         <div class="manual-panel" data-manual-panel="brands">
-          <div class="manual-callout warn">
-            <strong>重要提醒：</strong> 部分国产手机系统默认禁止 ADB 模拟触控或会严格查杀熄屏后台进程，请按你的手机品牌完成以下一次性设置，可显著提升稳定性和反控成功率。
+          <div class="manual-callout danger">
+            <strong>纯血鸿蒙（HarmonyOS NEXT 5.0+）不支持：</strong> 华为 <strong>HarmonyOS 2–4 / EMUI</strong> 保留安卓兼容层可有限支持（多数需用 WebUSB / 电脑 <code>adb tcpip 5555</code>），但升级至 <strong>HarmonyOS NEXT 5.0+（纯血鸿蒙）</strong>后系统已彻底移除 AOSP 与 ADB，无法原生安装 APK；即使通过「卓易通」/「出境易」沙箱容器运行，也无法获取宿主机 ADB、虚拟屏采集、触控反控与系统内录音频权限。
           </div>
+
+          <div class="manual-callout info">
+            <strong>Android 系统版本支持分层：</strong>
+            <strong>Android 11–15</strong>（主力推荐，支持免电脑无线调试、多虚拟屏与系统内录音频）；
+            <strong>Android 10 与 Android 8–9</strong>（无原生无线调试，需用 WebUSB / 电脑 <code>adb tcpip 5555</code>，且 Android 8–9 缺少内置 Opus 编码器导致网页内录受限，可切手机/蓝牙播放）；
+            <strong>Android 16</strong>（上游虚拟屏与音频策略存在变更，当前为有限支持，建议关注版本更新）。
+          </div>
+
+          <h3 class="manual-section-title">主流安卓机型 / 系统支持一览</h3>
+          <div class="compat-table-wrap">
+            <table class="compat-table">
+              <thead>
+                <tr>
+                  <th>品牌 / 系统</th>
+                  <th>支持等级</th>
+                  <th>推荐激活方式</th>
+                  <th>核心必看要点</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Google Pixel / 摩托罗拉 / Nothing / 类原生 AOSP</strong><br><small>Android 11–15</small></td>
+                  <td><span class="support-badge full">完整支持</span></td>
+                  <td>无线调试</td>
+                  <td>触控与内录开箱即用；Android 14+ 推荐开启「停用子进程限制」，电池设「不受限制」（Android 16 见上方版本说明）</td>
+                </tr>
+                <tr>
+                  <td><strong>小米 / 红米 / POCO</strong><br><small>MIUI 12–14 / HyperOS 1–2</small></td>
+                  <td><span class="support-badge conditional">需额外设置</span></td>
+                  <td>无线调试</td>
+                  <td>必开「USB 调试（安全设置）」（插 SIM 卡 + 小米账号 + 联网）；通知改原生样式或分屏输入；放行「读取应用列表」</td>
+                </tr>
+                <tr>
+                  <td><strong>荣耀（Honor）</strong><br><small>MagicOS 7–9（Android 13–15）</small></td>
+                  <td><span class="support-badge conditional">需额外设置</span></td>
+                  <td>无线调试</td>
+                  <td>独立于华为且保留原生无线调试；有线/WebUSB 开「仅充电模式下允许 ADB 调试」；应用启动改手动管理 + 加锁</td>
+                </tr>
+                <tr>
+                  <td><strong>OPPO / 一加 / 真我</strong><br><small>ColorOS 12–15 / Realme UI / OxygenOS</small></td>
+                  <td><span class="support-badge conditional">需额外设置</span></td>
+                  <td>无线调试</td>
+                  <td>开发者选项底部必开「禁止权限监控」；耗电管理允许完全后台行为 + 加锁对抗墓碑；放行「读取应用列表」</td>
+                </tr>
+                <tr>
+                  <td><strong>vivo / iQOO</strong><br><small>OriginOS 3–5 / FuntouchOS</small></td>
+                  <td><span class="support-badge conditional">需额外设置</span></td>
+                  <td>无线调试</td>
+                  <td>必开「USB 调试（安全设置）」/「USB 模拟点击」；允许后台高耗电 + 加锁；开启悬浮/锁屏通知及后台 Wi-Fi</td>
+                </tr>
+                <tr>
+                  <td><strong>三星（Samsung）</strong><br><small>One UI 5–7（Android 13–15）</small></td>
+                  <td><span class="support-badge conditional">需额外设置</span></td>
+                  <td>无线调试</td>
+                  <td><strong>One UI 6/7 必先关闭「自动拦截程序」</strong>；电池「不受限制」并移出休眠/深度休眠列表；勿同时开启 Samsung DeX</td>
+                </tr>
+                <tr>
+                  <td><strong>魅族 / 努比亚（红魔）等国内分支</strong><br><small>Flyme / MyOS / RedMagic OS</small></td>
+                  <td><span class="support-badge conditional">需额外设置</span></td>
+                  <td>无线调试</td>
+                  <td>魅族开启安全输入/关闭支付保护；努比亚/红魔关闭「应用冻结/休眠优化」（NeoPower）+ 允许后台运行 + 加锁</td>
+                </tr>
+                <tr>
+                  <td><strong>华为（HarmonyOS 2–4 / EMUI）</strong><br><small>兼容安卓版（Android 10 / 12）</small></td>
+                  <td><span class="support-badge partial">有限支持</span></td>
+                  <td>WebUSB / 电脑 <code>5555</code></td>
+                  <td>多数机型无原生无线配对入口，优先用 WebUSB / 电脑 <code>adb tcpip 5555</code> +「仅充电模式下允许 ADB 调试」；启动改手动管理</td>
+                </tr>
+                <tr>
+                  <td><strong>华为（HarmonyOS NEXT 5.0+）</strong><br><small>纯血鸿蒙（非 AOSP）</small></td>
+                  <td><span class="support-badge unsupported">不支持</span></td>
+                  <td>—</td>
+                  <td>系统已移除 AOSP / ART / ADB，无法安装 APK；「卓易通」/「出境易」沙箱容器亦无法替代宿主机权限</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3 class="manual-section-title">分品牌一次性设置指南</h3>
           <div class="brand-grid">
             <div class="brand-card">
-              <h3>小米 / 红米 / POCO（MIUI / HyperOS）</h3>
+              <div class="brand-card-header">
+                <h3>小米 / 红米 / POCO（MIUI 12–14 / HyperOS 1–2）</h3>
+                <span class="support-badge conditional">需额外设置</span>
+              </div>
               <ul>
-                <li><strong>必须开启</strong>：开发者选项 → <strong>「USB 调试（安全设置）」</strong>，否则车机大屏只能看画面无法点击滑动。</li>
-                <li>应用设置 → NIO Cast → 省电策略设为 <strong>「无限制」</strong>，并开启「自启动」。</li>
-                <li>若无线调试通知栏无法直接回复，可使用系统小窗模式手动输入配对码。</li>
+                <li><strong>必开触控开关</strong>：开发者选项中开启 <strong>「USB 调试（安全设置）」</strong>（需插有效 SIM 卡 + 登录小米账号 + 联网通过倒计时确认），否则大屏只能看画面无法点击滑动；开启后若仍无效建议重启一次手机。</li>
+                <li><strong>配对通知处理</strong>：若无线配对通知无输入框，前往 <code>设置 → 通知与状态栏 → 通知样式</code> 切换为 <strong>「原生样式」</strong>，或直接用分屏/小窗在 App 内手动输入端口与配对码。</li>
+                <li><strong>保活与权限</strong>：省电策略设为 <strong>「无限制」</strong> + 开启「自启动」+ 最近任务卡片<strong>加锁</strong>；隐私保护中放行 <strong>「读取应用列表」</strong>（避免应用抽屉空白）；安装被拦截见「纯净模式」。</li>
+                <li><strong>避坑提醒</strong>：<strong>切勿盲目关闭「MIUI 优化 / 系统优化」</strong>（HyperOS 多已隐藏，关闭会重置已授予的应用权限）。</li>
               </ul>
             </div>
+
             <div class="brand-card">
-              <h3>华为 / 荣耀（HarmonyOS / MagicOS）</h3>
+              <div class="brand-card-header">
+                <h3>华为（HarmonyOS 2–4 / EMUI 兼容安卓版）</h3>
+                <span class="support-badge partial">有限支持</span>
+              </div>
               <ul>
-                <li>开发者选项中开启 <strong>「仅充电模式下允许 ADB 调试」</strong>，避免切换 USB 模式后权限失效。</li>
-                <li>设置 → 应用和服务 → 应用启动管理 → 将 NIO Cast 改为<strong>手动管理</strong>（全选允许自启动/关联启动/后台活动）。</li>
+                <li><strong>版本区分</strong>：仅适用于保留安卓兼容层的 HarmonyOS 2–4 / EMUI，与纯血鸿蒙 NEXT 5.0+ 不同。</li>
+                <li><strong>激活方式</strong>：多数机型开发者选项中缺少「无线调试 → 使用配对码配对设备」入口，建议优先用电脑 Chrome / Edge <strong>WebUSB 一键激活</strong>或 <code>adb tcpip 5555</code>（手机重启后需重做）。</li>
+                <li><strong>ADB 必开开关</strong>：<code>设置 → 系统和更新 → 开发人员选项</code> 开启 <strong>「USB 调试」</strong> 与 <strong>「仅充电模式下允许 ADB 调试」</strong>（插线未识别时可将 USB 用途切为「传输文件」）。</li>
+                <li><strong>保活与安装</strong>：<code>应用和服务 → 应用启动管理 → NIO Cast</code> 改为 <strong>手动管理</strong>（自启动 / 关联启动 / 后台活动全选）+ 最近任务<strong>加锁</strong>；安装或更新遇阻请在「纯净模式」关闭增强防护或单次密码放行。</li>
               </ul>
             </div>
-            <div class="brand-card">
-              <h3>OPPO / 一加 / 真我（ColorOS）</h3>
+
+            <div class="brand-card brand-card-unsupported">
+              <div class="brand-card-header">
+                <h3>华为（HarmonyOS NEXT 5.0+ 纯血鸿蒙）</h3>
+                <span class="support-badge unsupported">不支持</span>
+              </div>
               <ul>
-                <li>开发者选项滑到最底部，开启 <strong>「禁止权限监控」</strong>，确保虚拟屏触控注入正常。</li>
-                <li>电池设置中将 NIO Cast 设为允许完全后台行为，并在多任务卡片右上角加锁。</li>
+                <li><strong>不支持原因</strong>：HarmonyOS NEXT 5.0+ 已彻底移除 AOSP 框架、ART 与 ADB 协议（改用 <code>hdc</code> 与原生 <code>.hap</code> 生态），无法原生安装运行 Android APK 与 <code>app_process</code> 虚拟屏守护进程。</li>
+                <li><strong>容器局限</strong>：<strong>「卓易通」/「出境易」</strong>等过渡工具运行在独立沙箱容器内，无法获取宿主机 ADB、宿主机屏幕采集、跨应用触控反控或系统全局内录音频权限，因此也无法用于本方案投屏。</li>
               </ul>
             </div>
+
             <div class="brand-card">
-              <h3>vivo / iQOO（OriginOS）</h3>
+              <div class="brand-card-header">
+                <h3>荣耀（MagicOS 7–9）</h3>
+                <span class="support-badge conditional">需额外设置</span>
+              </div>
               <ul>
-                <li>开发者选项开启 <strong>「USB 调试」</strong> 与 <strong>「USB 模拟点击 / 安全设置」</strong>。</li>
-                <li>设置 → 电池 → 后台耗电管理 → NIO Cast 选择<strong>允许后台高耗电</strong>。</li>
+                <li><strong>独立于华为</strong>：MagicOS 7–9 基于 Android 13–15，保留完整原生 <strong>「无线调试」</strong>，可直接在手机端免电脑完成配对激活。</li>
+                <li><strong>有线/WebUSB 开关</strong>：<code>设置 → 系统和更新 → 开发人员选项</code> 中，使用数据线或 WebUSB 激活时务必开启 <strong>「仅充电模式下允许 ADB 调试」</strong>。</li>
+                <li><strong>保活与安装</strong>：<code>设置 → 应用 → 应用启动管理 → NIO Cast</code> 关闭自动管理并设为 <strong>手动管理</strong>（自启动 / 关联启动 / 后台活动全开）+ 最近任务<strong>加锁</strong>；侧载或自更新拦截请在「纯净模式」中放行。</li>
+              </ul>
+            </div>
+
+            <div class="brand-card">
+              <div class="brand-card-header">
+                <h3>OPPO / 一加 / 真我（ColorOS 12–15 / Realme UI / OxygenOS）</h3>
+                <span class="support-badge conditional">需额外设置</span>
+              </div>
+              <ul>
+                <li><strong>必开触控开关</strong>：<code>设置 → 其他设置 → 开发者选项</code> 滑至最底部，务必开启 <strong>「禁止权限监控」</strong>（若有「USB 调试（安全设置）」一并开启），否则无法在车机端触控操作。</li>
+                <li><strong>对抗墓碑冻结</strong>：<code>应用信息 → 耗电管理（电池）</code> 设为 <strong>允许完全后台行为 / 允许后台活动</strong>，同时开启「允许自启动」「允许关联启动」并在多任务卡片右上角<strong>加锁</strong>。</li>
+                <li><strong>权限与版本差异</strong>：允许 <strong>「读取应用列表」</strong> 以便车机侧展示全部手机应用；国内 ColorOS 的 10 分钟空闲 USB 超时不会影响已启动的本地投屏守护进程；海外一加 <strong>OxygenOS</strong> 限制更轻，但仍须开启 <code>Disable permission monitoring</code>。</li>
+              </ul>
+            </div>
+
+            <div class="brand-card">
+              <div class="brand-card-header">
+                <h3>vivo / iQOO（OriginOS 3–5 / FuntouchOS）</h3>
+                <span class="support-badge conditional">需额外设置</span>
+              </div>
+              <ul>
+                <li><strong>必开触控开关</strong>：<code>设置 → 系统管理 → 开发者选项</code> 开启「USB 调试」「无线调试」及 <strong>「USB 调试（安全设置）」/「USB 模拟点击」</strong>（部分版本需登录 vivo 账号并联网开启）。</li>
+                <li><strong>保活设置</strong>：<code>应用信息 → 电池</code> 选择 <strong>允许后台高耗电</strong> + 开启「自启动」+ 最近任务下拉卡片<strong>加锁</strong>。</li>
+                <li><strong>配对通知与联网</strong>：开启 NIO Cast 的 <strong>悬浮/横幅通知与锁屏通知</strong>，并在「联网控制」允许后台 Wi-Fi 联网；若通知栏仍被折叠，直接使用分屏在 App 内手动输入端口与 6 位配对码。</li>
+              </ul>
+            </div>
+
+            <div class="brand-card">
+              <div class="brand-card-header">
+                <h3>三星（One UI 5–7）</h3>
+                <span class="support-badge conditional">需额外设置</span>
+              </div>
+              <ul>
+                <li><strong>One UI 6/7 必做前置</strong>：务必先进入 <code>设置 → 安全和隐私 → 自动拦截程序</code> 并<strong>关闭</strong>，否则系统会直接拦截侧载 APK 安装与 USB ADB 调试。</li>
+                <li><strong>电池与休眠白名单</strong>：<code>应用程序 → NIO Cast → 电池</code> 设为 <strong>「不受限制」</strong>；同时到 <code>电池 → 后台使用限制</code> 将 NIO Cast 移出 <strong>「休眠 / 深度休眠应用程序」</strong>，并加入 <strong>「从不自动休眠」</strong>。</li>
+                <li><strong>触控与多屏</strong>：消费级机型触控反控开箱即用；投屏期间请勿同时开启 <strong>Samsung DeX</strong>，避免虚拟屏焦点与分辨率冲突。</li>
+              </ul>
+            </div>
+
+            <div class="brand-card">
+              <div class="brand-card-header">
+                <h3>Google Pixel / 摩托罗拉 / Nothing / 类原生 AOSP</h3>
+                <span class="support-badge full">完整支持</span>
+              </div>
+              <ul>
+                <li><strong>最纯净体验</strong>：Android 11–15 上无线调试配对、通知栏内联回复与触控注入均开箱即用，无额外安全点击拦截。</li>
+                <li><strong>防后台守护进程被回收</strong>：Android 14+ 强烈建议在 <code>设置 → 系统 → 开发者选项</code> 中开启 <strong>「停用子进程限制」</strong>（<code>Disable child process restrictions</code>），并将 NIO Cast 电池设为 <strong>「不受限制」</strong>。</li>
+                <li><strong>版本说明</strong>：Android 16 存在上游虚拟屏/音频变更，目前处于有限适配阶段，建议升级前留意新版本更新日志。</li>
+              </ul>
+            </div>
+
+            <div class="brand-card">
+              <div class="brand-card-header">
+                <h3>魅族 / 努比亚（红魔）等国内分支（Flyme / MyOS / RedMagic OS）</h3>
+                <span class="support-badge conditional">需额外设置</span>
+              </div>
+              <ul>
+                <li><strong>魅族（Flyme / Flyme AIOS）</strong>：开发者选项开启「USB 调试」「无线调试」及 <strong>「允许安全输入 / USB 调试（安全设置）」</strong>，如拦截调试请临时关闭 <strong>Flyme 支付保护</strong>；后台管理设为 <strong>「允许后台运行」</strong> + 加锁。</li>
+                <li><strong>努比亚 / 红魔（MyOS / RedMagic OS）</strong>：电池与 NeoPower 设置中关闭 NIO Cast 的 <strong>「应用冻结 / 休眠优化」</strong>，设为 <strong>「允许后台运行」</strong> 并锁定最近任务卡片，投屏前避开红魔游戏空间接管。</li>
               </ul>
             </div>
           </div>
-          <div class="manual-callout info" style="margin-top:12px;">
-            <strong>一键保活入口：</strong> 在 NIO Cast App 首页点击 <strong>「省电策略『无限制』」</strong> 按钮可直接跳转到系统电池白名单设置；熄屏投屏前建议在手机多任务界面给 NIO Cast <strong>加锁</strong>。
+
+          <div class="manual-callout info">
+            <strong>通用保活建议：</strong> 在 NIO Cast App 首页点击 <strong>「省电策略『无限制』」</strong> 可直达系统电池白名单；锁屏/熄屏投屏前请在手机多任务界面给 NIO Cast <strong>加锁</strong>；Android 12+ 机型若在开发者选项中提供 <strong>「停用子进程限制」</strong>，一并开启可显著减少长途行车中后台守护进程被系统回收的概率。
           </div>
         </div>
 
@@ -510,11 +673,15 @@
             </div>
             <div class="faq-item">
               <h4>Q3：画面可以正常投屏，但在车机屏幕上点击没有反应？</h4>
-              <p>小米/红米/vivo/OPPO 手机请检查开发者选项是否开启了「USB 调试（安全设置）」或「禁止权限监控」（详见「品牌必看设置」标签页）。</p>
+              <p>小米/红米/vivo/OPPO 手机请检查开发者选项是否开启了「USB 调试（安全设置）」「USB 模拟点击」或「禁止权限监控」；三星 One UI 6/7 请先关闭「自动拦截程序」；华为（HarmonyOS 2–4）/荣耀使用有线激活请开启「仅充电模式下允许 ADB 调试」（详见 <strong>「机型支持与品牌设置」</strong> 标签页）。</p>
             </div>
             <div class="faq-item">
               <h4>Q4：手机连着车机热点，网页一直转圈或提示连接失败？</h4>
               <p>车机热点常开启 AP 隔离，系统会自动切换至 Cloudflare 公网 TURN 中继穿透。点击左侧「网络」按钮可查看当前路径（<code>LAN 直连</code> / <code>公网 STUN</code> / <code>公网 TURN 中继</code>），并可点击「重新协商连接」或切换「省流」画质。</p>
+            </div>
+            <div class="faq-item">
+              <h4>Q5：部分应用投屏黑屏、老手机无声音，或行车中途提示后台服务断开？</h4>
+              <p>① <strong>银行、密码键盘及 DRM 加密视频 App</strong> 开启了系统 <code>FLAG_SECURE</code> 防截屏保护，在 Android 虚拟屏上会显示黑屏，属系统安全限制；② <strong>Android 8–9</strong> 缺少系统内置 Opus 编码器（且个别应用禁止内录），可点击顶部 <strong>「📱 输出: 手机/蓝牙」</strong> 走车载蓝牙出声；③ 若长途行车中后台守护进程被手机省电策略或 Android 12+ 子进程限制清理，请按「机型支持与品牌设置」做好省电无限制与加锁，并在连接 Wi-Fi 后点击 App 内「一键无线激活」（或重新执行 WebUSB <code>5555</code>）即可恢复。</p>
             </div>
           </div>
         </div>

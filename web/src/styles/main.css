@@ -1365,7 +1365,7 @@ input[type="password"]:focus {
 
 /* User Manual Modal */
 .modal-manual {
-  max-width: 780px;
+  max-width: 840px;
   max-height: 100%;
 }
 
@@ -1511,7 +1511,9 @@ input[type="password"]:focus {
 
 .step-content code,
 .manual-callout code,
-.faq-item code {
+.faq-item code,
+.brand-card code,
+.compat-table code {
   background: rgba(59, 130, 246, 0.14);
   color: var(--brand);
   padding: 1px 6px;
@@ -1594,4 +1596,158 @@ input[type="password"]:focus {
   font-size: 12.5px;
   color: var(--text-muted);
   line-height: 1.6;
+}
+
+/* Mainstream Android Device Support Matrix & Badges (Dual-Theme Responsive) */
+.manual-callout.danger {
+  background: rgba(239, 68, 68, 0.1);
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.compat-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+}
+
+.compat-table {
+  width: 100%;
+  min-width: 620px;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.compat-table th,
+.compat-table td {
+  padding: 9px 11px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border);
+}
+
+.compat-table thead th {
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.compat-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.compat-table td small {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.compat-table td:nth-child(2),
+.compat-table td:nth-child(3) {
+  white-space: nowrap;
+}
+
+.support-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.support-badge.full {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.35);
+  color: var(--success);
+}
+
+.support-badge.conditional {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(59, 130, 246, 0.35);
+  color: var(--brand);
+}
+
+.support-badge.partial {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: var(--warn);
+}
+
+.support-badge.unsupported {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: var(--danger);
+}
+
+/* Light-theme WCAG AA (>= 4.5:1) contrast overrides for daytime in-car readability */
+[data-theme="light"] .support-badge.full {
+  background: #ecfdf5;
+  border-color: rgba(21, 128, 61, 0.3);
+  color: #15803d;
+}
+
+[data-theme="light"] .support-badge.conditional {
+  background: #eff6ff;
+  border-color: rgba(29, 78, 216, 0.3);
+  color: #1d4ed8;
+}
+
+[data-theme="light"] .support-badge.partial {
+  background: #fffbeb;
+  border-color: rgba(180, 83, 9, 0.32);
+  color: #b45309;
+}
+
+[data-theme="light"] .support-badge.unsupported {
+  background: #fef2f2;
+  border-color: rgba(185, 28, 28, 0.3);
+  color: #b91c1c;
+}
+
+.brand-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.brand-card-header h3 {
+  flex: 1;
+  min-width: 0;
+}
+
+.brand-card.brand-card-unsupported {
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.05);
+}
+
+.brand-card.brand-card-unsupported h3 {
+  color: var(--danger);
+}
+
+@media (max-width: 640px) {
+  .compat-table {
+    min-width: 540px;
+    font-size: 12px;
+  }
+
+  .compat-table th,
+  .compat-table td {
+    padding: 7px 9px;
+  }
+
+  .brand-card-header {
+    gap: 6px;
+  }
 }
