@@ -923,9 +923,10 @@ object HiddenApi {
         }
     }
 
-    fun getShellContext(): android.content.Context? = getSystemContext()
+    fun getShellContext(packageName: String = "com.android.shell"): android.content.Context? =
+        getSystemContext(packageName)
 
-    private fun getSystemContext(): android.content.Context? {
+    private fun getSystemContext(packageName: String = "com.android.shell"): android.content.Context? {
         return try {
             val atClass = Class.forName("android.app.ActivityThread")
             val at = atClass.getMethod("currentActivityThread").invoke(null)
@@ -933,14 +934,16 @@ object HiddenApi {
             val base = atClass.getMethod("getSystemContext").invoke(at) as? android.content.Context
                 ?: return null
             // DisplayHostDaemon runs under UID 2000 (shell), so packageName/opPackageName/AttributionSource
-            // MUST be "com.android.shell" to satisfy DisplayManager & AudioRecord UID checks.
+            // MUST match the shell identity ("com.android.shell" on Android 12–15, "shell" on Android 16+)
+            // to satisfy DisplayManager & AudioRecord UID checks.
             object : android.content.ContextWrapper(base) {
-                override fun getPackageName(): String = "com.android.shell"
-                override fun getOpPackageName(): String = "com.android.shell"
+                override fun getPackageName(): String = packageName
+                override fun getOpPackageName(): String = packageName
+                override fun getApplicationContext(): android.content.Context = this
                 override fun getAttributionSource(): android.content.AttributionSource {
                     return if (Build.VERSION.SDK_INT >= 31) {
                         android.content.AttributionSource.Builder(android.os.Process.myUid())
-                            .setPackageName("com.android.shell")
+                            .setPackageName(packageName)
                             .build()
                     } else {
                         super.getAttributionSource()

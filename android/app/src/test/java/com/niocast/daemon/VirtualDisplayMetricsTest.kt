@@ -245,6 +245,29 @@ class VirtualDisplayMetricsTest {
     }
 
     @Test
+    fun audioBuilderAttemptsPrioritizeShellPresetAndFormatUnavailableReason() {
+        val attempts = AudioCaptureSession.defaultBuilderAttempts()
+        assertEquals(6, attempts.size)
+        assertEquals(
+            AudioCaptureSession.BuilderAttempt(
+                useShellContext = true,
+                useInternalPreset = true,
+                shellPackageName = "com.android.shell",
+            ),
+            attempts.first(),
+        )
+        assertTrue(attempts.any { it.useShellContext && it.shellPackageName == "shell" })
+        assertTrue(attempts.any { !it.useShellContext && it.useInternalPreset })
+
+        assertEquals("REMOTE_SUBMIX_UNAVAILABLE", AudioCaptureSession.formatUnavailableReason(null))
+        assertEquals("REMOTE_SUBMIX_UNAVAILABLE", AudioCaptureSession.formatUnavailableReason("   "))
+        assertEquals(
+            "REMOTE_SUBMIX_UNAVAILABLE (state=0)",
+            AudioCaptureSession.formatUnavailableReason("state=0"),
+        )
+    }
+
+    @Test
     fun daemonOutboundSchedulerPrioritizesAudioAndHandlesPerSlotOverflowTailDrop() {
         val requestedIdrSlots = mutableListOf<Int>()
         val scheduler = DaemonOutboundScheduler(

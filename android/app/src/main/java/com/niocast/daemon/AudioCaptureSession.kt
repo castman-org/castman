@@ -43,6 +43,36 @@ class AudioCaptureSession(
         const val SILENCE_GATE_HOLD_FRAMES = 15 // 300ms (15 * 20ms)
         private const val DEQUEUE_TIMEOUT_US = 10_000L
 
+        internal data class BuilderAttempt(
+            val useShellContext: Boolean,
+            val useInternalPreset: Boolean,
+            val shellPackageName: String = "com.android.shell",
+        )
+
+        /**
+         * Ordered AudioRecord.Builder attempts for REMOTE_SUBMIX across Android 11–16 & OEM ROMs.
+         * Intentionally omits `setPrivacySensitive(...)` (AOSP rejects any non-default privacy
+         * flag on REMOTE_SUBMIX with UnsupportedOperationException) and `setPerformanceMode(...)`
+         * (virtual r_submix HAL does not support low-latency/fast capture).
+         */
+        internal fun defaultBuilderAttempts(): List<BuilderAttempt> = listOf(
+            BuilderAttempt(useShellContext = true, useInternalPreset = true, shellPackageName = "com.android.shell"),
+            BuilderAttempt(useShellContext = true, useInternalPreset = false, shellPackageName = "com.android.shell"),
+            BuilderAttempt(useShellContext = true, useInternalPreset = true, shellPackageName = "shell"),
+            BuilderAttempt(useShellContext = true, useInternalPreset = false, shellPackageName = "shell"),
+            BuilderAttempt(useShellContext = false, useInternalPreset = true),
+            BuilderAttempt(useShellContext = false, useInternalPreset = false),
+        )
+
+        internal fun formatUnavailableReason(lastError: String?): String {
+            val trimmed = lastError?.trim()?.take(80)
+            return if (trimmed.isNullOrEmpty()) {
+                "REMOTE_SUBMIX_UNAVAILABLE"
+            } else {
+                "REMOTE_SUBMIX_UNAVAILABLE ($trimmed)"
+            }
+        }
+
         /**
          * Fast 8-byte Long-step silence detector (<2 us for 3,840 B PCM).
          */
@@ -94,9 +124,9 @@ class AudioCaptureSession(
         unsupportedReason = null
         silenceResumePtsUs.set(-1L)
 
-        val rec = createRemoteSubmixRecorder()
+        val (rec, lastErr) = createRemoteSubmixRecorder()
         if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) {
-            val reason = "REMOTE_SUBMIX_UNAVAILABLE"
+            val reason = formatUnavailableReason(lastErr)
             unsupportedReason = reason
             Log.e(TAG, "AudioRecord REMOTE_SUBMIX init failed ($reason)")
             rec?.release()
@@ -171,7 +201,7 @@ class AudioCaptureSession(
     }
 
     @SuppressLint("MissingPermission")
-    private fun createRemoteSubmixRecorder(): AudioRecord? {
+    private fun createRemoteSubmixRecorder(): Pair<AudioRecord?, String?> {
         val minBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_STEREO,
@@ -184,20 +214,11 @@ class AudioCaptureSession(
             .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
             .build()
 
-        // Try OEM-compatible builder combinations:
-        // 1) shellContext + internalCapturePreset + privacySensitive(false)
-        // 2) shellContext + setAudioSource + privacySensitive(false)
-        // 3) no shellContext + internalCapturePreset (ColorOS / OxygenOS / RealmeUI / Android 11)
-        // 4) no shellContext + setAudioSource
-        val attempts = listOf(
-            Pair(true, true),
-            Pair(true, false),
-            Pair(false, true),
-            Pair(false, false),
-        )
-        for ((useShellCtx, useInternalPreset) in attempts) {
-            val rec = tryBuildAudioRecord(audioFormat, bufSize, useShellCtx, useInternalPreset)
-            if (rec != null) return rec
+        var lastError: String? = null
+        for (attempt in defaultBuilderAttempts()) {
+            val (rec, err) = tryBuildAudioRecord(audioFormat, bufSize, attempt)
+            if (rec != null) return Pair(rec, null)
+            if (err != null) lastError = err
         }
 
         // Final fallback: legacy constructor
@@ -211,14 +232,16 @@ class AudioCaptureSession(
             )
             if (legacy.state == AudioRecord.STATE_INITIALIZED) {
                 Log.i(TAG, "AudioRecord created via legacy constructor")
-                legacy
+                Pair(legacy, null)
             } else {
+                val state = legacy.state
                 legacy.release()
-                null
+                Pair(null, lastError ?: "legacy state=$state")
             }
         } catch (t: Throwable) {
-            Log.e(TAG, "Legacy AudioRecord failed: ${t.message}")
-            null
+            val msg = t.cause?.message ?: t.message ?: t.javaClass.simpleName
+            Log.e(TAG, "Legacy AudioRecord failed: $msg")
+            Pair(null, lastError ?: msg)
         }
     }
 
@@ -226,30 +249,19 @@ class AudioCaptureSession(
     private fun tryBuildAudioRecord(
         audioFormat: AudioFormat,
         bufSize: Int,
-        useShellContext: Boolean,
-        useInternalPreset: Boolean,
-    ): AudioRecord? {
+        attempt: BuilderAttempt,
+    ): Pair<AudioRecord?, String?> {
         return try {
             val builder = AudioRecord.Builder()
                 .setAudioFormat(audioFormat)
                 .setBufferSizeInBytes(bufSize)
 
-            if (useShellContext && Build.VERSION.SDK_INT >= 31) {
-                HiddenApi.getShellContext()?.let { builder.setContext(it) }
-            }
-
-            if (Build.VERSION.SDK_INT >= 30) {
-                runCatching { builder.setPrivacySensitive(false) }
-            }
-
-            // Best-effort low-latency mode where exposed on AudioRecord.Builder
-            runCatching {
-                builder.javaClass.getMethod("setPerformanceMode", Int::class.javaPrimitiveType)
-                    .invoke(builder, 1) // PERFORMANCE_MODE_LOW_LATENCY
+            if (attempt.useShellContext && Build.VERSION.SDK_INT >= 31) {
+                HiddenApi.getShellContext(attempt.shellPackageName)?.let { builder.setContext(it) }
             }
 
             var presetApplied = false
-            if (useInternalPreset) {
+            if (attempt.useInternalPreset) {
                 runCatching {
                     val ab = AudioAttributes.Builder()
                     ab.javaClass.getMethod("setInternalCapturePreset", Int::class.javaPrimitiveType)
@@ -268,18 +280,20 @@ class AudioCaptureSession(
             if (rec.state == AudioRecord.STATE_INITIALIZED) {
                 Log.i(
                     TAG,
-                    "AudioRecord initialized (shellCtx=$useShellContext, internalPreset=$presetApplied, buf=$bufSize)",
+                    "AudioRecord initialized (shellCtx=${attempt.useShellContext}, pkg=${attempt.shellPackageName}, internalPreset=$presetApplied, buf=$bufSize)",
                 )
-                return rec
+                return Pair(rec, null)
             }
+            val state = rec.state
             rec.release()
-            null
+            Pair(null, "state=$state")
         } catch (t: Throwable) {
+            val err = t.cause?.message ?: t.message ?: t.javaClass.simpleName
             Log.w(
                 TAG,
-                "AudioRecord.Builder attempt (shellCtx=$useShellContext, preset=$useInternalPreset) failed: ${t.cause?.message ?: t.message}",
+                "AudioRecord.Builder attempt (shellCtx=${attempt.useShellContext}, pkg=${attempt.shellPackageName}, preset=${attempt.useInternalPreset}) failed: $err",
             )
-            null
+            Pair(null, err)
         }
     }
 
