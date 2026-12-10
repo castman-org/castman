@@ -51,11 +51,16 @@ body {
   display: flex;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
+  height: var(--app-height, 100dvh);
+  padding-bottom: var(--bottom-dock-clearance, env(safe-area-inset-bottom, 0px));
 }
 
 /* Sidebar */
 .sidebar {
   width: 72px;
+  height: 100%;
+  min-height: 0;
   flex-shrink: 0;
   background: var(--bg-elevated);
   border-right: 1px solid var(--border);
@@ -165,6 +170,10 @@ body {
 .sb-brand {
   background: linear-gradient(135deg, #2563eb, #06b6d4);
   color: #fff !important;
+}
+
+.sb-brand.active {
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.55);
 }
 
 /* Main Stage */
@@ -483,7 +492,7 @@ input[type="password"]:focus {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 12px 16px;
+  padding: 10px 16px 12px;
   overflow: hidden;
 }
 
@@ -494,20 +503,22 @@ input[type="password"]:focus {
   gap: 16px;
   width: 100%;
   height: 100%;
+  min-height: 0;
 }
 
 .display-slot {
   position: relative;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  max-height: calc(100vh - 76px);
+  align-items: stretch;
+  justify-content: flex-start;
+  max-width: 100%;
+  max-height: 100%;
   border-radius: 18px;
-  background: #000;
+  background: var(--bg-elevated);
   border: 2px solid var(--border);
   overflow: hidden;
+  flex-shrink: 0;
   transition: border-color 0.15s;
 }
 
@@ -520,8 +531,8 @@ input[type="password"]:focus {
 }
 
 .display-slot.fullscreen {
-  width: 100% !important;
   max-width: 100%;
+  max-height: 100%;
 }
 
 .display-screen-wrap {
@@ -533,6 +544,7 @@ input[type="password"]:focus {
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  background: #05070c;
 }
 
 .display-canvas {
@@ -541,78 +553,166 @@ input[type="password"]:focus {
   height: 100%;
   object-fit: contain;
   touch-action: none;
-  background: #05070c;
+  background: transparent;
 }
 
 .slot-toolbar {
   width: 100%;
-  height: 40px;
+  height: 52px;
   flex-shrink: 0;
   background: var(--bg-elevated);
   border-top: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 8px;
-  gap: 4px;
+  padding: 5px 8px;
+  gap: 6px;
 }
 
 .slot-label {
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 100px;
+  max-width: 120px;
+  padding-left: 4px;
+}
+
+.display-slot.compact-toolbar .slot-toolbar {
+  padding: 5px 4px;
+  gap: 0;
+}
+
+.display-slot.compact-toolbar .slot-label {
+  display: none;
 }
 
 .slot-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
+}
+
+.display-slot.compact-toolbar .slot-actions {
+  width: 100%;
+  min-width: 0;
+  flex: 1;
+  justify-content: space-between;
+  gap: 3px;
 }
 
 .slot-btn {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
+  min-width: 40px;
+  height: 42px;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--text);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  font-size: 13px;
+  transition: background 0.15s, color 0.15s, border-color 0.15s, transform 0.1s;
 }
 
-.slot-btn:hover {
-  background: rgba(59, 130, 246, 0.16);
-  color: var(--text);
+.display-slot.compact-toolbar .slot-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 52px;
 }
 
-/* Text Input Overlay inside Display Slot */
+.slot-btn svg {
+  width: 21px;
+  height: 21px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.display-slot.ultra-compact-toolbar .slot-toolbar {
+  padding: 4px 3px;
+}
+
+.display-slot.ultra-compact-toolbar .slot-actions {
+  gap: 2px;
+}
+
+.display-slot.ultra-compact-toolbar .slot-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.slot-btn:hover,
+.slot-btn.active {
+  background: rgba(59, 130, 246, 0.2);
+  border-color: rgba(59, 130, 246, 0.45);
+  color: var(--brand);
+}
+
+.slot-btn:active {
+  transform: scale(0.94);
+}
+
+.slot-btn-danger:hover {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: var(--danger);
+}
+
+/* Text Input Overlay (viewport-level so narrow slots & car soft keyboards never clip it) */
 .text-input-overlay {
-  position: absolute;
+  position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.65);
+  background: rgba(0, 0, 0, 0.62);
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  padding: 16px;
-  z-index: 30;
+  padding: min(14vh, 110px) 16px calc(var(--bottom-dock-clearance, 0px) + 16px);
+  z-index: 150;
 }
 
 .text-input-box {
   width: 100%;
-  max-width: 340px;
+  max-width: 440px;
   background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 14px;
+  border-radius: 18px;
+  box-shadow: var(--shadow);
+  padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+}
+
+.text-input-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.text-input-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.text-input-close:hover {
+  background: rgba(148, 163, 184, 0.15);
+  color: var(--text);
 }
 
 .text-input-box textarea {
@@ -620,16 +720,22 @@ input[type="password"]:focus {
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 10px;
-  font-size: 14px;
+  border-radius: 12px;
+  padding: 12px;
+  font-size: 15px;
+  line-height: 1.5;
   resize: none;
+  outline: none;
+}
+
+.text-input-box textarea:focus {
+  border-color: var(--brand);
 }
 
 .text-input-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 10px;
 }
 
 /* Modals */
@@ -640,14 +746,14 @@ input[type="password"]:focus {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: 16px 20px calc(var(--bottom-dock-clearance, 0px) + 16px);
   z-index: 100;
 }
 
 .modal-card {
   width: 100%;
   max-width: 540px;
-  max-height: 85vh;
+  max-height: 100%;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: 20px;
@@ -659,6 +765,7 @@ input[type="password"]:focus {
 
 .modal-apps {
   max-width: 720px;
+  height: min(640px, 100%);
 }
 
 .modal-header {
@@ -700,6 +807,7 @@ input[type="password"]:focus {
 }
 
 .apps-scroll {
+  position: relative;
   flex: 1;
   min-width: 0;
   overflow-y: auto;
@@ -730,14 +838,16 @@ input[type="password"]:focus {
 }
 
 .alpha-index {
-  width: 28px;
+  width: 34px;
+  height: 100%;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 6px 2px;
-  gap: 1px;
+  justify-content: space-between;
+  padding: 6px 4px;
+  gap: 0;
+  overflow: hidden;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
@@ -745,13 +855,16 @@ input[type="password"]:focus {
 }
 
 .alpha-item {
-  width: 22px;
-  height: 18px;
+  width: 24px;
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: 22px;
   border-radius: 999px;
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 11px;
+  line-height: 1;
   font-weight: 700;
   color: var(--text);
   transition: background 0.1s, color 0.1s;
@@ -961,7 +1074,7 @@ input[type="password"]:focus {
 /* Toasts */
 .toast-container {
   position: fixed;
-  bottom: 20px;
+  bottom: calc(var(--bottom-dock-clearance, 0px) + 16px);
   right: 20px;
   display: flex;
   flex-direction: column;
@@ -993,8 +1106,30 @@ input[type="password"]:focus {
   border-left-color: var(--success);
 }
 
-/* Compact sidebar buttons on shorter landscape car screens */
-@media (max-height: 760px) {
+/* Compact sidebar buttons on shorter landscape car screens and car infotainment mode */
+[data-car-env="true"] .sidebar {
+  padding: 6px 8px;
+  gap: 4px;
+}
+[data-car-env="true"] .sidebar-top,
+[data-car-env="true"] .sidebar-bottom {
+  gap: 4px;
+}
+[data-car-env="true"] .sb-btn {
+  min-height: 42px;
+  padding: 4px 2px;
+  font-size: 10px;
+}
+[data-car-env="true"] .sb-btn svg {
+  width: 19px;
+  height: 19px;
+}
+[data-car-env="true"] .sb-btn img {
+  width: 24px;
+  height: 24px;
+}
+
+@media (max-height: 820px) {
   .sidebar {
     padding: 6px 8px;
     gap: 4px;
@@ -1004,13 +1139,17 @@ input[type="password"]:focus {
     gap: 4px;
   }
   .sb-btn {
-    min-height: 44px;
+    min-height: 42px;
     padding: 4px 2px;
     font-size: 10px;
   }
   .sb-btn svg {
     width: 19px;
     height: 19px;
+  }
+  .sb-btn img {
+    width: 24px;
+    height: 24px;
   }
 }
 
@@ -1227,7 +1366,7 @@ input[type="password"]:focus {
 /* User Manual Modal */
 .modal-manual {
   max-width: 780px;
-  max-height: 88vh;
+  max-height: 100%;
 }
 
 .manual-tabs {

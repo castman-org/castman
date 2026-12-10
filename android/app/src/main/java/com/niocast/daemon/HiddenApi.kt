@@ -1,5 +1,7 @@
 package com.niocast.daemon
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.hardware.display.VirtualDisplayConfig
@@ -9,6 +11,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.InputDevice
 import android.view.InputEvent
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
@@ -144,10 +147,10 @@ object HiddenApi {
                     "sh",
                     "-c",
                     "wm size ${width}x${height} -d $displayId && " +
-                        "wm density $dpi -d $displayId && " +
+                        "wm density $dpi -d $displayId && (" +
                         "wm fixed-to-user-rotation -d $displayId enabled 2>/dev/null; " +
                         "wm user-rotation -d $displayId lock 0 2>/dev/null; " +
-                        "wm set-ignore-orientation-request -d $displayId true 2>/dev/null; true",
+                        "wm set-ignore-orientation-request -d $displayId true 2>/dev/null; true)",
                 ),
             )
             val code = proc.waitFor()
@@ -481,10 +484,32 @@ object HiddenApi {
         }
     }
 
-    fun injectKeyCode(displayId: Int, keyCode: Int): Boolean {
+    fun injectKeyCode(displayId: Int, keyCode: Int, metaState: Int = 0): Boolean {
         val now = SystemClock.uptimeMillis()
-        val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, 0, -1, 0, 0, InputDevice.SOURCE_KEYBOARD)
-        val up = KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, 0, -1, 0, 0, InputDevice.SOURCE_KEYBOARD)
+        val down = KeyEvent(
+            now,
+            now,
+            KeyEvent.ACTION_DOWN,
+            keyCode,
+            0,
+            metaState,
+            KeyCharacterMap.VIRTUAL_KEYBOARD,
+            0,
+            0,
+            InputDevice.SOURCE_KEYBOARD,
+        )
+        val up = KeyEvent(
+            now,
+            now,
+            KeyEvent.ACTION_UP,
+            keyCode,
+            0,
+            metaState,
+            KeyCharacterMap.VIRTUAL_KEYBOARD,
+            0,
+            0,
+            InputDevice.SOURCE_KEYBOARD,
+        )
         setDisplayId(down, displayId)
         setDisplayId(up, displayId)
         return injectEvent(down) && injectEvent(up)
@@ -496,14 +521,36 @@ object HiddenApi {
         logicalWidth: Int = 0,
         logicalHeight: Int = 0,
         logicalDpi: Int = 0,
+        onLogicalMetricsFailed: (() -> Unit)? = null,
     ) {
         Thread({
             try {
                 // Allow WindowManagerService to finish attaching DisplayContent before configuring/moving tasks
-                Thread.sleep(160)
+                Thread.sleep(140)
                 if (logicalWidth > 0 && logicalHeight > 0 && logicalDpi > 0) {
-                    setVirtualDisplayLogicalMetrics(displayId, logicalWidth, logicalHeight, logicalDpi)
-                    Thread.sleep(80)
+                    var confirmed = false
+                    var anyApplied = false
+                    for (attempt in 1..3) {
+                        val applied = setVirtualDisplayLogicalMetrics(displayId, logicalWidth, logicalHeight, logicalDpi)
+                        anyApplied = anyApplied || applied
+                        Thread.sleep(60)
+                        val actual = getDisplayLogicalMetrics(displayId)
+                        if (actual != null &&
+                            actual.first == logicalWidth &&
+                            actual.second == logicalHeight &&
+                            actual.third == logicalDpi
+                        ) {
+                            confirmed = true
+                            break
+                        }
+                        if (attempt < 3) {
+                            Thread.sleep(80)
+                        }
+                    }
+                    if (!confirmed && !anyApplied) {
+                        Log.w(TAG, "Logical metrics override failed for d=$displayId; falling back to compact DPI")
+                        onLogicalMetricsFailed?.invoke()
+                    }
                 }
                 // 1. If the app already has a running RootTask on display 0 (e.g. Douyin/WeChat/Maps),
                 //    move that existing task directly onto the target virtual display so it isn't
@@ -528,21 +575,179 @@ object HiddenApi {
         }, "launch-$packageName").start()
     }
 
-    fun injectText(displayId: Int, text: String) {
-        try {
-            val escaped = text.replace("'", "'\\''")
-            val proc = Runtime.getRuntime().exec(
-                arrayOf("sh", "-c", "cmd clipboard set-text '$escaped' 2>/dev/null || input text '$escaped'")
-            )
-            proc.waitFor()
-            injectKeyCode(displayId, KeyEvent.KEYCODE_PASTE)
+    /**
+     * Injects arbitrary Unicode/Chinese/ASCII text into the focused input field on `displayId`
+     * (both main display 0 and virtual displays > 0).
+     *
+     * Primary path: sets system clipboard in-process via `IClipboard.setPrimaryClip` under shell
+     * identity (`com.android.shell`, bypassing Android 10-15 background clipboard restrictions),
+     * then injects `KeyEvent.KEYCODE_PASTE` explicitly targeted to `displayId`.
+     * Fallback: if clipboard service is unavailable and the text is pure printable ASCII/newline,
+     * injects KeyEvents directly via `KeyCharacterMap.VIRTUAL_KEYBOARD` targeted to `displayId`.
+     */
+    fun injectText(displayId: Int, text: String): Boolean {
+        if (text.isEmpty()) return false
+        val clipOk = setClipboardText(text)
+        if (clipOk) {
+            try {
+                Thread.sleep(35)
+            } catch (_: InterruptedException) {
+            }
+            val pasted = injectKeyCode(displayId, KeyEvent.KEYCODE_PASTE)
+            Log.i(TAG, "injectText(d=$displayId, len=${text.length}) clipboard+paste=$pasted")
+            return pasted
+        }
+        if (isPureAsciiInjectable(text)) {
+            val typed = injectAsciiViaKeyMap(displayId, text)
+            Log.i(TAG, "injectText(d=$displayId, len=${text.length}) KeyCharacterMap fallback=$typed")
+            return typed
+        }
+        Log.e(TAG, "injectText(d=$displayId, len=${text.length}) failed: clipboard unavailable for non-ASCII text")
+        return false
+    }
+
+    /**
+     * Writes plain text to the Android system clipboard in-process via `IClipboard` Binder
+     * reflection (supporting Android 8 through Android 17 + OEM signatures), with
+     * `ClipboardManager` via shell context as secondary fallback.
+     */
+    fun setClipboardText(text: String): Boolean {
+        val clip = ClipData.newPlainText(null, text)
+        if (setClipboardViaBinder(clip)) return true
+        return try {
+            val cm = getShellContext()?.getSystemService(ClipboardManager::class.java)
+            if (cm != null) {
+                cm.setPrimaryClip(clip)
+                true
+            } else {
+                false
+            }
         } catch (t: Throwable) {
-            Log.e(TAG, "injectText failed: ${t.message}")
+            Log.w(TAG, "ClipboardManager fallback failed: ${t.cause?.message ?: t.message}")
+            false
         }
     }
 
+    private fun setClipboardViaBinder(clip: ClipData): Boolean {
+        return try {
+            val smClass = Class.forName("android.os.ServiceManager")
+            val binder = smClass.getMethod("getService", String::class.java)
+                .invoke(null, "clipboard") as? IBinder ?: return false
+            val stubClass = Class.forName("android.content.IClipboard\$Stub")
+            val clipboard = stubClass.getMethod("asInterface", IBinder::class.java)
+                .invoke(null, binder) ?: return false
+
+            val candidates = clipboard.javaClass.methods
+                .filter { it.name == "setPrimaryClip" }
+                .sortedByDescending { it.parameterTypes.size }
+            for (method in candidates) {
+                val args = buildSetPrimaryClipArgs(method.parameterTypes, clip) ?: continue
+                try {
+                    method.invoke(clipboard, *args)
+                    return true
+                } catch (t: Throwable) {
+                    Log.w(
+                        TAG,
+                        "IClipboard.setPrimaryClip(${method.parameterTypes.size}-arg) failed: ${t.cause?.message ?: t.message}",
+                    )
+                }
+            }
+
+            val asPkgCandidates = clipboard.javaClass.methods
+                .filter { it.name == "setPrimaryClipAsPackage" }
+                .sortedByDescending { it.parameterTypes.size }
+            for (method in asPkgCandidates) {
+                val args = buildSetPrimaryClipAsPackageArgs(method.parameterTypes, clip) ?: continue
+                try {
+                    method.invoke(clipboard, *args)
+                    return true
+                } catch (t: Throwable) {
+                    Log.w(
+                        TAG,
+                        "IClipboard.setPrimaryClipAsPackage(${method.parameterTypes.size}-arg) failed: ${t.cause?.message ?: t.message}",
+                    )
+                }
+            }
+            false
+        } catch (t: Throwable) {
+            Log.w(TAG, "setClipboardViaBinder failed: ${t.cause?.message ?: t.message}")
+            false
+        }
+    }
+
+    internal fun buildSetPrimaryClipArgs(
+        paramTypes: Array<Class<*>>,
+        clip: Any,
+        packageName: String = "com.android.shell",
+    ): Array<Any?>? {
+        if (paramTypes.size < 2) return null
+        if (paramTypes[0].name != "android.content.ClipData" && !paramTypes[0].isInstance(clip)) return null
+        if (paramTypes[1] != String::class.java) return null
+        val args = arrayOfNulls<Any?>(paramTypes.size)
+        args[0] = clip
+        args[1] = packageName
+        for (i in 2 until paramTypes.size) {
+            args[i] = when (paramTypes[i]) {
+                String::class.java -> null // attributionTag
+                Int::class.javaPrimitiveType, Int::class.javaObjectType -> 0 // userId / deviceId (DEVICE_ID_DEFAULT)
+                Boolean::class.javaPrimitiveType, Boolean::class.javaObjectType -> false
+                else -> return null
+            }
+        }
+        return args
+    }
+
+    internal fun buildSetPrimaryClipAsPackageArgs(
+        paramTypes: Array<Class<*>>,
+        clip: Any,
+        packageName: String = "com.android.shell",
+    ): Array<Any?>? {
+        if (paramTypes.size < 3) return null
+        if (paramTypes[0].name != "android.content.ClipData" && !paramTypes[0].isInstance(clip)) return null
+        if (paramTypes[1] != String::class.java) return null
+        val lastStringIdx = paramTypes.indexOfLast { it == String::class.java }
+        val args = arrayOfNulls<Any?>(paramTypes.size)
+        args[0] = clip
+        args[1] = packageName
+        for (i in 2 until paramTypes.size) {
+            args[i] = when (paramTypes[i]) {
+                String::class.java -> if (i == lastStringIdx) packageName else null
+                Int::class.javaPrimitiveType, Int::class.javaObjectType -> 0
+                Boolean::class.javaPrimitiveType, Boolean::class.javaObjectType -> false
+                else -> return null
+            }
+        }
+        return args
+    }
+
+    internal fun isPureAsciiInjectable(text: String): Boolean {
+        if (text.isEmpty()) return false
+        return text.all { ch -> ch == '\n' || ch.code in 0x20..0x7E }
+    }
+
+    private fun injectAsciiViaKeyMap(displayId: Int, text: String): Boolean {
+        return try {
+            val kcm = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
+            val events = kcm.getEvents(text.toCharArray()) ?: return false
+            var allOk = true
+            for (ev in events) {
+                ev.source = InputDevice.SOURCE_KEYBOARD
+                setDisplayId(ev, displayId)
+                if (!injectEvent(ev)) {
+                    allOk = false
+                }
+            }
+            allOk
+        } catch (t: Throwable) {
+            Log.e(TAG, "injectAsciiViaKeyMap failed: ${t.message}")
+            false
+        }
+    }
+
+    internal fun shouldApplyDisplayId(displayId: Int): Boolean = displayId >= 0
+
     private fun setDisplayId(event: InputEvent, displayId: Int) {
-        if (displayId <= 0) return
+        if (!shouldApplyDisplayId(displayId)) return
         try {
             if (setDisplayIdMethod == null) {
                 setDisplayIdMethod = InputEvent::class.java.getMethod(

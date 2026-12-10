@@ -14,6 +14,7 @@ import {
 import {
   ALPHA_INDEX_LETTERS,
   groupAppsAlphabetically,
+  pickAlphaIndexLetter,
 } from "./core/appSort.ts";
 import { DisplaySlot } from "./core/displaySlot.ts";
 import { AppIconCache } from "./core/iconCache.ts";
@@ -37,9 +38,11 @@ import {
   type LatestApkInfo,
   type PairingStartResponse,
 } from "./core/signaling.ts";
+import { computeSlotLayouts } from "./core/slotLayout.ts";
 import {
   getDeviceLabel,
   initAutoTheme,
+  initViewportLayout,
   setupCarFullscreenBanner,
 } from "./core/themeAndEnv.ts";
 import {
@@ -81,6 +84,7 @@ const appsGrid = $<HTMLElement>("apps-grid");
 const appsAlphaIndex = $<HTMLElement>("apps-alpha-index");
 const appsAlphaBubble = $<HTMLElement>("apps-alpha-bubble");
 const appsSearchInput = $<HTMLInputElement>("apps-search-input");
+const btnHomeView = $<HTMLButtonElement>("btn-home-view");
 const sidebarPinned = $<HTMLElement>("sidebar-pinned");
 const toastContainer = $<HTMLElement>("toast-container");
 
@@ -444,6 +448,7 @@ function initDisplaySlots(): void {
           relayoutSlots();
           target.notifyFullscreenSize();
         },
+        onToast: (msg, kind) => showToast(msg, kind),
       }),
   );
   slots.forEach((s) => slotsWrapper.appendChild(s.rootEl));
@@ -463,25 +468,25 @@ function relayoutSlots(): void {
     slots.forEach((s) => s.setFocused(s === active[0]));
   }
 
-  const fullSlot = active.find((s) => s.isFullscreen);
-  if (fullSlot) {
-    for (const s of active) {
-      s.rootEl.style.display = s === fullSlot ? "flex" : "none";
-    }
-    fullSlot.updateSlotWidth(slotsWrapper.clientWidth);
-    return;
-  }
+  const wrapperW = slotsWrapper.clientWidth;
+  const wrapperH = slotsWrapper.clientHeight;
+  if (wrapperW <= 0 || wrapperH <= 0) return;
 
-  const availW = Math.max(320, slotsWrapper.clientWidth - (active.length - 1) * 16);
-  const availH = Math.max(400, slotsWrapper.clientHeight - 44);
-  const idealPortraitW = Math.round(availH * (9 / 19.5));
-  const totalUnits = active.reduce((sum, s) => sum + s.space, 0);
-  const maxUnitW = Math.floor(availW / totalUnits);
-  const baseUnitW = Math.min(idealPortraitW, maxUnitW);
+  const layouts = computeSlotLayouts({
+    wrapperWidth: wrapperW,
+    wrapperHeight: wrapperH,
+    slots: active.map((s) => ({
+      id: s.displayName,
+      space: s.space,
+      isFullscreen: s.isFullscreen,
+      videoWidth: s.videoWidth,
+      videoHeight: s.videoHeight,
+      preferFillContainer: s.preferFillContainer,
+    })),
+  });
 
-  for (const s of active) {
-    s.rootEl.style.display = "flex";
-    s.updateSlotWidth(baseUnitW);
+  for (let i = 0; i < active.length; i++) {
+    active[i].applyLayout(layouts[i]);
   }
 }
 
@@ -491,6 +496,17 @@ function openAppInBestSlot(pkg: string, label?: string): void {
     return;
   }
   recordRecentApp(pkg);
+
+  // If another slot is fullscreen, exit fullscreen so the requested app/main screen is visible
+  const otherFull = slots.find(
+    (s) => s.isPlaying && s.isFullscreen && s.packageName !== pkg,
+  );
+  if (otherFull) {
+    otherFull.setFullscreen(false, false);
+    relayoutSlots();
+    otherFull.notifyFullscreenSize();
+  }
+
   const existing = slots.find((s) => s.isPlaying && s.packageName === pkg);
   if (existing) {
     slots.forEach((s) => s.setFocused(s === existing));
@@ -518,19 +534,25 @@ function enterCastView(): void {
   updateAudioRouteUI();
   btnStopCast.style.display = "inline-block";
   relayoutSlots();
+  renderSidebarPinned();
 }
 
 function exitCastView(): void {
   slots.forEach((s) => s.closeSlot(false));
+  allApps = [];
+  requestedIcons.clear();
+  $<HTMLElement>("apps-modal").style.display = "none";
   mediaKeyCtrl.release();
   webrtc.close();
   castView.style.display = "none";
   pairingView.style.display = "flex";
   btnAudioRoute.style.display = "none";
   btnMuteAudio.style.display = "none";
+  btnMuteAudio.textContent = "静音";
   btnStopCast.style.display = "none";
   transportBadge.style.display = "none";
   metricsBadge.style.display = "none";
+  renderSidebarPinned();
 }
 
 async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
@@ -665,13 +687,16 @@ function handleControlMessage(msg: ControlMessage): void {
       const slot = slots.find((s) => s.displayName === msg.displayName);
       if (slot) {
         slots.forEach((s) => {
-          if (s === slot) s.setFullscreen(msg.needLandscape, true);
-          else if (s.isPlaying) {
+          if (s === slot) {
+            s.setFullscreen(msg.needLandscape, false);
+            s.rootEl.style.display = "flex";
+          } else if (s.isPlaying) {
             s.setFullscreen(false, false);
             s.rootEl.style.display = msg.needLandscape ? "none" : "flex";
           }
         });
         relayoutSlots();
+        slot.notifyFullscreenSize();
       }
       break;
     }
@@ -1108,15 +1133,15 @@ function createDockAppButton(app: AppInfo, isPinned: boolean): HTMLButtonElement
 function renderSidebarPinned(): void {
   sidebarPinned.innerHTML = "";
 
-  const launcherRunning = slots.some((s) => s.isPlaying && s.packageName === LAUNCHER_PKG);
-  const launcherBtn = document.createElement("button");
-  launcherBtn.className = `sb-btn${launcherRunning ? " active" : ""}`;
-  launcherBtn.title = "打开手机主屏";
-  launcherBtn.innerHTML = `<span>主屏</span>`;
-  launcherBtn.addEventListener("click", () =>
-    openAppInBestSlot(LAUNCHER_PKG, "手机主屏"),
-  );
-  sidebarPinned.appendChild(launcherBtn);
+  const isCasting = castView.style.display !== "none";
+  const launcherRunning =
+    isCasting && slots.some((s) => s.isPlaying && s.packageName === LAUNCHER_PKG);
+  btnHomeView.classList.toggle("active", launcherRunning);
+
+  // Clear all app icons from the left dock when screen cast is disconnected / inactive
+  if (!isCasting) {
+    return;
+  }
 
   const appByPkg = new Map(allApps.map((a) => [a.packageName, a]));
   const pinnedSet = new Set(pinnedPackages);
@@ -1151,6 +1176,7 @@ function renderSidebarPinned(): void {
 
 let alphaBubbleTimer: number | null = null;
 let currentAvailableLetters: string[] = [];
+let suppressAlphaScrollSyncUntil = 0;
 
 function setActiveAlphaLetter(letter: string): void {
   const items = appsAlphaIndex.querySelectorAll<HTMLElement>(".alpha-item");
@@ -1194,7 +1220,11 @@ function scrollToAlphaLetter(letter: string, showBubble: boolean): void {
     `.app-section[data-letter="${CSS.escape(targetLetter)}"]`,
   );
   if (section) {
-    appsGrid.scrollTop = Math.max(0, section.offsetTop - 8);
+    const gridRect = appsGrid.getBoundingClientRect();
+    const secRect = section.getBoundingClientRect();
+    const targetTop = appsGrid.scrollTop + (secRect.top - gridRect.top) - 8;
+    suppressAlphaScrollSyncUntil = performance.now() + 260;
+    appsGrid.scrollTop = Math.max(0, targetTop);
     setActiveAlphaLetter(targetLetter);
   }
 }
@@ -1215,12 +1245,13 @@ function renderAlphaIndex(availableLetters: Set<string>): void {
 }
 
 function syncAlphaIndexOnScroll(): void {
+  if (performance.now() < suppressAlphaScrollSyncUntil) return;
   const sections = appsGrid.querySelectorAll<HTMLElement>(".app-section");
   if (sections.length === 0) return;
-  const scrollTop = appsGrid.scrollTop + 20;
+  const gridTop = appsGrid.getBoundingClientRect().top;
   let active = sections[0].dataset.letter ?? "A";
   for (const sec of sections) {
-    if (sec.offsetTop <= scrollTop) {
+    if (sec.getBoundingClientRect().top - gridTop <= 24) {
       active = sec.dataset.letter ?? active;
     } else {
       break;
@@ -1233,11 +1264,17 @@ function initAlphaIndexInteraction(): void {
   let dragging = false;
 
   const pickLetterAtY = (clientY: number) => {
-    const rect = appsAlphaIndex.getBoundingClientRect();
-    if (rect.height <= 0) return;
-    const ratio = Math.min(0.9999, Math.max(0, (clientY - rect.top) / rect.height));
-    const idx = Math.floor(ratio * ALPHA_INDEX_LETTERS.length);
-    const letter = ALPHA_INDEX_LETTERS[idx];
+    const itemEls = appsAlphaIndex.querySelectorAll<HTMLElement>(".alpha-item");
+    if (itemEls.length === 0) return;
+    const itemRects = Array.from(itemEls).map((el) => {
+      const r = el.getBoundingClientRect();
+      return {
+        letter: el.dataset.letter ?? "",
+        top: r.top,
+        bottom: r.bottom,
+      };
+    });
+    const letter = pickAlphaIndexLetter(clientY, itemRects);
     if (letter) {
       scrollToAlphaLetter(letter, true);
     }
@@ -1487,10 +1524,8 @@ function openManualModal(tabKey = "quickstart"): void {
 }
 
 function bindUI(): void {
-  $<HTMLButtonElement>("btn-home-view").addEventListener("click", () => {
-    if (castView.style.display !== "none") {
-      openAppInBestSlot(LAUNCHER_PKG, "手机主屏");
-    }
+  btnHomeView.addEventListener("click", () => {
+    openAppInBestSlot(LAUNCHER_PKG, "手机主屏");
   });
 
   $<HTMLButtonElement>("btn-all-apps").addEventListener("click", () => {
@@ -1818,6 +1853,7 @@ async function bootstrap(): Promise<void> {
   initDisplaySlots();
   bindUI();
   initAlphaIndexInteraction();
+  initViewportLayout(() => relayoutSlots());
   setupCarFullscreenBanner();
   renderSidebarPinned();
   registerAppShellServiceWorker();

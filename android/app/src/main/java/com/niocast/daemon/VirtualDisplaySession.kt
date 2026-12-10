@@ -10,6 +10,8 @@ import android.os.IBinder
 import android.util.Log
 import android.view.Surface
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Manages one of the 3 parallel screen/virtual-display encoding pipelines.
@@ -84,18 +86,39 @@ class VirtualDisplaySession(
                 )
             }
         } else {
+            // Compute logical metrics matching Display 0 BEFORE creating the VirtualDisplay so we pass
+            // `logicalDpi` directly into VirtualDisplayConfig. That sets DisplayDeviceInfo.densityDpi,
+            // physicalXDpi, and physicalYDpi to match Display 0 (e.g. 560-600dpi) from frame 0,
+            // preventing apps that read xdpi/ydpi/pt or initial density (e.g. Douyin top tab bar)
+            // from rendering microscopic ~0.4x text.
+            val (logicalW, logicalH, logicalDpi) = computeLogicalMetricsMatchingMain(
+                encW = alignedW,
+                encH = alignedH,
+                fallbackDpi = dpi,
+                mainMetrics = HiddenApi.getDisplayLogicalMetrics(0),
+            )
             val vd = HiddenApi.createIndependentVirtualDisplay(
                 "cast_$displayName",
                 alignedW,
                 alignedH,
-                dpi,
+                logicalDpi,
                 surface,
             )
             virtualDisplay = vd
             displayId = vd?.display?.displayId ?: 0
             if (displayId > 0) {
-                val (logicalW, logicalH, logicalDpi) = computeLogicalMetricsMatchingMain(alignedW, alignedH, dpi)
-                HiddenApi.launchAppOnDisplay(packageName, displayId, logicalW, logicalH, logicalDpi)
+                HiddenApi.launchAppOnDisplay(
+                    packageName = packageName,
+                    displayId = displayId,
+                    logicalWidth = logicalW,
+                    logicalHeight = logicalH,
+                    logicalDpi = logicalDpi,
+                    onLogicalMetricsFailed = {
+                        // Only if WMS refused forced logical size/density, revert VD density to compact fallbackDpi
+                        // so the compact alignedW x alignedH surface doesn't stay stuck at high mainDpi.
+                        runCatching { vd?.resize(alignedW, alignedH, dpi) }
+                    },
+                )
             }
         }
 
@@ -124,15 +147,38 @@ class VirtualDisplaySession(
                 val oldDrainFlag = drainRunning
                 val oldThread = encoderThread
 
-                // 1. Hot-swap VirtualDisplay onto the new encoder Surface BEFORE releasing old codec
+                val mainMetrics = HiddenApi.getDisplayLogicalMetrics(0)
+                val logicalMetrics = if (packageName != "launcher" && displayId > 0) {
+                    computeLogicalMetricsMatchingMain(
+                        encW = alignedW,
+                        encH = alignedH,
+                        fallbackDpi = newDpi,
+                        mainMetrics = mainMetrics,
+                    )
+                } else {
+                    null
+                }
+
+                // 1. Hot-swap VirtualDisplay onto the new encoder Surface BEFORE releasing old codec.
+                //    Always pass a positive densityDpi (>= 160) because VirtualDisplay.resize() throws
+                //    IllegalArgumentException when densityDpi <= 0, and keep independent displays aligned
+                //    with logicalDpi so physicalXDpi/physicalYDpi match Display 0.
                 vd.setSurface(newSurface)
-                vd.resize(alignedW, alignedH, if (packageName == "launcher") 0 else newDpi)
+                val vdResizeDpi = resolveResizeDpi(
+                    isLauncher = packageName == "launcher",
+                    logicalDpi = logicalMetrics?.third,
+                    mainDpi = mainMetrics?.third,
+                    fallbackDpi = newDpi,
+                )
+                vd.resize(alignedW, alignedH, vdResizeDpi)
 
                 // 2. Update logical resolution & DPI matching main screen density so app reflows smoothly
-                if (packageName != "launcher" && displayId > 0) {
-                    val (logicalW, logicalH, logicalDpi) =
-                        computeLogicalMetricsMatchingMain(alignedW, alignedH, newDpi)
-                    HiddenApi.setVirtualDisplayLogicalMetrics(displayId, logicalW, logicalH, logicalDpi)
+                if (logicalMetrics != null && displayId > 0) {
+                    val (logicalW, logicalH, logicalDpi) = logicalMetrics
+                    val applied = HiddenApi.setVirtualDisplayLogicalMetrics(displayId, logicalW, logicalH, logicalDpi)
+                    if (!applied && logicalDpi != newDpi) {
+                        runCatching { vd.resize(alignedW, alignedH, newDpi) }
+                    }
                 }
 
                 // 3. Switch active encoder references & start draining new codec
@@ -196,23 +242,14 @@ class VirtualDisplaySession(
     fun getResolution(): Pair<Int, Int> = Pair(actualWidth, actualHeight)
 
     private fun computeAlignedSize(reqW: Int, reqH: Int): Pair<Int, Int> {
-        // For main screen mirroring ("launcher"), lock encoder aspect ratio strictly to display 0's
-        // real logical aspect ratio so DisplayManager doesn't letterbox inside the mirror surface.
-        val (targetW, targetH) = if (packageName == "launcher") {
-            val real = HiddenApi.getDisplayLogicalSize(0)
-            if (real != null && real.first > 0 && real.second > 0) {
-                val maxEdge = maxOf(reqW, reqH).coerceIn(720, 1280)
-                val scale = maxEdge.toDouble() / maxOf(real.first, real.second).toDouble()
-                Pair((real.first * scale).toInt(), (real.second * scale).toInt())
-            } else {
-                Pair(reqW, reqH)
-            }
-        } else {
-            Pair(reqW, reqH)
-        }
-        val alignedW = maxOf(320, (targetW / 16) * 16)
-        val alignedH = maxOf(320, (targetH / 16) * 16)
-        return Pair(alignedW, alignedH)
+        val isLauncher = packageName == "launcher"
+        val mainSize = if (isLauncher) HiddenApi.getDisplayLogicalSize(0) else null
+        return computeAlignedSize(
+            reqW = reqW,
+            reqH = reqH,
+            isLauncher = isLauncher,
+            mainLogicalSize = mainSize,
+        )
     }
 
     private fun createAndStartEncoder(alignedW: Int, alignedH: Int): Pair<MediaCodec, Surface> {
@@ -248,42 +285,6 @@ class VirtualDisplaySession(
             isDaemon = true
             start()
         }
-    }
-
-    /**
-     * Computes a logical resolution + density matching Display 0's density (e.g. 600dpi on
-     * Xiaomi 15 Pro, 440dpi on 1080p phones) with the exact same aspect ratio as the compact
-     * MediaCodec encoder surface (encW x encH). SurfaceFlinger hardware-downscales logical ->
-     * physical, while apps that cache Display 0's density (like WeChat) render at native scale.
-     */
-    private fun computeLogicalMetricsMatchingMain(encW: Int, encH: Int, fallbackDpi: Int): Triple<Int, Int, Int> {
-        val main = HiddenApi.getDisplayLogicalMetrics(0) ?: return Triple(encW, encH, fallbackDpi)
-        val mainShort = minOf(main.first, main.second)
-        val mainLong = maxOf(main.first, main.second)
-        val mainDpi = main.third.coerceIn(160, 640)
-
-        val aspect = encW.toDouble() / encH.toDouble().coerceAtLeast(1.0)
-        var scale = when {
-            // Standard portrait slot (1x): match main display's exact short edge & density (e.g. 1440x3200 @ 600dpi)
-            aspect < 0.72 -> mainShort.toDouble() / encW.toDouble()
-            // Wide / foldable slot (2x): keep the same vertical dp scale as 1x so text stays uniform while width doubles
-            aspect <= 1.25 -> mainLong.toDouble() / encH.toDouble()
-            // Landscape / fullscreen slot: ~440dp vertical height at mainDpi for spacious car landscape UI
-            else -> (mainShort * 1.15) / encH.toDouble()
-        }
-
-        // Prevent oversized logical framebuffers while strictly preserving aspect ratio
-        val maxLogicalEdge = 3600.0
-        val maxScaled = maxOf(encW * scale, encH * scale)
-        if (maxScaled > maxLogicalEdge) {
-            scale *= maxLogicalEdge / maxScaled
-        }
-
-        // Only upscale logical >= physical so SurfaceFlinger cleanly downscales without blur
-        scale = maxOf(1.0, scale)
-        val logicalW = maxOf(encW, ((encW * scale).toInt() / 2) * 2)
-        val logicalH = maxOf(encH, ((encH * scale).toInt() / 2) * 2)
-        return Triple(logicalW, logicalH, mainDpi)
     }
 
     fun stop() {
@@ -347,6 +348,138 @@ class VirtualDisplaySession(
                 }
                 break
             }
+        }
+    }
+
+    companion object {
+        private const val MAX_LOGICAL_EDGE = 3600.0
+
+        private fun roundTo16(value: Double, minVal: Int, maxVal: Int): Int {
+            val rounded = (((value + 8.0).toInt()) / 16) * 16
+            return rounded.coerceIn(minVal, maxVal)
+        }
+
+        /**
+         * Computes 16px-aligned MediaCodec encoder dimensions that minimize aspect-ratio distortion
+         * so SurfaceFlinger never introduces internal black bars / letterboxing.
+         *
+         * - For main screen mirroring (`isLauncher = true`), searches 16px-aligned pairs near
+         *   `maxEdge` to match Display 0's true aspect ratio within <0.2% (e.g. 1080x2340 -> 576x1248,
+         *   1200x2670 -> 576x1280, 1440x3200 -> 576x1280).
+         * - For independent VirtualDisplays (`isLauncher = false`), rounds requested dimensions to
+         *   the nearest 16px multiple instead of floor-truncating up to 15px off one axis.
+         */
+        internal fun computeAlignedSize(
+            reqW: Int,
+            reqH: Int,
+            isLauncher: Boolean,
+            mainLogicalSize: Pair<Int, Int>?,
+        ): Pair<Int, Int> {
+            if (isLauncher && mainLogicalSize != null && mainLogicalSize.first > 0 && mainLogicalSize.second > 0) {
+                val realW = mainLogicalSize.first
+                val realH = mainLogicalSize.second
+                val targetAspect = realW.toDouble() / realH.toDouble()
+                val maxEdge = maxOf(reqW, reqH).coerceIn(720, 1280)
+                val maxAligned = maxOf(720, (maxEdge / 16) * 16)
+                val minSearch = maxOf(720, maxAligned - 96)
+
+                var bestW = 576
+                var bestH = 1280
+                var bestErr = Double.POSITIVE_INFINITY
+
+                var longEdge = maxAligned
+                while (longEdge >= minSearch) {
+                    val candW: Int
+                    val candH: Int
+                    if (realH >= realW) {
+                        candH = longEdge
+                        candW = roundTo16(candH * targetAspect, 320, 1280)
+                    } else {
+                        candW = longEdge
+                        candH = roundTo16(candW / targetAspect, 320, 1280)
+                    }
+                    val candAspect = candW.toDouble() / candH.toDouble()
+                    val relErr = abs(candAspect - targetAspect) / targetAspect
+                    if (relErr + 1e-6 < bestErr) {
+                        bestErr = relErr
+                        bestW = candW
+                        bestH = candH
+                    }
+                    longEdge -= 16
+                }
+                return Pair(bestW, bestH)
+            }
+
+            val alignedW = roundTo16(reqW.toDouble(), 320, 1280)
+            val alignedH = roundTo16(reqH.toDouble(), 320, 1920)
+            return Pair(alignedW, alignedH)
+        }
+
+        /**
+         * Computes a logical resolution + density matching Display 0's density (e.g. 560-600dpi on
+         * 2K phones, 440dpi on 1080p phones) with the exact same aspect ratio as the compact
+         * MediaCodec encoder surface (encW x encH).
+         *
+         * Passing the returned `logicalDpi` directly to VirtualDisplayConfig / VirtualDisplay.resize
+         * ensures DisplayDeviceInfo.densityDpi, physicalXDpi, and physicalYDpi all agree with
+         * Display 0's density, fixing apps (like Douyin's top tab bar) that scale text using
+         * xdpi/ydpi/pt or initial display density.
+         */
+        internal fun computeLogicalMetricsMatchingMain(
+            encW: Int,
+            encH: Int,
+            fallbackDpi: Int,
+            mainMetrics: Triple<Int, Int, Int>?,
+        ): Triple<Int, Int, Int> {
+            val safeFallbackDpi = fallbackDpi.coerceIn(160, 640)
+            val main = mainMetrics ?: return Triple(encW, encH, safeFallbackDpi)
+            val mainShort = minOf(main.first, main.second)
+            val mainLong = maxOf(main.first, main.second)
+            val mainDpi = main.third.coerceIn(160, 640)
+
+            val aspect = encW.toDouble() / encH.toDouble().coerceAtLeast(1.0)
+            var scale = when {
+                // Standard portrait slot (1x): match main display's exact short edge & density
+                aspect < 0.72 -> mainShort.toDouble() / encW.toDouble()
+                // Wide / foldable slot (2x): keep the same vertical dp scale as 1x so text stays uniform
+                aspect <= 1.25 -> mainLong.toDouble() / encH.toDouble()
+                // Landscape / fullscreen slot: ~440dp vertical height at mainDpi for spacious car landscape UI
+                else -> (mainShort * 1.15) / encH.toDouble()
+            }
+
+            // Prevent oversized logical framebuffers while strictly preserving aspect ratio & dp width
+            val maxScaled = maxOf(encW * scale, encH * scale)
+            var targetDpi = mainDpi
+            if (maxScaled > MAX_LOGICAL_EDGE) {
+                val clampRatio = MAX_LOGICAL_EDGE / maxScaled
+                scale *= clampRatio
+                targetDpi = (mainDpi * clampRatio).roundToInt().coerceIn(160, mainDpi)
+            }
+
+            // Only upscale logical >= physical so SurfaceFlinger cleanly downscales without blur
+            scale = maxOf(1.0, scale)
+            val logicalW = maxOf(encW, (((encW * scale) + 1.0).toInt() / 2) * 2)
+            val logicalH = maxOf(encH, (((encH * scale) + 1.0).toInt() / 2) * 2)
+            return Triple(logicalW, logicalH, targetDpi)
+        }
+
+        /**
+         * Resolves a strictly positive densityDpi for `VirtualDisplay.resize(w, h, densityDpi)`,
+         * avoiding `IllegalArgumentException` when resizing the Display 0 mirror ("launcher")
+         * while keeping independent app displays aligned with `logicalDpi`.
+         */
+        internal fun resolveResizeDpi(
+            isLauncher: Boolean,
+            logicalDpi: Int?,
+            mainDpi: Int?,
+            fallbackDpi: Int,
+        ): Int {
+            val raw = when {
+                isLauncher -> mainDpi ?: fallbackDpi
+                logicalDpi != null -> logicalDpi
+                else -> fallbackDpi
+            }
+            return raw.coerceIn(160, 640)
         }
     }
 }

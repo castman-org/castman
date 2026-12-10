@@ -62,16 +62,149 @@ export function initAutoTheme(): { toggle: () => void } {
   };
 }
 
-export function isCarBrowser(): boolean {
-  const ua = navigator.userAgent || "";
-  if (/NioBrowser|CarBrowser|AutoBrowser|Tesla|QtCarBrowser/i.test(ua)) {
+export interface BrowserEnvMetrics {
+  userAgent: string;
+  screenWidth: number;
+  screenHeight: number;
+  innerWidth: number;
+  innerHeight: number;
+  coarsePointer: boolean;
+  maxTouchPoints: number;
+}
+
+export const DEFAULT_CAR_BOTTOM_DOCK_PX = 96;
+
+/**
+ * Detects car infotainment head-unit browsers (NIO Banyan/Cedar, Tesla, Android Automotive,
+ * Linux car browsers, or large-screen touch head units).
+ */
+export function detectCarBrowserEnv(env: BrowserEnvMetrics): boolean {
+  const ua = env.userAgent || "";
+  if (/NioBrowser|\bNIO\b|Banyan|Cedar|CarBrowser|AutoBrowser|Tesla|QtCarBrowser|Automotive|CarOS/i.test(ua)) {
     return true;
   }
-  return (
-    /\bLinux x86_64\b/i.test(ua) &&
+  if (
+    /\bLinux\b/i.test(ua) &&
     !/Android/i.test(ua) &&
     !/Windows|Macintosh|CrOS/i.test(ua)
-  );
+  ) {
+    return true;
+  }
+  const minScreen = Math.min(env.screenWidth || 0, env.screenHeight || 0);
+  const minInner = Math.min(env.innerWidth || 0, env.innerHeight || 0);
+  // Android Automotive / NIO Banyan Chromium often reports standard Android UA on a large display
+  if (/\bAndroid\b/i.test(ua) && (minScreen >= 560 || minInner >= 560)) {
+    return true;
+  }
+  // Large non-desktop coarse-pointer touchscreen (excludes desktop mice and small handheld phones)
+  if (
+    env.coarsePointer &&
+    env.maxTouchPoints > 0 &&
+    !/Macintosh|Windows/i.test(ua) &&
+    minInner >= 560 &&
+    Math.max(env.innerWidth, env.innerHeight) >= 700
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Computes bottom clearance in CSS px so app window control bars and the left sidebar
+ * always sit above permanent car infotainment bottom docks (e.g. NIO climate/home bar).
+ */
+export function computeBottomDockClearancePx(params: {
+  isCarEnv: boolean;
+  queryBottomInset?: string | null;
+  storedBottomInset?: string | null;
+}): number {
+  const parseInset = (raw?: string | null): number | null => {
+    if (raw === undefined || raw === null || raw.trim() === "") return null;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return null;
+    return Math.max(0, Math.min(240, Math.round(n)));
+  };
+
+  const fromQuery = parseInset(params.queryBottomInset);
+  if (fromQuery !== null) return fromQuery;
+
+  const fromStorage = parseInset(params.storedBottomInset);
+  if (fromStorage !== null) return fromStorage;
+
+  return params.isCarEnv ? DEFAULT_CAR_BOTTOM_DOCK_PX : 0;
+}
+
+export function isCarBrowser(): boolean {
+  const coarsePointer =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches;
+  return detectCarBrowserEnv({
+    userAgent: navigator.userAgent || "",
+    screenWidth: window.screen?.width || window.innerWidth || 0,
+    screenHeight: window.screen?.height || window.innerHeight || 0,
+    innerWidth: window.innerWidth || 0,
+    innerHeight: window.innerHeight || 0,
+    coarsePointer,
+    maxTouchPoints: navigator.maxTouchPoints || 0,
+  });
+}
+
+/**
+ * Keeps `--app-height`, `data-car-env`, and `--bottom-dock-clearance` synchronized with
+ * real visualViewport dimensions on car infotainment and mobile browsers.
+ */
+export function initViewportLayout(onViewportChange?: () => void): () => void {
+  const docEl = document.documentElement;
+
+  const update = () => {
+    const carEnv = isCarBrowser();
+    docEl.setAttribute("data-car-env", carEnv ? "true" : "false");
+
+    const params = new URLSearchParams(location.search);
+    const queryInset = params.get("bottomInset");
+    let storedInset: string | null = null;
+    try {
+      storedInset = localStorage.getItem("niocast_bottom_inset");
+    } catch {
+      // ignore storage errors
+    }
+    const bottomPx = computeBottomDockClearancePx({
+      isCarEnv: carEnv,
+      queryBottomInset: queryInset,
+      storedBottomInset: storedInset,
+    });
+    if (bottomPx > 0) {
+      docEl.style.setProperty(
+        "--bottom-dock-clearance",
+        `max(env(safe-area-inset-bottom, 0px), ${bottomPx}px)`,
+      );
+    } else {
+      docEl.style.setProperty(
+        "--bottom-dock-clearance",
+        "env(safe-area-inset-bottom, 0px)",
+      );
+    }
+
+    const vvHeight = window.visualViewport?.height ?? window.innerHeight;
+    if (vvHeight > 0) {
+      docEl.style.setProperty("--app-height", `${Math.round(vvHeight)}px`);
+    }
+    onViewportChange?.();
+  };
+
+  update();
+  window.addEventListener("resize", update);
+  window.addEventListener("orientationchange", update);
+  window.visualViewport?.addEventListener("resize", update);
+  window.visualViewport?.addEventListener("scroll", update);
+
+  return () => {
+    window.removeEventListener("resize", update);
+    window.removeEventListener("orientationchange", update);
+    window.visualViewport?.removeEventListener("resize", update);
+    window.visualViewport?.removeEventListener("scroll", update);
+  };
 }
 
 export function getDeviceLabel(): string {

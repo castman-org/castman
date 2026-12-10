@@ -12,6 +12,42 @@ export interface AppLetterGroup {
   apps: AppInfo[];
 }
 
+export interface AlphaIndexItemRect {
+  letter: string;
+  top: number;
+  bottom: number;
+}
+
+/**
+ * Picks the exact letter at pointer Y coordinate using the actual rendered
+ * bounding rectangles of the `.alpha-item` elements, eliminating offset bugs
+ * caused by container padding, flex centering, or height clamping.
+ */
+export function pickAlphaIndexLetter(
+  clientY: number,
+  items: ReadonlyArray<AlphaIndexItemRect>,
+): string | null {
+  if (items.length === 0) return null;
+  if (clientY <= items[0].top) return items[0].letter;
+  const last = items[items.length - 1];
+  if (clientY >= last.bottom) return last.letter;
+
+  let bestLetter = items[0].letter;
+  let bestDist = Infinity;
+  for (const item of items) {
+    if (clientY >= item.top && clientY <= item.bottom) {
+      return item.letter;
+    }
+    const center = (item.top + item.bottom) / 2;
+    const dist = Math.abs(clientY - center);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestLetter = item.letter;
+    }
+  }
+  return bestLetter;
+}
+
 // ICU zh-CN Pinyin collation boundary characters for each Chinese initial letter
 const PINYIN_BOUNDARIES: ReadonlyArray<readonly [string, string]> = [
   ["A", "阿"],

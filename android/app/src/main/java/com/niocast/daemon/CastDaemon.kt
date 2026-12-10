@@ -16,6 +16,7 @@ import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingDeque
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -36,6 +37,9 @@ object CastDaemon {
 
     private val sessions = ConcurrentHashMap<String, VirtualDisplaySession>()
     private val touchDownTimes = ConcurrentHashMap<String, Long>()
+    private val textInputExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "daemon-text-input").apply { isDaemon = true }
+    }
 
     @Volatile
     private var currentBitrateBps = 2_000_000
@@ -204,14 +208,22 @@ object CastDaemon {
             CtrlCmd.KEY_CODE -> {
                 val displayName = cmd.optString("displayName", "display_0")
                 val keyCode = cmd.optInt("keycode", 0)
-                val displayId = sessions[displayName]?.displayId ?: 0
-                if (keyCode > 0) HiddenApi.injectKeyCode(displayId, keyCode)
+                val displayId = resolveTargetDisplayId(displayName)
+                if (keyCode > 0 && displayId != null) {
+                    HiddenApi.injectKeyCode(displayId, keyCode)
+                }
             }
             CtrlCmd.INJECT_TEXT -> {
                 val displayName = cmd.optString("displayName", "display_0")
                 val text = cmd.optString("textString", "")
-                val displayId = sessions[displayName]?.displayId ?: 0
-                if (text.isNotEmpty()) HiddenApi.injectText(displayId, text)
+                val displayId = resolveTargetDisplayId(displayName)
+                if (text.isNotEmpty() && displayId != null) {
+                    textInputExecutor.execute {
+                        HiddenApi.injectText(displayId, text)
+                    }
+                } else if (text.isNotEmpty()) {
+                    Log.w(TAG, "Ignoring INJECT_TEXT for inactive slot [$displayName]")
+                }
             }
             CtrlCmd.SCREEN_SWITCH -> {
                 val screenOn = cmd.optBoolean("screenOn", true)
@@ -231,6 +243,14 @@ object CastDaemon {
                 }
             }
         }
+    }
+
+    internal fun resolveTargetDisplayId(
+        displayName: String,
+        activeDisplayIds: Map<String, Int> = sessions.mapValues { it.value.displayId },
+    ): Int? {
+        activeDisplayIds[displayName]?.let { return it }
+        return if (displayName == "display_0") 0 else null
     }
 
     /**

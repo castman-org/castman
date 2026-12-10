@@ -1,5 +1,13 @@
 import { CTRL_CMD, type ControlMessage, type DisplayName } from "@niocast/shared";
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 const ANDROID_KEYCODE: Record<string, number> = {
   "0": 7, "1": 8, "2": 9, "3": 10, "4": 11,
   "5": 12, "6": 13, "7": 14, "8": 15, "9": 16,
@@ -21,11 +29,34 @@ export interface InputHost {
   displayName: DisplayName;
   canvas: HTMLCanvasElement;
   screenWrap: HTMLElement;
+  getAppLabel?: () => string;
   isPlaying: () => boolean;
   isFullscreen: () => boolean;
   isFocused: () => boolean;
   onFocus: () => void;
-  sendControl: (msg: ControlMessage) => void;
+  sendControl: (msg: ControlMessage) => boolean;
+  onToast?: (message: string, kind?: "info" | "success" | "warn" | "error") => void;
+}
+
+/**
+ * Determines whether a keydown event on the text-injection textarea should submit text,
+ * guarding against Chinese/CJK IME composition commits across Chrome, Safari, and Car browsers.
+ */
+export function shouldSubmitOnEnterKey(params: {
+  key: string;
+  keyCode: number;
+  shiftKey: boolean;
+  isComposing: boolean;
+  trackerComposing: boolean;
+  msSinceCompositionEnd: number;
+}): boolean {
+  if (params.key !== "Enter" || params.shiftKey) return false;
+  if (params.isComposing || params.trackerComposing) return false;
+  if (params.keyCode === 229) return false;
+  if (params.msSinceCompositionEnd >= 0 && params.msSinceCompositionEnd < 100) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -61,54 +92,103 @@ export class DisplayInputController {
   }
 
   openTextInputOverlay(): void {
-    if (this.textOverlay) return;
+    if (this.textOverlay) {
+      const existingInput = this.textOverlay.querySelector("textarea");
+      existingInput?.focus();
+      return;
+    }
+    const targetLabel = this.host.getAppLabel?.() || this.host.displayName;
     const overlay = document.createElement("div");
     overlay.className = "text-input-overlay";
     overlay.innerHTML = `
-      <div class="text-input-box">
-        <div style="font-size:13px;font-weight:600;">输入文字并注入手机</div>
-        <textarea rows="3" placeholder="支持中文与符号，Enter 发送，Esc 取消"></textarea>
+      <div class="text-input-box" role="dialog" aria-modal="true" aria-label="输入文字并注入手机">
+        <div class="text-input-header">
+          <span>输入文字 → ${escapeHtml(targetLabel)}</span>
+          <button type="button" class="text-input-close" data-act="cancel" aria-label="关闭">✕</button>
+        </div>
+        <textarea rows="3" placeholder="输入中文、英文或符号，Enter 发送，Shift+Enter 换行"></textarea>
         <div class="text-input-actions">
           <button type="button" class="ghost-btn" data-act="cancel">取消</button>
-          <button type="button" class="primary-btn" data-act="send">发送</button>
+          <button type="button" class="primary-btn" data-act="send">发送文字</button>
         </div>
       </div>
     `;
     const textarea = overlay.querySelector("textarea")!;
+    let isImeComposing = false;
+    let lastCompositionEndTs = -1;
+
     const close = () => {
-      overlay.remove();
-      this.textOverlay = null;
+      this.closeTextInputOverlay();
     };
     const send = () => {
       const value = textarea.value;
-      if (value) {
-        this.host.sendControl({
-          type: CTRL_CMD.INJECT_TEXT,
-          displayName: this.host.displayName,
-          textString: value,
-        });
+      if (!value) {
+        this.host.onToast?.("请先输入要发送的文字", "warn");
+        textarea.focus();
+        return;
       }
+      const sent = this.host.sendControl({
+        type: CTRL_CMD.INJECT_TEXT,
+        displayName: this.host.displayName,
+        textString: value,
+      });
+      if (!sent) {
+        this.host.onToast?.("控制通道未就绪，请检查连接后重试", "error");
+        return;
+      }
+      this.host.onToast?.(`已发送文字到「${targetLabel}」`, "success");
       close();
     };
-    overlay.querySelector('[data-act="cancel"]')?.addEventListener("click", close);
+
+    overlay.querySelectorAll('[data-act="cancel"]').forEach((btn) => {
+      btn.addEventListener("click", close);
+    });
     overlay.querySelector('[data-act="send"]')?.addEventListener("click", send);
     overlay.addEventListener("pointerdown", (e) => {
       if (e.target === overlay) close();
       e.stopPropagation();
+    });
+    textarea.addEventListener("compositionstart", () => {
+      isImeComposing = true;
+    });
+    textarea.addEventListener("compositionend", () => {
+      isImeComposing = false;
+      lastCompositionEndTs = performance.now();
     });
     textarea.addEventListener("keydown", (e) => {
       e.stopPropagation();
       if (e.key === "Escape") {
         e.preventDefault();
         close();
-      } else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        return;
+      }
+      const msSinceCompEnd =
+        lastCompositionEndTs >= 0 ? performance.now() - lastCompositionEndTs : -1;
+      if (
+        shouldSubmitOnEnterKey({
+          key: e.key,
+          keyCode: e.keyCode,
+          shiftKey: e.shiftKey,
+          isComposing: e.isComposing,
+          trackerComposing: isImeComposing,
+          msSinceCompositionEnd: msSinceCompEnd,
+        })
+      ) {
         e.preventDefault();
         send();
       }
     });
-    this.host.screenWrap.appendChild(overlay);
+    textarea.addEventListener("keyup", (e) => e.stopPropagation());
+
+    document.body.appendChild(overlay);
     this.textOverlay = overlay;
-    textarea.focus();
+    window.setTimeout(() => textarea.focus(), 0);
+  }
+
+  closeTextInputOverlay(): void {
+    if (!this.textOverlay) return;
+    this.textOverlay.remove();
+    this.textOverlay = null;
   }
 
   sendSwipe(direction: "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight"): void {
@@ -177,7 +257,7 @@ export class DisplayInputController {
 
   destroy(): void {
     if (this.wheelTimer !== null) clearTimeout(this.wheelTimer);
-    this.textOverlay?.remove();
+    this.closeTextInputOverlay();
     this.cleanupFns.forEach((fn) => fn());
     this.cleanupFns = [];
   }
