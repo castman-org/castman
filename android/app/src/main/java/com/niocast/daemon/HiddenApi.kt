@@ -35,6 +35,7 @@ object HiddenApi {
     internal const val VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED = 1 shl 12
 
     internal const val DISPLAY_IME_POLICY_LOCAL = 0
+    internal const val WINDOWING_MODE_FULLSCREEN = 1
 
     private const val POWER_MODE_OFF = 0
     private const val POWER_MODE_NORMAL = 2
@@ -185,6 +186,32 @@ object HiddenApi {
                 arrayOf("sh", "-c", "wm size reset -d $displayId; wm density reset -d $displayId")
             ).waitFor()
         } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Sets the default windowing mode of a display. Available on Android 10+ (API 29); returns
+     * false on older releases where the IWindowManager method does not exist.
+     *
+     * Pinning independent virtual displays to fullscreen prevents phones with Developer Options
+     * "Force desktop mode" (or OEM freeform secondary-display defaults) from opening casted apps
+     * inside freeform windows instead of filling the display edge-to-edge.
+     */
+    fun setDisplayWindowingMode(displayId: Int, windowingMode: Int): Boolean {
+        if (displayId <= 0) return false
+        return try {
+            val wmgClass = Class.forName("android.view.WindowManagerGlobal")
+            val wm = wmgClass.getMethod("getWindowManagerService").invoke(null) ?: return false
+            wm.javaClass.getMethod(
+                "setWindowingMode",
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+            ).invoke(wm, displayId, windowingMode)
+            Log.i(TAG, "setDisplayWindowingMode(d=$displayId) -> mode=$windowingMode via IWindowManager")
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "setDisplayWindowingMode(d=$displayId, mode=$windowingMode) failed: ${t.cause?.message ?: t.message}")
+            false
         }
     }
 
@@ -552,17 +579,19 @@ object HiddenApi {
                         onLogicalMetricsFailed?.invoke()
                     }
                 }
-                // 1. If the app already has a running RootTask on display 0 (e.g. Douyin/WeChat/Maps),
-                //    move that existing task directly onto the target virtual display so it isn't
-                //    delivered back to display 0.
+                // Pin the virtual display to fullscreen (Android 10+) so phones with forced desktop
+                // mode or OEM freeform secondary-display defaults keep casted apps edge-to-edge.
+                if (displayId > 0 && Build.VERSION.SDK_INT >= 29) {
+                    setDisplayWindowingMode(displayId, WINDOWING_MODE_FULLSCREEN)
+                }
                 val moveCmd = arrayOf(
                     "sh",
                     "-c",
-                    "TASK_ID=\$(am stack list | grep ' $packageName/' | head -n 1 | sed -n 's/.*taskId=\\([0-9]*\\):.*/\\1/p'); " +
-                        "if [ -n \"\$TASK_ID\" ]; then am display move-stack \"\$TASK_ID\" $displayId; fi; " +
-                        "COMP=\$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER $packageName | tail -n 1); " +
-                        "if [ -n \"\$COMP\" ] && [ \"\$COMP\" != \"No activity found\" ]; then " +
-                        "am start --display $displayId -f 0x10000000 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\"; fi",
+                    buildLaunchAppShellCommand(
+                        packageName = packageName,
+                        displayId = displayId,
+                        forceFullscreenWindowingMode = Build.VERSION.SDK_INT >= 28,
+                    ),
                 )
                 val proc = Runtime.getRuntime().exec(moveCmd)
                 val out = proc.inputStream.bufferedReader().readText().trim()
@@ -573,6 +602,27 @@ object HiddenApi {
                 Log.e(TAG, "launchAppOnDisplay failed: ${t.message}")
             }
         }, "launch-$packageName").start()
+    }
+
+    /**
+     * Builds the shell snippet that moves an already-running task onto [displayId] and starts the
+     * app's launcher activity there.
+     *
+     * `--windowingMode 1` is `WINDOWING_MODE_FULLSCREEN`; `am` only accepts the flag on Android 9+.
+     * Passing it ensures moved/launched tasks stay fullscreen even when the phone defaults
+     * secondary/virtual displays to freeform desktop mode.
+     */
+    internal fun buildLaunchAppShellCommand(
+        packageName: String,
+        displayId: Int,
+        forceFullscreenWindowingMode: Boolean,
+    ): String {
+        val windowingModeArg = if (forceFullscreenWindowingMode) "--windowingMode 1 " else ""
+        return "TASK_ID=\$(am stack list | grep ' $packageName/' | head -n 1 | sed -n 's/.*taskId=\\([0-9]*\\):.*/\\1/p'); " +
+            "if [ -n \"\$TASK_ID\" ]; then am display move-stack \"\$TASK_ID\" $displayId; fi; " +
+            "COMP=\$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER $packageName | tail -n 1); " +
+            "if [ -n \"\$COMP\" ] && [ \"\$COMP\" != \"No activity found\" ]; then " +
+            "am start --display $displayId ${windowingModeArg}-f 0x10000000 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\"; fi"
     }
 
     /**

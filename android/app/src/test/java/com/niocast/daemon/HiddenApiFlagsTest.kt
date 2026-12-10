@@ -54,4 +54,33 @@ class HiddenApiFlagsTest {
         assertTrue(cmd.contains("CLASSPATH=\"$apkPath\""))
         assertTrue(cmd.contains("exec app_process /"))
     }
+
+    @Test
+    fun appLaunchForcesFullscreenWindowingModeOnAndroid9Plus() {
+        val cmd = HiddenApi.buildLaunchAppShellCommand(
+            packageName = "com.tencent.mm",
+            displayId = 42,
+            forceFullscreenWindowingMode = true,
+        )
+
+        assertTrue(cmd.contains("am display move-stack \"\$TASK_ID\" 42"))
+        assertTrue(
+            cmd.contains(
+                "am start --display 42 --windowingMode 1 -f 0x10000000 " +
+                    "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\"",
+            ),
+        )
+    }
+
+    @Test
+    fun appLaunchOmitsWindowingModeOnLegacyAndroid() {
+        val cmd = HiddenApi.buildLaunchAppShellCommand(
+            packageName = "com.tencent.mm",
+            displayId = 42,
+            forceFullscreenWindowingMode = false,
+        )
+
+        assertTrue(cmd.contains("am start --display 42 -f 0x10000000 "))
+        assertFalse(cmd.contains("--windowingMode"))
+    }
 }
