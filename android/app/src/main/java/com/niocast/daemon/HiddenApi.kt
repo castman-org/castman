@@ -37,7 +37,17 @@ object HiddenApi {
     internal const val DISPLAY_IME_POLICY_LOCAL = 0
     internal const val WINDOWING_MODE_FULLSCREEN = 1
 
-    private val SYSTEM_DECORATIONS_REQUIRED_PACKAGES = setOf(
+    private const val FLAG_ACTIVITY_NEW_TASK = "0x10000000"
+    private const val FLAG_ACTIVITY_NEW_AND_CLEAR_TASK = "0x10008000"
+
+    /**
+     * Apps whose root Activity handles display/config changes in-place without recreating, leaving
+     * stale Display-0 status-bar insets when moved onto a virtual display via `move-stack`
+     * (e.g. WeChat `LauncherUI` showing duplicated ActionBar + TaskBar headers).
+     * Passing `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK` recreates the root Activity on
+     * the target virtual display without killing the app process.
+     */
+    private val RECREATE_ACTIVITY_ON_MOVE_PACKAGES = setOf(
         "com.tencent.mm",
     )
 
@@ -263,23 +273,9 @@ object HiddenApi {
     }
 
     /**
-     * Returns true for apps whose top bar layout breaks when the virtual display reports a zero
-     * status-bar WindowInset (`VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS` omitted).
-     *
-     * WeChat (`com.tencent.mm`) overlays two header bars in `LauncherUI`: the Activity ActionBar
-     * (positioned by `WindowInsets.top`, which collapses to 0 without system decorations) and the
-     * MainUI/TaskBar header hosting the floating-window `..` indicator (offset by the static
-     * `status_bar_height` resource). When `WindowInsets.top == 0`, the two bars no longer overlap
-     * and render stacked one above the other.
-     */
-    internal fun shouldShowSystemDecorationsForApp(packageName: String): Boolean {
-        return packageName in SYSTEM_DECORATIONS_REQUIRED_PACKAGES
-    }
-
-    /**
      * Creates an independent privileged VirtualDisplay (for app cast slots) that can host
      * separate Android apps with independent touch injection, without rendering a redundant
-     * top status bar / system decoration bar unless required for app layout compatibility.
+     * top status bar / system decoration bar (only the main screen window shows the status bar).
      */
     fun createIndependentVirtualDisplay(
         name: String,
@@ -287,7 +283,6 @@ object HiddenApi {
         height: Int,
         dpi: Int,
         surface: Surface,
-        showSystemDecorations: Boolean = false,
     ): VirtualDisplay? {
         val vd = createVirtualDisplayWithConfig(
             name = name,
@@ -296,7 +291,7 @@ object HiddenApi {
             dpi = dpi,
             surface = surface,
             ownContentOnly = true,
-            showSystemDecorations = showSystemDecorations,
+            showSystemDecorations = false,
         )
         if (vd != null) return vd
 
@@ -304,7 +299,7 @@ object HiddenApi {
         return try {
             val appCtx = getSystemContext()
             val dm = appCtx?.getSystemService(DisplayManager::class.java)
-            val flags = buildLegacyIndependentVirtualDisplayFlags(showSystemDecorations)
+            val flags = buildLegacyIndependentVirtualDisplayFlags()
             dm?.createVirtualDisplay(name, width, height, dpi, surface, flags)
         } catch (t: Throwable) {
             Log.e(TAG, "createIndependentVirtualDisplay failed: ${t.cause?.message ?: t.message}")
@@ -335,18 +330,12 @@ object HiddenApi {
         return flags
     }
 
-    internal fun buildLegacyIndependentVirtualDisplayFlags(
-        showSystemDecorations: Boolean = false,
-    ): Int {
-        var flags = VIRTUAL_DISPLAY_FLAG_PUBLIC or
+    internal fun buildLegacyIndependentVirtualDisplayFlags(): Int {
+        return VIRTUAL_DISPLAY_FLAG_PUBLIC or
             VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
             VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH or
             VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL or
             VIRTUAL_DISPLAY_FLAG_TRUSTED
-        if (showSystemDecorations) {
-            flags = flags or VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS
-        }
-        return flags
     }
 
     private fun createVirtualDisplayWithConfig(
@@ -643,11 +632,16 @@ object HiddenApi {
         forceFullscreenWindowingMode: Boolean,
     ): String {
         val windowingModeArg = if (forceFullscreenWindowingMode) "--windowingMode 1 " else ""
+        val launchFlags = if (packageName in RECREATE_ACTIVITY_ON_MOVE_PACKAGES) {
+            FLAG_ACTIVITY_NEW_AND_CLEAR_TASK
+        } else {
+            FLAG_ACTIVITY_NEW_TASK
+        }
         return "TASK_ID=\$(am stack list | grep ' $packageName/' | head -n 1 | sed -n 's/.*taskId=\\([0-9]*\\):.*/\\1/p'); " +
             "if [ -n \"\$TASK_ID\" ]; then am display move-stack \"\$TASK_ID\" $displayId; fi; " +
             "COMP=\$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER $packageName | tail -n 1); " +
             "if [ -n \"\$COMP\" ] && [ \"\$COMP\" != \"No activity found\" ]; then " +
-            "am start --display $displayId ${windowingModeArg}-f 0x10000000 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\"; fi"
+            "am start --display $displayId ${windowingModeArg}-f $launchFlags -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\"; fi"
     }
 
     /**

@@ -128,12 +128,11 @@ class VirtualDisplaySession(
                 mainMetrics = HiddenApi.getDisplayLogicalMetrics(0),
             )
             val vd = HiddenApi.createIndependentVirtualDisplay(
-                name = vdName,
-                width = alignedW,
-                height = alignedH,
-                dpi = logicalDpi,
-                surface = surface,
-                showSystemDecorations = HiddenApi.shouldShowSystemDecorationsForApp(packageName),
+                vdName,
+                alignedW,
+                alignedH,
+                logicalDpi,
+                surface,
             )
             virtualDisplay = vd
             displayId = vd?.display?.displayId ?: 0

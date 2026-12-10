@@ -58,7 +58,7 @@ class HiddenApiFlagsTest {
     @Test
     fun appLaunchForcesFullscreenWindowingModeOnAndroid9Plus() {
         val cmd = HiddenApi.buildLaunchAppShellCommand(
-            packageName = "com.tencent.mm",
+            packageName = "com.autonavi.minimap",
             displayId = 42,
             forceFullscreenWindowingMode = true,
         )
@@ -75,7 +75,7 @@ class HiddenApiFlagsTest {
     @Test
     fun appLaunchOmitsWindowingModeOnLegacyAndroid() {
         val cmd = HiddenApi.buildLaunchAppShellCommand(
-            packageName = "com.tencent.mm",
+            packageName = "com.autonavi.minimap",
             displayId = 42,
             forceFullscreenWindowingMode = false,
         )
@@ -85,23 +85,19 @@ class HiddenApiFlagsTest {
     }
 
     @Test
-    fun wechatIndependentVirtualDisplayEnablesSystemDecorationsWhileOtherAppsOmitThem() {
-        assertTrue(HiddenApi.shouldShowSystemDecorationsForApp("com.tencent.mm"))
-        assertFalse(HiddenApi.shouldShowSystemDecorationsForApp("com.ss.android.ugc.aweme"))
-        assertFalse(HiddenApi.shouldShowSystemDecorationsForApp("com.autonavi.minimap"))
-
-        val wechatFlags = HiddenApi.buildVirtualDisplayFlags(
-            ownContentOnly = true,
-            showSystemDecorations = HiddenApi.shouldShowSystemDecorationsForApp("com.tencent.mm"),
+    fun wechatLaunchUsesClearTaskToAvoidStaleDisplayZeroInsets() {
+        val cmd = HiddenApi.buildLaunchAppShellCommand(
+            packageName = "com.tencent.mm",
+            displayId = 42,
+            forceFullscreenWindowingMode = true,
         )
-        assertTrue((wechatFlags and HiddenApi.VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS) != 0)
-        assertTrue((wechatFlags and HiddenApi.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY) != 0)
-        assertTrue((wechatFlags and HiddenApi.VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP) != 0)
-        assertEquals(0, wechatFlags and HiddenApi.VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT)
 
-        val legacyWechatFlags = HiddenApi.buildLegacyIndependentVirtualDisplayFlags(
-            showSystemDecorations = true,
+        assertTrue(cmd.contains("am display move-stack \"\$TASK_ID\" 42"))
+        assertTrue(
+            cmd.contains(
+                "am start --display 42 --windowingMode 1 -f 0x10008000 " +
+                    "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\"",
+            ),
         )
-        assertTrue((legacyWechatFlags and HiddenApi.VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS) != 0)
     }
 }
