@@ -24,8 +24,21 @@ function runGit(args: string): string {
   }
 }
 
+function resolveWebVersion(): string {
+  const explicit = process.env.WEB_VERSION?.trim().replace(/^v/i, "");
+  if (explicit) return explicit;
+
+  const pkgVersion = readPackageVersion();
+  const runNumber = process.env.GITHUB_RUN_NUMBER?.trim();
+  if (runNumber && /^\d+$/.test(runNumber)) {
+    const [major = "1", minor = "0"] = pkgVersion.split(".");
+    return `${major}.${minor}.${runNumber}`;
+  }
+  return pkgVersion;
+}
+
 function resolveBuildInfo(mode: string) {
-  const version = readPackageVersion();
+  const version = resolveWebVersion();
   const commit =
     runGit("rev-parse --short HEAD") ||
     process.env.GITHUB_SHA?.slice(0, 7) ||

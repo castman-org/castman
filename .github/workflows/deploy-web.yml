@@ -11,6 +11,11 @@ on:
       - "package-lock.json"
       - ".github/workflows/deploy-web.yml"
   workflow_dispatch:
+    inputs:
+      version_name:
+        description: "前端版本号（留空则自动使用 <major>.<minor>.<run_number>）"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -54,7 +59,24 @@ jobs:
       - name: Run unit tests
         run: npm test
 
+      - name: Resolve web version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            WEB_VERSION="${INPUT_VERSION#v}"
+          else
+            BASE_MM="$(node -p "const [maj='1', min='0'] = require('./web/package.json').version.split('.'); maj + '.' + min")"
+            WEB_VERSION="${BASE_MM}.${RUN_NUMBER}"
+          fi
+          echo "web_version=${WEB_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Resolved web version: v${WEB_VERSION}"
+
       - name: Build web frontend & Worker
+        env:
+          WEB_VERSION: ${{ steps.meta.outputs.web_version }}
         run: npm run build
 
       - name: Deploy Worker (with static web assets)
