@@ -100,4 +100,80 @@ class HiddenApiFlagsTest {
             ),
         )
     }
+
+    @Test
+    fun daemonStaleCheckDetectsApkVersionOrPathChangeInSameBoot() {
+        val apkA = "/data/app/~~aaa==/com.niocast.cloud-aaa==/base.apk"
+        val apkB = "/data/app/~~bbb==/com.niocast.cloud-bbb==/base.apk"
+
+        // Not activated in this boot -> not "stale" (regular unactivated flow handles it)
+        assertFalse(
+            PrivilegeManager.isDaemonVersionStale(
+                savedBootCount = -1,
+                currentBootCount = 10,
+                savedVersionCode = -1,
+                currentVersionCode = 116,
+                savedApkPath = "",
+                currentApkPath = apkA,
+            ),
+        )
+        assertFalse(
+            PrivilegeManager.isDaemonVersionStale(
+                savedBootCount = 9,
+                currentBootCount = 10,
+                savedVersionCode = 115,
+                currentVersionCode = 116,
+                savedApkPath = apkA,
+                currentApkPath = apkB,
+            ),
+        )
+
+        // Same boot, same versionCode and same APK path -> fresh
+        assertFalse(
+            PrivilegeManager.isDaemonVersionStale(
+                savedBootCount = 10,
+                currentBootCount = 10,
+                savedVersionCode = 116,
+                currentVersionCode = 116,
+                savedApkPath = apkA,
+                currentApkPath = apkA,
+            ),
+        )
+
+        // Same boot, upgraded from older build that never recorded versionCode/apkPath -> stale
+        assertTrue(
+            PrivilegeManager.isDaemonVersionStale(
+                savedBootCount = 10,
+                currentBootCount = 10,
+                savedVersionCode = -1,
+                currentVersionCode = 116,
+                savedApkPath = "",
+                currentApkPath = apkA,
+            ),
+        )
+
+        // Same boot, versionCode changed -> stale
+        assertTrue(
+            PrivilegeManager.isDaemonVersionStale(
+                savedBootCount = 10,
+                currentBootCount = 10,
+                savedVersionCode = 115,
+                currentVersionCode = 116,
+                savedApkPath = apkA,
+                currentApkPath = apkA,
+            ),
+        )
+
+        // Same boot, same versionCode (e.g. local debug reinstall) but APK path changed -> stale
+        assertTrue(
+            PrivilegeManager.isDaemonVersionStale(
+                savedBootCount = 10,
+                currentBootCount = 10,
+                savedVersionCode = 116,
+                currentVersionCode = 116,
+                savedApkPath = apkA,
+                currentApkPath = apkB,
+            ),
+        )
+    }
 }

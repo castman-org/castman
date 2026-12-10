@@ -335,6 +335,12 @@ object DisplayHostDaemon {
     @Volatile
     private var currentMaxFps = DEFAULT_MAX_FPS
 
+    @Volatile
+    private var shutdownRequested = false
+
+    @Volatile
+    private var serverSocket: ServerSocket? = null
+
     @JvmStatic
     fun main(args: Array<String>) {
         @Suppress("DEPRECATION")
@@ -349,9 +355,10 @@ object DisplayHostDaemon {
             reuseAddress = true
             bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), DAEMON_PORT), 5)
         }
+        serverSocket = server
         Log.i(TAG, "DisplayHostDaemon listening on 127.0.0.1:$DAEMON_PORT")
 
-        while (true) {
+        while (!shutdownRequested) {
             try {
                 val client = server.accept()
                 client.tcpNoDelay = true
@@ -359,9 +366,14 @@ object DisplayHostDaemon {
                 client.receiveBufferSize = 128 * 1024
                 handleClient(client)
             } catch (t: Throwable) {
-                Log.e(TAG, "accept error: ${t.message}")
+                if (!shutdownRequested) {
+                    Log.e(TAG, "accept error: ${t.message}")
+                }
             }
         }
+        runCatching { server.close() }
+        Log.i(TAG, "DisplayHostDaemon exiting cleanly on shutdown request")
+        System.exit(0)
     }
 
     private fun handleClient(client: Socket) {
@@ -452,6 +464,13 @@ object DisplayHostDaemon {
                 val frame = NioCastProtocol.readLoopbackFrame(dataIn, readHeaderBuf) ?: break
                 if (frame.header.streamType == LoopbackStreamType.CONTROL_JSON) {
                     val json = JSONObject(String(frame.payload, Charsets.UTF_8))
+                    if (json.optString("cmd") == NcCmd.DAEMON_SHUTDOWN) {
+                        Log.i(TAG, "Received daemon.shutdown; terminating DisplayHostDaemon")
+                        shutdownRequested = true
+                        clientAlive.set(false)
+                        runCatching { serverSocket?.close() }
+                        break
+                    }
                     handleControlCommand(json, scheduler, audioCapture)
                 }
             }

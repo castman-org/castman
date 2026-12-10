@@ -91,6 +91,7 @@ object NcCmd {
     const val STREAM_TELEMETRY = "stream.telemetry"
     const val AUDIO_OUTPUT = "audio.output"
     const val SESSION_TERMINATE = "session.terminate"
+    const val DAEMON_SHUTDOWN = "daemon.shutdown"
 }
 
 object NioCastProtocol {

@@ -12,6 +12,7 @@ import android.content.pm.ServiceInfo
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.wifi.WifiManager
+import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -186,7 +187,26 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         stopSelf()
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    private val localBinder = Binder()
+
+    override fun onBind(intent: Intent?): IBinder = localBinder
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        Log.i(TAG, "App task removed from recents; shutting down DisplayHostDaemon and stopping session")
+        stopping = true
+        notifyRemoteStopCasting("phone_task_removed")
+        val currentSock = daemonSocket
+        val shutdownThread = Thread({
+            privilege.shutdownDaemon(existingSocket = currentSock)
+        }, "daemon-shutdown-on-swipe").apply {
+            isDaemon = true
+            start()
+        }
+        runCatching { shutdownThread.join(500) }
+        stopCastingInternal(notifyRemote = false)
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
 
     override fun onDestroy() {
         unregisterThermalListener()

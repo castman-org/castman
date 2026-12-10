@@ -1,13 +1,16 @@
 package com.niocast.ui
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -81,8 +84,23 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
+    private var taskWatcherBound = false
+    private val taskWatcherConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) = Unit
+        override fun onServiceDisconnected(name: ComponentName?) = Unit
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Bind to NioCastSessionService so onTaskRemoved() fires and kills DisplayHostDaemon
+        // even when the user swipes the app away from Recents without actively casting.
+        taskWatcherBound = runCatching {
+            bindService(
+                Intent(this, NioCastSessionService::class.java),
+                taskWatcherConnection,
+                Context.BIND_AUTO_CREATE,
+            )
+        }.getOrDefault(false)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -90,6 +108,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        if (taskWatcherBound) {
+            runCatching { unbindService(taskWatcherConnection) }
+            taskWatcherBound = false
+        }
+        super.onDestroy()
     }
 }
 
@@ -202,10 +228,23 @@ private fun CastHomeScreen() {
     }
 
     LaunchedEffect(Unit) {
-        refreshActivation()
+        val probed = withContext(Dispatchers.IO) { privilege.probeActivation() }
+        activation = probed
         refreshWifi()
         updateManager.cleanupObsoleteApksAsync()
         updateManager.autoCheckIfNeeded(serverUrl, isCasting = serviceState.running)
+        if (probed.daemonNeedsRestart && probed.wirelessPaired && !serviceState.running) {
+            wirelessBusy = true
+            wirelessTip = "检测到 App 已更新，正在尝试自动重启后台服务…"
+            val (ok, _) = withContext(Dispatchers.IO) { privilege.activateViaWirelessAdb() }
+            wirelessBusy = false
+            wirelessTip = if (ok) {
+                "✅ 已自动重启后台服务至最新版本（Build ${BuildConfig.VERSION_CODE}）"
+            } else {
+                "App 已更新但后台服务仍为旧版本：请打开「无线调试」后点「一键无线激活」以更新后台服务"
+            }
+            refreshActivation()
+        }
     }
     LaunchedEffect(pairingState.succeeded) {
         if (pairingState.succeeded) {
@@ -333,6 +372,8 @@ private fun CastHomeScreen() {
                 val act = activation ?: serviceState.activation
                 val desc = when {
                     act == null -> "正在检测权限…"
+                    act.activeStatus == 3 && act.daemonNeedsRestart ->
+                        "⚠️ 已激活但后台服务仍为旧版本：请打开「无线调试」后点「一键无线激活」重启后台服务"
                     act.activeStatus == 3 && act.method == ActivationMethod.WIRELESS_ADB ->
                         "✅ 已激活（内置无线调试，免电脑 / 支持多虚拟屏与熄屏）"
                     act.activeStatus == 3 && act.method == ActivationMethod.ADB_TCPIP ->

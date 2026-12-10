@@ -6,6 +6,9 @@ import android.provider.Settings
 import com.niocast.BuildConfig
 import com.niocast.daemon.DisplayHostDaemon
 import com.niocast.network.HotspotWifiSnapshot
+import com.niocast.protocol.LoopbackStreamType
+import com.niocast.protocol.NcCmd
+import com.niocast.protocol.NioCastProtocol
 import org.json.JSONObject
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -25,6 +28,7 @@ data class ActivationSnapshot(
     val appVersionName: String = BuildConfig.VERSION_NAME,
     val appVersionCode: Int = BuildConfig.VERSION_CODE,
     val miuiInputAllowed: Boolean? = null,
+    val daemonNeedsRestart: Boolean = false,
 ) {
     /**
      * Serializes to the frozen `DeviceReadinessPayload` schema in `shared/src/protocol.ts`.
@@ -60,6 +64,8 @@ class PrivilegeManager(private val context: Context) {
         private const val KEY_WIRELESS_PAIRED = "wireless_paired"
         private const val KEY_DAEMON_BOOT_COUNT = "daemon_boot_count"
         private const val KEY_LAST_CONNECT_PORT = "last_connect_port"
+        private const val KEY_DAEMON_VERSION_CODE = "daemon_version_code"
+        private const val KEY_DAEMON_APK_PATH = "daemon_apk_path"
 
         internal fun buildDaemonLaunchCommandForApk(apkPath: String): String {
             // Split class name so `pkill -f` never matches the launching shell's own command line,
@@ -68,6 +74,24 @@ class PrivilegeManager(private val context: Context) {
                 "pkill -f \"app_process.*\${P}\\.\${S}\" 2>/dev/null; " +
                 "(sleep 0.3 2>/dev/null || sleep 1); " +
                 "CLASSPATH=\"$apkPath\" exec app_process / \"\${P}.\${S}\""
+        }
+
+        /**
+         * Returns true when `DisplayHostDaemon` was activated earlier in this boot cycle by a
+         * different APK version or install path, meaning the running shell daemon is stale and
+         * should be restarted from the current APK.
+         */
+        internal fun isDaemonVersionStale(
+            savedBootCount: Int,
+            currentBootCount: Int,
+            savedVersionCode: Int,
+            currentVersionCode: Int,
+            savedApkPath: String,
+            currentApkPath: String,
+        ): Boolean {
+            if (savedBootCount <= 0 || savedBootCount != currentBootCount) return false
+            if (savedVersionCode != currentVersionCode) return true
+            return savedApkPath.isBlank() || savedApkPath != currentApkPath
         }
     }
 
@@ -81,9 +105,49 @@ class PrivilegeManager(private val context: Context) {
     }
 
     fun markDaemonActivatedThisBoot(connectPort: Int = 0) {
-        val edit = prefs.edit().putInt(KEY_DAEMON_BOOT_COUNT, currentBootCount())
+        val edit = prefs.edit()
+            .putInt(KEY_DAEMON_BOOT_COUNT, currentBootCount())
+            .putInt(KEY_DAEMON_VERSION_CODE, BuildConfig.VERSION_CODE)
+            .putString(KEY_DAEMON_APK_PATH, context.applicationInfo.sourceDir)
         if (connectPort > 0) edit.putInt(KEY_LAST_CONNECT_PORT, connectPort)
         edit.apply()
+    }
+
+    fun clearDaemonActivationState() {
+        prefs.edit()
+            .remove(KEY_DAEMON_BOOT_COUNT)
+            .remove(KEY_DAEMON_VERSION_CODE)
+            .remove(KEY_DAEMON_APK_PATH)
+            .commit()
+    }
+
+    /**
+     * Requests the background `DisplayHostDaemon` process to tear down and exit cleanly, and
+     * clears the cached boot activation marker so the next app launch re-activates a fresh daemon.
+     */
+    fun shutdownDaemon(existingSocket: Socket? = null) {
+        clearDaemonActivationState()
+        val payload = JSONObject().put("cmd", NcCmd.DAEMON_SHUTDOWN).toString().toByteArray(Charsets.UTF_8)
+        val packet = NioCastProtocol.encodeLoopbackFrame(
+            streamType = LoopbackStreamType.CONTROL_JSON,
+            payload = payload,
+        )
+        if (existingSocket != null && !existingSocket.isClosed) {
+            val sent = runCatching {
+                existingSocket.outputStream.write(packet)
+                existingSocket.outputStream.flush()
+                true
+            }.getOrDefault(false)
+            if (sent) return
+        }
+        runCatching {
+            Socket().use { sock ->
+                sock.tcpNoDelay = true
+                sock.connect(InetSocketAddress("127.0.0.1", DisplayHostDaemon.DAEMON_PORT), 350)
+                sock.outputStream.write(packet)
+                sock.outputStream.flush()
+            }
+        }
     }
 
     fun isDaemonActivatedThisBoot(): Boolean {
@@ -91,18 +155,32 @@ class PrivilegeManager(private val context: Context) {
         return saved > 0 && saved == currentBootCount()
     }
 
+    fun isDaemonVersionStale(): Boolean {
+        return isDaemonVersionStale(
+            savedBootCount = prefs.getInt(KEY_DAEMON_BOOT_COUNT, -1),
+            currentBootCount = currentBootCount(),
+            savedVersionCode = prefs.getInt(KEY_DAEMON_VERSION_CODE, -1),
+            currentVersionCode = BuildConfig.VERSION_CODE,
+            savedApkPath = prefs.getString(KEY_DAEMON_APK_PATH, "") ?: "",
+            currentApkPath = context.applicationInfo.sourceDir ?: "",
+        )
+    }
+
     fun probeActivation(): ActivationSnapshot {
         val xiaomiInput = checkXiaomiAdbInput()
         val paired = isWirelessPaired()
+        val daemonStale = isDaemonVersionStale()
 
         // If built-in wireless ADB already booted DisplayHostDaemon in this boot cycle, we're ready even
-        // if Wireless Debugging was later turned off.
+        // if Wireless Debugging was later turned off. Flag `daemonNeedsRestart` when the APK was updated
+        // so the UI and auto-relaunch flow can replace the stale shell daemon with the new APK.
         if (paired && isDaemonActivatedThisBoot()) {
             return ActivationSnapshot(
                 activeStatus = 3,
                 method = ActivationMethod.WIRELESS_ADB,
                 wirelessPaired = true,
                 miuiInputAllowed = xiaomiInput,
+                daemonNeedsRestart = daemonStale,
             )
         }
 
@@ -112,6 +190,7 @@ class PrivilegeManager(private val context: Context) {
                 method = ActivationMethod.ADB_TCPIP,
                 wirelessPaired = paired,
                 miuiInputAllowed = xiaomiInput,
+                daemonNeedsRestart = daemonStale,
             )
         }
 
@@ -177,16 +256,28 @@ class PrivilegeManager(private val context: Context) {
 
     /**
      * Ensures `DisplayHostDaemon` is running under shell UID and returns a connected loopback TCP Socket.
+     * If the running daemon belongs to a previous APK version, attempts to transparently restart it
+     * via local ADB (tcpip 5555 or Wireless Debugging) before falling back to the existing socket.
      */
     fun ensureDaemonAndConnect(): Socket? {
-        connectDaemonSocket()?.let { return it }
+        val stale = isDaemonVersionStale()
+        if (!stale) {
+            connectDaemonSocket()?.let { return it }
+        }
 
         val launchCmd = buildDaemonLaunchCommand()
 
         val launched = when {
-            localAdb.isTcpip5555Listening() -> localAdb.execShellAsync(launchCmd, "127.0.0.1", 5555)
+            localAdb.isTcpip5555Listening() -> {
+                if (localAdb.execShellAsync(launchCmd, "127.0.0.1", 5555)) {
+                    markDaemonActivatedThisBoot()
+                    true
+                } else {
+                    false
+                }
+            }
             isWirelessPaired() -> {
-                val port = WirelessAdbMdns.discoverConnectPortBlocking(context, 3000L)
+                val port = discoverWirelessConnectPort(3000L)
                 if (port > 0 && localAdb.execShellAsync(launchCmd, "127.0.0.1", port)) {
                     markDaemonActivatedThisBoot(port)
                     true
@@ -197,7 +288,14 @@ class PrivilegeManager(private val context: Context) {
             else -> false
         }
 
-        if (!launched) return null
+        if (!launched) {
+            return if (stale) connectDaemonSocket() else null
+        }
+
+        if (stale) {
+            // Give pkill + app_process a moment to tear down the old daemon before reconnecting
+            Thread.sleep(450)
+        }
 
         // Retry connecting to 127.0.0.1:39481 while app_process boots
         repeat(25) {
@@ -205,6 +303,13 @@ class PrivilegeManager(private val context: Context) {
             connectDaemonSocket()?.let { return it }
         }
         return null
+    }
+
+    private fun discoverWirelessConnectPort(timeoutMs: Long): Int {
+        val discovered = WirelessAdbMdns.discoverConnectPortBlocking(context, timeoutMs)
+        if (discovered > 0) return discovered
+        val cached = prefs.getInt(KEY_LAST_CONNECT_PORT, 0)
+        return if (cached > 0 && localAdb.isPortListening("127.0.0.1", cached, 500)) cached else 0
     }
 
     private fun buildDaemonLaunchCommand(): String {
