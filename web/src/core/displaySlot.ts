@@ -21,6 +21,7 @@ export interface DisplaySlotCallbacks {
   onFocusChanged: (slot: DisplaySlot) => void;
   onSlotStateChanged: () => void;
   onNeedKeyFrame: (slot: DisplaySlot) => void;
+  onFrameRendered?: () => void;
   onFullscreenToggle: (slot: DisplaySlot, wantFullscreen: boolean) => void;
   onBufferTargetChange?: (slot: DisplaySlot, bufferMs: number, mode: PacingMode) => void;
   onDecoderError?: (slot: DisplaySlot, err: string) => void;
@@ -118,6 +119,7 @@ export class DisplaySlot {
 
     this.decoder = new SlotVideoDecoder(this.canvas, {
       onFirstFrame: (w, h) => this.handleDecodedResolution(w, h),
+      onFrameRendered: callbacks.onFrameRendered,
       onResolutionChange: (w, h) => this.handleDecodedResolution(w, h),
       onNeedKeyFrame: () => this.callbacks.onNeedKeyFrame(this),
       onError: (err) => {

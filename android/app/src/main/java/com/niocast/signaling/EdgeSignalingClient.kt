@@ -24,7 +24,7 @@ interface SignalingListener {
     fun onHostOccupied(activeName: String) {}
     fun onHostSuperseded(reason: String) {}
     fun onSignalMessage(signalType: String, msg: JSONObject)
-    fun onCommandMessage(cmdType: String, payload: JSONObject?)
+    fun onCommandMessage(cmdType: String, payload: JSONObject?, negotiationId: String?)
     fun onSignalingError(code: String, message: String) {}
 }
 
@@ -161,6 +161,7 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
                         "command" -> listener.onCommandMessage(
                             msg.optString("cmdType"),
                             msg.optJSONObject("payload"),
+                            msg.optString("negotiationId").ifEmpty { null },
                         )
                         "ping" -> sendJson(
                             JSONObject().apply {
@@ -219,10 +220,11 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         return webSocket?.send(obj.toString()) == true
     }
 
-    fun sendOffer(sdp: String): Boolean {
+    fun sendOffer(sdp: String, negotiationId: String? = null): Boolean {
         return sendJson(
             JSONObject().apply {
                 put("type", "offer")
+                put("negotiationId", negotiationId)
                 put("sdp", sdp)
             },
         )
@@ -237,10 +239,11 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         )
     }
 
-    fun sendCandidate(candidate: String, sdpMid: String?, sdpMLineIndex: Int): Boolean {
+    fun sendCandidate(candidate: String, sdpMid: String?, sdpMLineIndex: Int, negotiationId: String? = null): Boolean {
         return sendJson(
             JSONObject().apply {
                 put("type", "candidate")
+                put("negotiationId", negotiationId)
                 put("candidate", candidate)
                 if (sdpMid != null) put("sdpMid", sdpMid)
                 put("sdpMLineIndex", sdpMLineIndex)
@@ -248,11 +251,12 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         )
     }
 
-    fun sendCommand(cmdType: String, payload: JSONObject? = null): Boolean {
+    fun sendCommand(cmdType: String, payload: JSONObject? = null, negotiationId: String? = null): Boolean {
         return sendJson(
             JSONObject().apply {
                 put("type", "command")
                 put("cmdType", cmdType)
+                put("negotiationId", negotiationId)
                 if (payload != null) put("payload", payload)
             },
         )

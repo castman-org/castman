@@ -211,6 +211,8 @@ export class WebRtcManager {
 
   private pendingRemoteCandidates: RTCIceCandidateInit[] = [];
   private pendingLocalCandidates: RTCIceCandidate[] = [];
+  private negotiation: { id: string; offerReceived: boolean; numbered: boolean } | null = null;
+  private remoteDescriptionSet = false;
   private answerSent = false;
   private channelsReadyEmitted = false;
 
@@ -220,6 +222,7 @@ export class WebRtcManager {
   private unrecoverableDeadline = 0;
   private rebuildTimeoutTimer: number | null = null;
   private connectWatchdogTimer: number | null = null;
+  private firstFrameTimer: number | null = null;
 
   // Transport & recovery state
   private activeTransportPath: TransportPath = "unknown";
@@ -309,17 +312,55 @@ export class WebRtcManager {
     };
   }
 
-  /**
-   * Arms the 10-second hotspot connection watchdog when Web requests negotiation
-   * so we detect Wi-Fi / subnet / mDNS / firewall issues even before ICE fails.
-   */
-  armConnectWatchdog(): void {
+  requestNegotiation(iceRestart: boolean, recovering = false): boolean {
+    // A restart can reuse an already negotiated peer. Replace a peer whose SDP exchange is pending.
+    const reuse = iceRestart && this.pc !== null && this.answerSent && this.pc.signalingState === "stable";
+    if (!reuse) this.close(!recovering);
+    this.pendingRemoteCandidates = [];
+    this.pendingLocalCandidates = [];
+    this.remoteDescriptionSet = false;
+    this.answerSent = false;
+    const negotiation = { id: crypto.randomUUID(), offerReceived: false, numbered: false };
+    this.negotiation = negotiation;
+    if (!this.signaling.send({
+      type: "command",
+      cmdType: "session.negotiate",
+      negotiationId: negotiation.id,
+      payload: { iceRestart: reuse },
+    })) {
+      this.triggerFatalDisconnect("协商请求发送失败，请等待信令重连后重试");
+      return false;
+    }
+    this.armConnectWatchdog();
+    return true;
+  }
+
+  acceptsNegotiationMessage(id: string | undefined): boolean {
+    const attempt = this.negotiation;
+    if (!attempt) return false;
+    if (id === undefined) return !attempt.numbered; // Compatibility with older Android versions.
+    if (attempt.id !== id) return false;
+    attempt.numbered = true;
+    return true;
+  }
+
+  onVideoFrameRendered(): void {
+    if (this.firstFrameTimer === null) return;
+    clearTimeout(this.firstFrameTimer);
+    this.firstFrameTimer = null;
+  }
+
+  private armConnectWatchdog(): void {
     this.clearConnectWatchdog();
     this.connectWatchdogTimer = window.setTimeout(() => {
       this.connectWatchdogTimer = null;
-      if (this.isClosing || this.isTransportHealthy()) return;
-      if (!this.pc) {
-        this.callbacks.onFatalDisconnect("手机尚未发出连接邀请。请查看手机端投屏服务状态并确认已激活。");
+      if (this.isClosing || (this.answerSent && this.isTransportHealthy())) return;
+      if (!this.negotiation?.offerReceived) {
+        this.triggerFatalDisconnect("手机尚未发出连接邀请。请查看手机端投屏服务状态并确认已激活。");
+        return;
+      }
+      if (this.isIceConnected()) {
+        this.triggerFatalDisconnect("热点已连通，但投屏数据通道未在规定时间内打开，请重试");
         return;
       }
       const mismatch = this.diagnoseHotspotMismatch();
@@ -328,6 +369,7 @@ export class WebRtcManager {
         this.signaling.send({
           type: "command",
           cmdType: "network.mismatch",
+          negotiationId: this.negotiation?.id,
           payload: mismatch as unknown as Record<string, unknown>,
         });
       }
@@ -337,8 +379,18 @@ export class WebRtcManager {
   async handleSignal(
     msg: Extract<SignalingMessage, { type: "offer" | "answer" | "candidate" }>,
   ): Promise<void> {
+    if (!this.acceptsNegotiationMessage(msg.negotiationId)) return;
     if (msg.type === "offer" && msg.sdp) {
-      await this.handleOffer(msg.sdp);
+      const attempt = this.negotiation!;
+      if (attempt.offerReceived) return;
+      attempt.offerReceived = true;
+      try {
+        await this.handleOffer(msg.sdp);
+      } catch (error) {
+        if (this.negotiation !== attempt) return;
+        console.warn("[WebRTC] Answer negotiation failed:", error);
+        this.triggerFatalDisconnect("处理手机连接邀请失败，请重试");
+      }
     } else if (msg.type === "candidate" && msg.candidate) {
       if (!isAllowedHotspotHostCandidate(msg.candidate)) {
         return;
@@ -352,7 +404,7 @@ export class WebRtcManager {
         sdpMid: msg.sdpMid ?? undefined,
         sdpMLineIndex: msg.sdpMLineIndex ?? undefined,
       };
-      if (!this.pc || !this.pc.remoteDescription) {
+      if (!this.pc || !this.remoteDescriptionSet) {
         this.pendingRemoteCandidates.push(candidateInit);
         return;
       }
@@ -424,9 +476,15 @@ export class WebRtcManager {
 
   /**
    * Returns true ONLY when the WebRTC transport is genuinely healthy (`connected`/`completed`)
-   * AND the reliable `nc.control` DataChannel has not closed.
+   * AND the control and primary video DataChannels are open.
    */
   isTransportHealthy(): boolean {
+    return this.isIceConnected() &&
+      this.controlChannel?.readyState === "open" &&
+      this.videoChannels[0]?.readyState === "open";
+  }
+
+  private isIceConnected(): boolean {
     if (!this.pc || this.isClosing) return false;
     const conn = this.pc.connectionState;
     const ice = this.pc.iceConnectionState;
@@ -438,9 +496,6 @@ export class WebRtcManager {
       ice === "failed" ||
       ice === "closed"
     ) {
-      return false;
-    }
-    if (this.controlChannel && this.controlChannel.readyState === "closed") {
       return false;
     }
     return conn === "connected" || ice === "connected" || ice === "completed";
@@ -485,6 +540,7 @@ export class WebRtcManager {
       this.statsTimer = null;
     }
     this.clearConnectWatchdog();
+    this.onVideoFrameRendered();
     this.clearRecoveryTimers(resetRecovery);
     this.audioPlayer.release();
 
@@ -520,6 +576,8 @@ export class WebRtcManager {
     this.audioChannel = null;
     this.pendingRemoteCandidates = [];
     this.pendingLocalCandidates = [];
+    this.negotiation = null;
+    this.remoteDescriptionSet = false;
     this.localHostCandidates.clear();
     this.callbacks.onLocalCandidatesChanged?.(this.getLocalHostSummary());
     this.localIpv4Candidates.clear();
@@ -795,18 +853,7 @@ export class WebRtcManager {
 
     this.rebuildAttempts++;
     this.pendingRebuildOnSignaling = false;
-    this.close(false);
-
-    const sent = this.signaling.send({
-      type: "command",
-      cmdType: "session.negotiate",
-      payload: { iceRestart: false },
-    });
-    if (!sent) {
-      this.triggerFatalDisconnect("热点数据连接中断，且信令不可用无法重连");
-      return;
-    }
-    this.armConnectWatchdog();
+    if (!this.requestNegotiation(false, true)) return;
 
     if (this.rebuildTimeoutTimer !== null) {
       clearTimeout(this.rebuildTimeoutTimer);
@@ -833,6 +880,7 @@ export class WebRtcManager {
 
   private async handleOffer(remoteSdp: string): Promise<void> {
     remoteSdp = filterHotspotSdp(remoteSdp);
+    const attempt = this.negotiation!;
     const previous = this.pc;
     const originId = (sdp: string) => /^o=\S+ (\d+) /m.exec(sdp)?.[1];
     const sessionId = originId(remoteSdp);
@@ -841,18 +889,21 @@ export class WebRtcManager {
         previous.signalingState !== "closed") {
       try {
         await this.answerOffer(previous, remoteSdp);
-        if (this.pc === previous) this.armConnectWatchdog();
         return;
       } catch (err) {
-        if (this.pc !== previous) return;
+        if (this.pc !== previous || this.negotiation !== attempt) return;
         console.warn("[WebRTC] ICE restart reuse failed, rebuilding PC:", err);
       }
     }
 
     // Android's trickle callback can run before the initial offer is sent.
-    const earlyCandidates = this.pc ? [] : this.pendingRemoteCandidates;
+    const earlyCandidates = this.pendingRemoteCandidates;
+    const observedIPs = this.remoteIpv4Candidates;
+    this.remoteIpv4Candidates = new Set();
     this.close(false);
+    this.negotiation = attempt;
     this.pendingRemoteCandidates = earlyCandidates;
+    this.remoteIpv4Candidates = observedIPs;
     this.activeTransportPath = "unknown";
     this.lastEffectiveState = "connecting";
 
@@ -872,7 +923,7 @@ export class WebRtcManager {
     pc.ondatachannel = (ev) => this.attachDataChannel(ev.channel);
 
     pc.onicecandidate = (ev) => {
-      if (!ev.candidate) return;
+      if (this.pc !== pc || !ev.candidate) return;
       if (!isAllowedHotspotHostCandidate(ev.candidate.candidate)) {
         return;
       }
@@ -904,15 +955,7 @@ export class WebRtcManager {
         ice === "completed"
       ) {
         this.lastEffectiveState = "connected";
-        this.hasEverConnected = true;
-        this.rebuildAttempts = 0;
-        this.pendingRebuildOnSignaling = false;
-        this.currentIssueSeverity = null;
-        this.disconnectedSince = null;
-        this.clearConnectWatchdog();
-        this.clearRecoveryTimers(true);
-        this.callbacks.onConnectionStateChange("connected");
-        this.startStatsLoop();
+        this.checkChannelsReady();
       } else {
         this.lastEffectiveState = conn;
         this.callbacks.onConnectionStateChange(conn);
@@ -926,26 +969,32 @@ export class WebRtcManager {
   }
 
   private async answerOffer(pc: RTCPeerConnection, remoteSdp: string): Promise<void> {
-    this.answerSent = false;
+    const attempt = this.negotiation!;
+    const isCurrent = () => this.pc === pc && this.negotiation === attempt;
     await pc.setRemoteDescription({ type: "offer", sdp: remoteSdp });
+    if (!isCurrent()) return;
+    this.remoteDescriptionSet = true;
 
-    while (this.pc === pc && this.pendingRemoteCandidates.length > 0) {
+    while (isCurrent() && this.pendingRemoteCandidates.length > 0) {
       const cand = this.pendingRemoteCandidates.shift()!;
       await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
     }
 
-    if (this.pc !== pc) return;
+    if (!isCurrent()) return;
     const answer = await pc.createAnswer();
-    if (this.pc !== pc) return;
+    if (!isCurrent()) return;
     await pc.setLocalDescription(answer);
-    if (this.pc !== pc) return;
-    if (pc.localDescription?.sdp) {
-      this.signaling.send({
+    if (!isCurrent()) return;
+    if (!pc.localDescription?.sdp || !this.signaling.send({
         type: "answer",
+        negotiationId: attempt.id,
         sdp: filterHotspotSdp(pc.localDescription.sdp),
-      });
+    })) {
+      this.triggerFatalDisconnect("连接应答发送失败，请等待信令重连后重试");
+      return;
     }
     this.answerSent = true;
+    this.checkChannelsReady();
 
     while (this.pendingLocalCandidates.length > 0) {
       this.emitCandidate(this.pendingLocalCandidates.shift()!);
@@ -967,6 +1016,7 @@ export class WebRtcManager {
 
     this.signaling.send({
       type: "candidate",
+      negotiationId: this.negotiation?.id,
       candidate: candidate.candidate,
       sdpMid: candidate.sdpMid,
       sdpMLineIndex: candidate.sdpMLineIndex,
@@ -1043,14 +1093,24 @@ export class WebRtcManager {
   }
 
   private checkChannelsReady(): void {
+    if (!this.answerSent || !this.isTransportHealthy()) return;
+    this.hasEverConnected = true;
+    this.rebuildAttempts = 0;
+    this.pendingRebuildOnSignaling = false;
+    this.currentIssueSeverity = null;
+    this.disconnectedSince = null;
+    this.lastEffectiveState = "connected";
+    this.clearConnectWatchdog();
+    this.clearRecoveryTimers(true);
+    this.callbacks.onConnectionStateChange("connected");
+    if (this.statsTimer === null) this.startStatsLoop();
     if (this.channelsReadyEmitted) return;
-    if (
-      this.controlChannel?.readyState === "open" &&
-      this.videoChannels[0]?.readyState === "open"
-    ) {
-      this.channelsReadyEmitted = true;
-      this.callbacks.onChannelsReady();
-    }
+    this.channelsReadyEmitted = true;
+    this.firstFrameTimer = window.setTimeout(() => {
+      this.firstFrameTimer = null;
+      this.triggerFatalDisconnect("投屏通道已打开，但未收到可显示的首帧，请重试");
+    }, HOTSPOT_CONNECT_WATCHDOG_MS);
+    this.callbacks.onChannelsReady();
   }
 
   private startStatsLoop(): void {

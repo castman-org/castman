@@ -425,6 +425,8 @@ const webrtc = new WebRtcManager(signaling, {
     if (!slots.some((s) => s.isPlaying)) {
       webrtc.resetSlotAssembler(0);
       slots[0].startApp(HOME_SCREEN_TARGET, "手机主屏");
+    } else {
+      for (const slot of slots.filter((s) => s.isPlaying)) webrtc.requestKeyFrame(slot.stageId);
     }
     showToast("热点直连音视频与反控通道已就绪", "success");
   },
@@ -467,6 +469,7 @@ function initDisplaySlots(): void {
     (stageId, idx) =>
       new DisplaySlot(idx, stageId, {
         sendControl: (m) => webrtc.sendControl(m),
+        onFrameRendered: () => webrtc.onVideoFrameRendered(),
         onFocusChanged: (target) => {
           const prevFocused = slots.find((s) => s.isFocused);
           slots.forEach((s) => s.setFocused(s === target));
@@ -724,12 +727,14 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
         updatePhoneStatusCard();
         showToast("手机端已停止投屏", "info");
       } else if (msg.cmdType === "session.unavailable") {
-        webrtc.clearConnectWatchdog();
+        if (!webrtc.acceptsNegotiationMessage(msg.negotiationId)) break;
+        exitCastView();
         const detail = String(msg.payload?.detail ?? "请在手机 App 内检查投屏服务状态");
-        setConnectionIndicator("error", "手机投屏服务未就绪");
+        setConnectionIndicator("error", "手机无法建立投屏连接");
         phoneStatusDesc.textContent = detail;
         showToast(detail, "error");
       } else if (msg.cmdType === "network.mismatch" && msg.payload) {
+        if (!webrtc.acceptsNegotiationMessage(msg.negotiationId)) break;
         webrtc.clearConnectWatchdog();
         handleNetworkMismatch(msg.payload as unknown as NetworkMismatchPayload);
       }
@@ -1897,13 +1902,7 @@ function bindUI(): void {
       );
     }
     setConnectionIndicator("connecting", "正在请求手机建立热点 LAN 直连…");
-    webrtc.close();
-    webrtc.armConnectWatchdog();
-    signaling.send({
-      type: "command",
-      cmdType: "session.negotiate",
-      payload: { iceRestart: false },
-    });
+    webrtc.requestNegotiation(false);
   });
 
   btnTakeover.addEventListener("click", () => {
@@ -1963,13 +1962,7 @@ function bindUI(): void {
     if (res.ok) {
       diagMismatchAlert.style.display = "none";
       showToast("已解除 mDNS 隐藏，正在重建热点 LAN 直连…", "success");
-      webrtc.close();
-      webrtc.armConnectWatchdog();
-      signaling.send({
-        type: "command",
-        cmdType: "session.negotiate",
-        payload: { iceRestart: false },
-      });
+      webrtc.requestNegotiation(false);
     } else {
       showToast(
         `无法获取本地 IP 权限：${res.error ?? "请检查浏览器地址栏麦克风权限设置"}`,
@@ -1991,13 +1984,9 @@ function bindUI(): void {
 
   $<HTMLButtonElement>("btn-ice-restart").addEventListener("click", () => {
     diagMismatchAlert.style.display = "none";
-    webrtc.armConnectWatchdog();
-    signaling.send({
-      type: "command",
-      cmdType: "session.negotiate",
-      payload: { iceRestart: true },
-    });
-    showToast("已触发热点 LAN 重新协商", "info");
+    if (webrtc.requestNegotiation(true)) {
+      showToast("已触发热点 LAN 重新协商", "info");
+    }
   });
 
   $<HTMLButtonElement>("btn-webusb-run").addEventListener("click", async () => {

@@ -1214,5 +1214,5 @@ private object NoopSignalingListener : SignalingListener {
     override fun onPeerOnline(role: String, name: String) {}
     override fun onPeerOffline(role: String, name: String) {}
     override fun onSignalMessage(signalType: String, msg: JSONObject) {}
-    override fun onCommandMessage(cmdType: String, payload: JSONObject?) {}
+    override fun onCommandMessage(cmdType: String, payload: JSONObject?, negotiationId: String?) {}
 }

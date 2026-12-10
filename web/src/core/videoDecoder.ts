@@ -23,6 +23,7 @@ export interface VideoDecoderMetrics {
 }
 
 export interface VideoDecoderCallbacks {
+  onFrameRendered?: () => void;
   onFirstFrame?: (width: number, height: number) => void;
   onResolutionChange?: (width: number, height: number) => void;
   onNeedKeyFrame?: () => void;
@@ -1221,6 +1222,7 @@ export class SlotVideoDecoder {
           }
           this.ctx.imageSmoothingEnabled = false;
           this.ctx.drawImage(frame, 0, 0, this.canvas.width, this.canvas.height);
+          this.callbacks.onFrameRendered?.();
           this.frameCount += 1;
           if (this.frameCount === 1) {
             this.callbacks.onFirstFrame?.(w, h);

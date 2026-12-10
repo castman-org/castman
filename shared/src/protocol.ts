@@ -329,11 +329,12 @@ export type SignalingMessage =
   | { type: "peer.offline"; role: PeerRole; name: string; roomSize: number }
   | { type: "host.occupied"; activeName: string }
   | { type: "host.superseded"; reason: "switched" | "expired" }
-  | { type: "offer"; role?: PeerRole; sdp: string }
-  | { type: "answer"; role?: PeerRole; sdp: string }
+  | { type: "offer"; role?: PeerRole; sdp: string; negotiationId?: string }
+  | { type: "answer"; role?: PeerRole; sdp: string; negotiationId?: string }
   | {
       type: "candidate";
       role?: PeerRole;
+      negotiationId?: string;
       candidate: string;
       sdpMid?: string | null;
       sdpMLineIndex?: number | null;
@@ -342,6 +343,7 @@ export type SignalingMessage =
       type: "command";
       cmdType: SignalingCmdType;
       role?: PeerRole;
+      negotiationId?: string;
       payload?: Record<string, unknown>;
     }
   | { type: "error"; code: string; message: string };

@@ -43,6 +43,7 @@ interface WebRtcCastListener {
     fun onTransportPathChanged(path: String)
     fun onDataPlaneFailed(reason: String)
     fun onNetworkMismatch(diagnosis: NetworkMismatchDiagnosis)
+    fun onNegotiationFailed(reason: String)
     fun onControlMessage(json: JSONObject)
     fun onRequestKeyFrame(slotIndex: Int)
 }
@@ -66,6 +67,8 @@ class WebRtcCastManager(
 ) {
     companion object {
         private const val TAG = "WebRtcCastManager"
+        private val SDP_ICE_UFRAG = Regex("^a=ice-ufrag:([^\\s]+)", RegexOption.MULTILINE)
+        private val CANDIDATE_UFRAG = Regex("(?:^|\\s)ufrag\\s+([^\\s]+)")
         private const val VIDEO_PFRAME_BUFFERED_LIMIT = 96 * 1024L
         private const val VIDEO_IDR_BUFFERED_LIMIT = 384 * 1024L
         private const val AUDIO_BUFFERED_LIMIT = 4 * 1024L
@@ -87,6 +90,15 @@ class WebRtcCastManager(
 
     private val sessionGen = AtomicLong(0)
     private val candidateLock = Any()
+    private class OfferAttempt(val id: String?) {
+        var offerSent = false
+        var answerReceived = false
+        var failed = false
+        var localIceUfrags = emptySet<String>()
+        val localCandidates = mutableListOf<IceCandidate>()
+    }
+    @Volatile
+    private var negotiation: OfferAttempt? = null
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
     private val observedRemoteHostIps = Collections.synchronizedSet(LinkedHashSet<String>())
     @Volatile
@@ -149,8 +161,8 @@ class WebRtcCastManager(
         if (peerConnection == null) return false
         val effective = WebRtcSessionPolicy.resolveEffectiveState(peerConnState.name, iceConnState.name)
         if (effective != "CONNECTED") return false
-        if (controlChannel?.state() == DataChannel.State.CLOSED) return false
-        return true
+        return controlChannel?.state() == DataChannel.State.OPEN &&
+            videoChannels[0]?.state() == DataChannel.State.OPEN
     }
 
     fun isDataPlaneActive(): Boolean {
@@ -182,21 +194,31 @@ class WebRtcCastManager(
         )
     }
 
-    fun startOffer(iceRestart: Boolean = false) {
-        ensureFactory()
+    fun hasNegotiation(id: String): Boolean = negotiation?.id == id
 
-        if (iceRestart && peerConnection != null) {
+    fun startOffer(iceRestart: Boolean = false, negotiationId: String? = null) {
+        ensureFactory()
+        val attempt = OfferAttempt(negotiationId)
+        val current = peerConnection
+
+        if (iceRestart && current != null && current.signalingState() == PeerConnection.SignalingState.STABLE) {
+            synchronized(candidateLock) {
+                negotiation = attempt
+                remoteDescriptionSet = false
+                pendingRemoteCandidates.clear()
+            }
             val gen = sessionGen.get()
             mismatchEmittedForGen.set(-1L)
-            scheduleLanConnectWatchdog(gen)
+            scheduleLanConnectWatchdog(gen, attempt)
             val constraints = MediaConstraints().apply {
                 mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
             }
-            createAndSendOffer(peerConnection!!, constraints)
+            createAndSendOffer(current, constraints, attempt)
             return
         }
 
         close()
+        negotiation = attempt
 
         val gen = sessionGen.incrementAndGet()
         peerConnState = PeerConnection.PeerConnectionState.NEW
@@ -250,7 +272,16 @@ class WebRtcCastManager(
                     Log.d(TAG, "Filtered outbound non-Wi-Fi/non-host candidate: ${candidate.sdp}")
                     return
                 }
-                signaling.sendCandidate(candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex)
+                synchronized(candidateLock) {
+                    if (sessionGen.get() != gen) return
+                    val active = negotiation ?: return
+                    if (active.failed) return
+                    if (active.offerSent) {
+                        sendLocalCandidate(candidate, active)
+                    } else {
+                        active.localCandidates.add(candidate)
+                    }
+                }
             }
             override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
             override fun onAddStream(stream: MediaStream?) {}
@@ -264,7 +295,10 @@ class WebRtcCastManager(
                 if (newState != null) peerConnState = newState
                 handleStateTransition(gen)
             }
-        }) ?: return
+        }) ?: run {
+            failNegotiation(attempt, "无法创建手机端 WebRTC 连接，请重试")
+            return
+        }
 
         peerConnection = pc
 
@@ -278,9 +312,7 @@ class WebRtcCastManager(
                     val st = dc.state()
                     Log.i(TAG, "${DataChannels.CONTROL} state=$st")
                     if (st == DataChannel.State.OPEN) {
-                        hasEverConnected = true
-                        cancelLanConnectWatchdog()
-                        cancelFailureWatchdog()
+                        checkChannelsReady()
                     } else if (st == DataChannel.State.CLOSED && hasEverConnected) {
                         val delayMs = WebRtcSessionPolicy.computeFailureWatchdogDelayMs(
                             WebRtcSessionPolicy.DataPlaneSeverity.CHANNEL_CLOSED,
@@ -313,6 +345,13 @@ class WebRtcCastManager(
             }
             videoChannels[slot] = pc.createDataChannel(DataChannels.VIDEO[slot], vidInit)
         }
+        videoChannels[0]?.registerObserver(object : DataChannel.Observer {
+            override fun onBufferedAmountChange(previousAmount: Long) {}
+            override fun onMessage(buffer: DataChannel.Buffer) {}
+            override fun onStateChange() {
+                if (sessionGen.get() == gen) checkChannelsReady()
+            }
+        })
 
         // 3. Ordered PR-SCTP audio channel (`nc.audio`, maxRetransmits = 1)
         val audInit = DataChannel.Init().apply {
@@ -322,19 +361,25 @@ class WebRtcCastManager(
         }
         audioChannel = pc.createDataChannel(DataChannels.AUDIO, audInit)
 
-        scheduleLanConnectWatchdog(gen)
-        createAndSendOffer(pc, MediaConstraints())
+        scheduleLanConnectWatchdog(gen, attempt)
+        createAndSendOffer(pc, MediaConstraints(), attempt)
     }
 
-    fun handleRemoteAnswer(sdp: String) {
+    fun handleRemoteAnswer(sdp: String, negotiationId: String? = null) {
         val pc = peerConnection ?: return
         val gen = sessionGen.get()
+        val attempt = synchronized(candidateLock) {
+            val current = negotiation ?: return
+            if (current.id != negotiationId || !current.offerSent || current.failed || current.answerReceived) return
+            current.answerReceived = true
+            current
+        }
         pc.setRemoteDescription(
             object : SimpleSdpObserver() {
                 override fun onSetSuccess() {
                     val toFlush: List<IceCandidate>
                     synchronized(candidateLock) {
-                        if (sessionGen.get() != gen) return
+                        if (sessionGen.get() != gen || negotiation !== attempt || attempt.failed) return
                         remoteDescriptionSet = true
                         toFlush = pendingRemoteCandidates.toList()
                         pendingRemoteCandidates.clear()
@@ -342,6 +387,11 @@ class WebRtcCastManager(
                     for (cand in toFlush) {
                         pc.addIceCandidate(cand)
                     }
+                    checkChannelsReady()
+                }
+                override fun onSetFailure(err: String?) {
+                    Log.w(TAG, "Failed to apply Answer: $err")
+                    failNegotiation(attempt, "手机无法应用网页的连接应答，请重试")
                 }
             },
             SessionDescription(
@@ -351,7 +401,9 @@ class WebRtcCastManager(
         )
     }
 
-    fun addRemoteCandidate(sdpMid: String?, sdpMLineIndex: Int, candidateSdp: String) {
+    fun addRemoteCandidate(sdpMid: String?, sdpMLineIndex: Int, candidateSdp: String, negotiationId: String? = null) {
+        val attempt = negotiation ?: return
+        if (attempt.id != negotiationId) return
         val hostAddr = WebRtcSessionPolicy.parseHostCandidateIp(candidateSdp) ?: return
         if (WebRtcSessionPolicy.isMdnsHostname(hostAddr)) {
             sawRemoteMdnsCandidate = true
@@ -366,6 +418,7 @@ class WebRtcCastManager(
 
         val cand = IceCandidate(sdpMid, sdpMLineIndex, candidateSdp)
         val pc = synchronized(candidateLock) {
+            if (negotiation !== attempt || attempt.failed) return
             val current = peerConnection
             if (current == null || !remoteDescriptionSet) {
                 pendingRemoteCandidates.add(cand)
@@ -522,6 +575,7 @@ class WebRtcCastManager(
         cancelLanConnectWatchdog()
         cancelFailureWatchdog()
         synchronized(candidateLock) {
+            negotiation = null
             remoteDescriptionSet = false
             pendingRemoteCandidates.clear()
         }
@@ -573,13 +627,14 @@ class WebRtcCastManager(
             peerConnState.name,
             iceConnState.name,
         )
-        listener.onConnectionState(effective)
+        if (effective == "CONNECTED") {
+            if (!checkChannelsReady() && !hasEverConnected) listener.onConnectionState("CONNECTING")
+        } else {
+            listener.onConnectionState(effective)
+        }
 
         when (effective) {
             "CONNECTED" -> {
-                hasEverConnected = true
-                cancelLanConnectWatchdog()
-                cancelFailureWatchdog()
                 val pc = peerConnection ?: return
                 probeTransportPath(pc, gen)
                 try {
@@ -622,13 +677,30 @@ class WebRtcCastManager(
         }
     }
 
-    private fun scheduleLanConnectWatchdog(gen: Long) {
+    private fun checkChannelsReady(): Boolean {
+        if (!remoteDescriptionSet ||
+            controlChannel?.state() != DataChannel.State.OPEN ||
+            videoChannels[0]?.state() != DataChannel.State.OPEN ||
+            currentDisplayState() != "CONNECTED"
+        ) return false
+        hasEverConnected = true
+        cancelLanConnectWatchdog()
+        cancelFailureWatchdog()
+        listener.onConnectionState("CONNECTED")
+        return true
+    }
+
+    private fun scheduleLanConnectWatchdog(gen: Long, attempt: OfferAttempt) {
         synchronized(watchdogLock) {
             lanConnectWatchdogTask?.cancel(false)
             lanConnectWatchdogTask = try {
                 watchdogExecutor.schedule({
-                    if (sessionGen.get() != gen || hasEverConnected) return@schedule
-                    emitNetworkMismatchOnce(gen)
+                    if (sessionGen.get() != gen || negotiation !== attempt || checkChannelsReady()) return@schedule
+                    if (currentDisplayState() == "CONNECTED") {
+                        failNegotiation(attempt, "热点已连通，但手机投屏数据通道没有打开")
+                    } else {
+                        emitNetworkMismatchOnce(gen)
+                    }
                 }, WebRtcSessionPolicy.LAN_CONNECT_WATCHDOG_MS, TimeUnit.MILLISECONDS)
             } catch (_: Throwable) {
                 null
@@ -644,6 +716,7 @@ class WebRtcCastManager(
     }
 
     private fun emitNetworkMismatchOnce(gen: Long) {
+        val attempt = negotiation ?: return
         if (sessionGen.get() != gen) return
         if (mismatchEmittedForGen.getAndSet(gen) == gen) {
             return
@@ -655,6 +728,7 @@ class WebRtcCastManager(
             remoteHostIps = remoteIps,
             sawMdnsCandidate = sawRemoteMdnsCandidate,
         )
+        if (sessionGen.get() != gen || negotiation !== attempt) return
         Log.w(TAG, "Hotspot LAN mismatch: reason=${diagnosis.reason} phoneIp=${diagnosis.phoneWifiIp} carIp=${diagnosis.carHostIp}")
         signaling.sendCommand(
             "network.mismatch",
@@ -663,7 +737,7 @@ class WebRtcCastManager(
                 if (!diagnosis.phoneWifiIp.isNullOrBlank()) put("phoneWifiIp", diagnosis.phoneWifiIp)
                 if (!diagnosis.carHostIp.isNullOrBlank()) put("carHostIp", diagnosis.carHostIp)
                 put("detail", diagnosis.detail)
-            },
+            }, attempt.id,
         )
         listener.onNetworkMismatch(diagnosis)
     }
@@ -755,20 +829,57 @@ class WebRtcCastManager(
         }
     }
 
-    private fun createAndSendOffer(pc: PeerConnection, constraints: MediaConstraints) {
+    private fun sendLocalCandidate(candidate: IceCandidate, attempt: OfferAttempt) {
+        val ufrag = CANDIDATE_UFRAG.find(candidate.sdp)?.groupValues?.get(1)
+        if (ufrag != null && attempt.localIceUfrags.isNotEmpty() && ufrag !in attempt.localIceUfrags) return
+        signaling.sendCandidate(candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex, attempt.id)
+    }
+
+    private fun failNegotiation(attempt: OfferAttempt, detail: String) {
+        synchronized(candidateLock) {
+            if (negotiation !== attempt || attempt.failed) return
+            attempt.failed = true
+            attempt.localCandidates.clear()
+        }
+        cancelLanConnectWatchdog()
+        Log.w(TAG, detail)
+        signaling.sendCommand("session.unavailable", JSONObject().put("detail", detail), attempt.id)
+        listener.onNegotiationFailed(detail)
+    }
+
+    private fun createAndSendOffer(pc: PeerConnection, constraints: MediaConstraints, attempt: OfferAttempt) {
         val gen = sessionGen.get()
         pc.createOffer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(sdp: SessionDescription) {
-                if (sessionGen.get() != gen) return
+                if (sessionGen.get() != gen || negotiation !== attempt) return
                 pc.setLocalDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() {
-                        if (sessionGen.get() != gen) return
                         val wifi = networkGuard.snapshot.value
-                        signaling.sendOffer(WebRtcSessionPolicy.filterSdpCandidates(sdp.description) {
+                        val offer = WebRtcSessionPolicy.filterSdpCandidates(sdp.description) {
                             wifi.allowsCandidate(it, local = true)
-                        })
+                        }
+                        val sent = synchronized(candidateLock) {
+                            if (sessionGen.get() != gen || negotiation !== attempt || attempt.failed) return
+                            attempt.localIceUfrags = SDP_ICE_UFRAG.findAll(offer).map { it.groupValues[1] }.toSet()
+                            signaling.sendOffer(offer, attempt.id).also { accepted ->
+                                if (accepted) {
+                                    attempt.offerSent = true
+                                    attempt.localCandidates.forEach { sendLocalCandidate(it, attempt) }
+                                    attempt.localCandidates.clear()
+                                }
+                            }
+                        }
+                        if (!sent) failNegotiation(attempt, "手机连接邀请发送失败，请等待信令重连后重试")
+                    }
+                    override fun onSetFailure(err: String?) {
+                        Log.w(TAG, "Failed to apply local Offer: $err")
+                        failNegotiation(attempt, "手机无法设置本地连接邀请，请重试")
                     }
                 }, sdp)
+            }
+            override fun onCreateFailure(err: String?) {
+                Log.w(TAG, "Failed to create Offer: $err")
+                failNegotiation(attempt, "手机无法创建连接邀请，请重试")
             }
         }, constraints)
     }

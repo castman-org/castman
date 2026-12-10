@@ -507,21 +507,24 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     override fun onSignalMessage(signalType: String, msg: JSONObject) {
+        val negotiationId = msg.optString("negotiationId").ifEmpty { null }
         when (signalType) {
-            "answer" -> webrtc.handleRemoteAnswer(msg.optString("sdp"))
+            "answer" -> webrtc.handleRemoteAnswer(msg.optString("sdp"), negotiationId)
             "candidate" -> webrtc.addRemoteCandidate(
                 msg.optString("sdpMid").ifEmpty { null },
                 msg.optInt("sdpMLineIndex", 0),
                 msg.optString("candidate"),
+                negotiationId,
             )
         }
     }
 
-    override fun onCommandMessage(cmdType: String, payload: JSONObject?) {
+    override fun onCommandMessage(cmdType: String, payload: JSONObject?, negotiationId: String?) {
         when (cmdType) {
             "device.probe" -> publishReadiness()
             "session.negotiate" -> scope.launch(sessionCommands) {
                 if (stopping) return@launch
+                if (negotiationId != null && webrtc.hasNegotiation(negotiationId)) return@launch
                 val iceRestart = payload?.optBoolean("iceRestart", false) == true
                 val wifi = networkGuard.refresh()
                 if (!wifi.wifiConnected || wifi.links.isEmpty()) {
@@ -531,7 +534,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                     signaling.sendCommand("network.mismatch", JSONObject().apply {
                         put("reason", diagnosis.reason)
                         put("detail", diagnosis.detail)
-                    })
+                    }, negotiationId)
                     return@launch
                 }
                 _state.value = _state.value.copy(
@@ -542,10 +545,10 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 if (!ensureDaemonConnected()) {
                     val detail = "手机投屏服务未启动。请在手机 App 内重新激活无线调试或 ADB 后重试。"
                     _state.value = _state.value.copy(lastError = detail)
-                    signaling.sendCommand("session.unavailable", JSONObject().put("detail", detail))
+                    signaling.sendCommand("session.unavailable", JSONObject().put("detail", detail), negotiationId)
                     return@launch
                 }
-                webrtc.startOffer(iceRestart)
+                webrtc.startOffer(iceRestart, negotiationId)
             }
             "session.end" -> scope.launch(sessionCommands) {
                 webrtc.close()
@@ -590,6 +593,10 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
             networkMismatch = diagnosis,
             lastError = diagnosis.detail,
         )
+    }
+
+    override fun onNegotiationFailed(reason: String) {
+        _state.value = _state.value.copy(webrtcState = "FAILED", lastError = reason)
     }
 
     override fun onRequestKeyFrame(slotIndex: Int) {
