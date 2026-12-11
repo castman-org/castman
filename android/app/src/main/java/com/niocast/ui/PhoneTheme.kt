@@ -1,0 +1,434 @@
+package com.niocast.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+internal val M3LightColorScheme = lightColorScheme(
+    primary = Color(0xFF0B57D0),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFD3E3FD),
+    onPrimaryContainer = Color(0xFF041E49),
+    secondary = Color(0xFF0B57D0),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFC2E7FF),
+    onSecondaryContainer = Color(0xFF001D35),
+    tertiary = Color(0xFF0F5223),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFC4EED0),
+    onTertiaryContainer = Color(0xFF072711),
+    background = Color(0xFFF7F9FC),
+    onBackground = Color(0xFF1F1F1F),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF1F1F1F),
+    surfaceVariant = Color(0xFFEDF1F8),
+    onSurfaceVariant = Color(0xFF5F6368),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFFFFFFF),
+    surfaceContainer = Color(0xFFEDF1F8),
+    surfaceContainerHigh = Color(0xFFE3E9F3),
+    surfaceContainerHighest = Color(0xFFDCE3EF),
+    error = Color(0xFFB3261E),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFF9DEDC),
+    onErrorContainer = Color(0xFF410E0B),
+    outline = Color(0x1F1F1F1F),
+    outlineVariant = Color(0x1F1F1F1F),
+)
+
+internal val M3DarkColorScheme = darkColorScheme(
+    primary = Color(0xFFA8C7FA),
+    onPrimary = Color(0xFF062E6F),
+    primaryContainer = Color(0xFF0842A0),
+    onPrimaryContainer = Color(0xFFD3E3FD),
+    secondary = Color(0xFFA8C7FA),
+    onSecondary = Color(0xFF003258),
+    secondaryContainer = Color(0xFF004A77),
+    onSecondaryContainer = Color(0xFFC2E7FF),
+    tertiary = Color(0xFF6DD58C),
+    onTertiary = Color(0xFF072711),
+    tertiaryContainer = Color(0xFF0F5223),
+    onTertiaryContainer = Color(0xFFC4EED0),
+    background = Color(0xFF111318),
+    onBackground = Color(0xFFE3E3E3),
+    surface = Color(0xFF1A1D24),
+    onSurface = Color(0xFFE3E3E3),
+    surfaceVariant = Color(0xFF22262F),
+    onSurfaceVariant = Color(0xFF9AA0A6),
+    surfaceContainerLowest = Color(0xFF111318),
+    surfaceContainerLow = Color(0xFF1A1D24),
+    surfaceContainer = Color(0xFF22262F),
+    surfaceContainerHigh = Color(0xFF2A2F3A),
+    surfaceContainerHighest = Color(0xFF333946),
+    error = Color(0xFFF2B8B5),
+    onError = Color(0xFF601410),
+    errorContainer = Color(0xFF8C1D18),
+    onErrorContainer = Color(0xFFF9DEDC),
+    outline = Color(0x24E3E3E3),
+    outlineVariant = Color(0x24E3E3E3),
+)
+
+@Immutable
+internal data class NioPhoneSemanticColors(
+    val warnContainer: Color,
+    val onWarnContainer: Color,
+    val iconBadgeScrim: Color,
+    val onlineBg: Color,
+    val onlineText: Color,
+    val onlineDot: Color,
+    val offlineBg: Color,
+    val offlineText: Color,
+    val offlineDot: Color,
+    val successText: Color,
+    val dangerAction: Color,
+    val dangerActionText: Color,
+    val dangerText: Color,
+    val outlineHairline: Color,
+    val badgeDot: Color,
+)
+
+private val LightSemanticColors = NioPhoneSemanticColors(
+    warnContainer = Color(0xFFFFEDD5),
+    onWarnContainer = Color(0xFF7C2D12),
+    iconBadgeScrim = Color(0x14000000),
+    onlineBg = Color(0x2410B981),
+    onlineText = Color(0xFF059669),
+    onlineDot = Color(0xFF10B981),
+    offlineBg = Color(0x2464748B),
+    offlineText = Color(0xFF64748B),
+    offlineDot = Color(0xFF94A3B8),
+    successText = Color(0xFF059669),
+    dangerAction = Color(0xFFE11D48),
+    dangerActionText = Color(0xFFFFFFFF),
+    dangerText = Color(0xFFE11D48),
+    outlineHairline = Color(0x1F1F1F1F),
+    badgeDot = Color(0xFFF43F5E),
+)
+
+private val DarkSemanticColors = NioPhoneSemanticColors(
+    warnContainer = Color(0xFF4A2800),
+    onWarnContainer = Color(0xFFFFDCC2),
+    iconBadgeScrim = Color(0x24FFFFFF),
+    onlineBg = Color(0x2910B981),
+    onlineText = Color(0xFF34D399),
+    onlineDot = Color(0xFF10B981),
+    offlineBg = Color(0x2964748B),
+    offlineText = Color(0xFF94A3B8),
+    offlineDot = Color(0xFF94A3B8),
+    successText = Color(0xFF34D399),
+    dangerAction = Color(0xFFE11D48),
+    dangerActionText = Color(0xFFFFFFFF),
+    dangerText = Color(0xFFFB7185),
+    outlineHairline = Color(0x24E3E3E3),
+    badgeDot = Color(0xFFF43F5E),
+)
+
+internal val LocalNioPhoneColors = staticCompositionLocalOf { LightSemanticColors }
+
+@Composable
+internal fun NioCastTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    content: @Composable () -> Unit,
+) {
+    val colorScheme = if (darkTheme) M3DarkColorScheme else M3LightColorScheme
+    val semanticColors = if (darkTheme) DarkSemanticColors else LightSemanticColors
+    CompositionLocalProvider(LocalNioPhoneColors provides semanticColors) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            content = content,
+        )
+    }
+}
+
+@Composable
+internal fun PhoneIconCar(
+    modifier: Modifier = Modifier,
+    size: Dp = 22.dp,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = Stroke(width = w * 0.08f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val cabin = Path().apply {
+            moveTo(w * 0.22f, h * 0.45f)
+            lineTo(w * 0.32f, h * 0.24f)
+            lineTo(w * 0.68f, h * 0.24f)
+            lineTo(w * 0.78f, h * 0.45f)
+        }
+        drawPath(cabin, color = tint, style = stroke)
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.14f, h * 0.45f),
+            size = Size(w * 0.72f, h * 0.28f),
+            cornerRadius = CornerRadius(w * 0.10f, w * 0.10f),
+            style = stroke,
+        )
+        drawCircle(
+            color = tint,
+            radius = w * 0.055f,
+            center = Offset(w * 0.29f, h * 0.59f),
+        )
+        drawCircle(
+            color = tint,
+            radius = w * 0.055f,
+            center = Offset(w * 0.71f, h * 0.59f),
+        )
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.25f, h * 0.73f),
+            end = Offset(w * 0.25f, h * 0.80f),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.75f, h * 0.73f),
+            end = Offset(w * 0.75f, h * 0.80f),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+internal fun PhoneIconQr(
+    modifier: Modifier = Modifier,
+    size: Dp = 32.dp,
+    tint: Color = MaterialTheme.colorScheme.onPrimaryContainer,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = w * 0.08f
+        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val boxSize = Size(w * 0.29f, h * 0.29f)
+        val radius = CornerRadius(w * 0.05f, w * 0.05f)
+        drawRoundRect(tint, Offset(w * 0.14f, h * 0.14f), boxSize, radius, style = stroke)
+        drawRoundRect(tint, Offset(w * 0.57f, h * 0.14f), boxSize, radius, style = stroke)
+        drawRoundRect(tint, Offset(w * 0.14f, h * 0.57f), boxSize, radius, style = stroke)
+
+        drawRect(tint, Offset(w * 0.235f, h * 0.235f), Size(w * 0.10f, h * 0.10f))
+        drawRect(tint, Offset(w * 0.665f, h * 0.235f), Size(w * 0.10f, h * 0.10f))
+        drawRect(tint, Offset(w * 0.235f, h * 0.665f), Size(w * 0.10f, h * 0.10f))
+
+        drawRect(tint, Offset(w * 0.57f, h * 0.57f), Size(w * 0.11f, h * 0.11f))
+        drawRect(tint, Offset(w * 0.75f, h * 0.57f), Size(w * 0.11f, h * 0.11f))
+        drawRect(tint, Offset(w * 0.57f, h * 0.75f), Size(w * 0.11f, h * 0.11f))
+        drawRect(tint, Offset(w * 0.75f, h * 0.75f), Size(w * 0.11f, h * 0.11f))
+    }
+}
+
+@Composable
+internal fun PhoneIconWifi(
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = Stroke(width = w * 0.09f, cap = StrokeCap.Round)
+        drawArc(
+            color = tint,
+            startAngle = -135f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(w * 0.08f, h * 0.20f),
+            size = Size(w * 0.84f, h * 0.84f),
+            style = stroke,
+        )
+        drawArc(
+            color = tint,
+            startAngle = -135f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(w * 0.24f, h * 0.36f),
+            size = Size(w * 0.52f, h * 0.52f),
+            style = stroke,
+        )
+        drawCircle(
+            color = tint,
+            radius = w * 0.065f,
+            center = Offset(w * 0.50f, h * 0.76f),
+        )
+    }
+}
+
+@Composable
+internal fun PhoneIconBolt(
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp,
+    tint: Color = MaterialTheme.colorScheme.onErrorContainer,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val path = Path().apply {
+            moveTo(w * 0.54f, h * 0.10f)
+            lineTo(w * 0.20f, h * 0.56f)
+            lineTo(w * 0.48f, h * 0.56f)
+            lineTo(w * 0.42f, h * 0.90f)
+            lineTo(w * 0.80f, h * 0.44f)
+            lineTo(w * 0.52f, h * 0.44f)
+            close()
+        }
+        drawPath(
+            path = path,
+            color = tint,
+            style = Stroke(width = w * 0.085f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}
+
+@Composable
+internal fun PhoneIconRefresh(
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp,
+    tint: Color = LocalNioPhoneColors.current.onWarnContainer,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = w * 0.09f
+        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawArc(
+            color = tint,
+            startAngle = -50f,
+            sweepAngle = 285f,
+            useCenter = false,
+            topLeft = Offset(w * 0.16f, h * 0.16f),
+            size = Size(w * 0.68f, h * 0.68f),
+            style = stroke,
+        )
+        val arrow = Path().apply {
+            moveTo(w * 0.66f, h * 0.15f)
+            lineTo(w * 0.82f, h * 0.28f)
+            lineTo(w * 0.64f, h * 0.34f)
+        }
+        drawPath(arrow, color = tint, style = stroke)
+    }
+}
+
+@Composable
+internal fun PhoneIconCheck(
+    modifier: Modifier = Modifier,
+    size: Dp = 16.dp,
+    tint: Color = MaterialTheme.colorScheme.onTertiaryContainer,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val path = Path().apply {
+            moveTo(w * 0.18f, h * 0.54f)
+            lineTo(w * 0.40f, h * 0.76f)
+            lineTo(w * 0.84f, h * 0.26f)
+        }
+        drawPath(
+            path = path,
+            color = tint,
+            style = Stroke(width = w * 0.12f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}
+
+@Composable
+internal fun PhoneIconSettings(
+    modifier: Modifier = Modifier,
+    size: Dp = 20.dp,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val cx = w / 2f
+        val cy = this.size.height / 2f
+        val sw = w * 0.085f
+        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawCircle(color = tint, radius = w * 0.25f, center = Offset(cx, cy), style = stroke)
+        drawCircle(color = tint, radius = w * 0.10f, center = Offset(cx, cy), style = stroke)
+        val innerR = w * 0.27f
+        val outerR = w * 0.40f
+        for (i in 0 until 8) {
+            val angle = i * (PI / 4.0)
+            val cosA = cos(angle).toFloat()
+            val sinA = sin(angle).toFloat()
+            drawLine(
+                color = tint,
+                start = Offset(cx + innerR * cosA, cy + innerR * sinA),
+                end = Offset(cx + outerR * cosA, cy + outerR * sinA),
+                strokeWidth = sw,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun PhoneIconBack(
+    modifier: Modifier = Modifier,
+    size: Dp = 16.dp,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = w * 0.11f
+        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.78f, h * 0.50f),
+            end = Offset(w * 0.22f, h * 0.50f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round,
+        )
+        val head = Path().apply {
+            moveTo(w * 0.46f, h * 0.24f)
+            lineTo(w * 0.20f, h * 0.50f)
+            lineTo(w * 0.46f, h * 0.76f)
+        }
+        drawPath(head, color = tint, style = stroke)
+    }
+}
+
+@Composable
+internal fun PhoneIconChevronRight(
+    modifier: Modifier = Modifier,
+    size: Dp = 16.dp,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val path = Path().apply {
+            moveTo(w * 0.36f, h * 0.22f)
+            lineTo(w * 0.64f, h * 0.50f)
+            lineTo(w * 0.36f, h * 0.78f)
+        }
+        drawPath(
+            path = path,
+            color = tint,
+            style = Stroke(width = w * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}

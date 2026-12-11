@@ -38,7 +38,7 @@
             android:exported="false"
             android:screenOrientation="portrait"
             android:stateNotNeeded="true"
-            android:theme="@style/zxing_CaptureTheme"
+            android:theme="@android:style/Theme.Material.NoActionBar"
             android:windowSoftInputMode="stateAlwaysHidden" />
 
         <service
