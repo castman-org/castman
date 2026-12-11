@@ -76,10 +76,19 @@ class WebRtcSessionPolicyTest {
             assertFalse(wifi.allowsCandidate(line, local = true))
         }
         assertFalse(wifi.copy(wifiConnected = false).allowsCandidate(wifiCand, local = true))
-        for (host in listOf("192.168.43.1", "100.72.1.30", "fd00::1", "e3b0c442.local")) {
+        for (host in listOf(
+            "192.168.43.1",
+            "100.72.1.30",
+            "fd00::1",
+            "fd00:1::1",
+            "172.20.41.14",
+            "10.0.0.1",
+            "192.168.205.116",
+            "e3b0c442.local",
+        )) {
             assertTrue(wifi.allowsCandidate(wifiCand.replace("192.168.43.88", host), local = false))
         }
-        for (host in listOf("100.72.1.32", "fd00:1::1", "8.8.8.8", "127.0.0.1")) {
+        for (host in listOf("100.72.1.32", "2001:4860:4860::8888", "8.8.8.8", "127.0.0.1")) {
             assertFalse(wifi.allowsCandidate(wifiCand.replace("192.168.43.88", host), local = false))
         }
         val sdp = "v=0\r\na=$wifiCand\r\na=$relayCand\r\na=$carCand\r\na=mid:0\r\n"

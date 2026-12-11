@@ -12,6 +12,7 @@ import {
   filterHotspotSdp,
   isAllowedHotspotHostCandidate,
   isMdnsLocalAddress,
+  rankLocalHostCandidate,
   WebRtcManager,
   isIpv4,
   isSameIpv4Subnet,
@@ -158,4 +159,32 @@ test("slow mic authorization is shared and releases the track before negotiation
   assert.equal((await first).state, "granted");
   assert.equal((await retry).state, "granted");
   assert.equal(stop.mock.callCount(), 1);
+});
+
+test("rankLocalHostCandidate prioritizes cached local IP, same-subnet UDP, other UDP, then TCP", () => {
+  const candidates = [
+    "candidate:1 1 tcp 1518280447 172.20.41.14 9 typ host tcptype active",
+    "candidate:2 1 udp 2122260223 172.20.1.14 50000 typ host",
+    "candidate:3 1 udp 2122260223 192.168.205.116 50001 typ host",
+    "candidate:4 1 udp 2122260223 172.20.41.14 50002 typ host",
+    "candidate:5 1 udp 2122260223 abcdef12-3456.local 50003 typ host",
+  ];
+  const sorted = [...candidates].sort(
+    (a, b) =>
+      rankLocalHostCandidate(a, "172.20.41.14", "192.168.205.58", 24) -
+      rankLocalHostCandidate(b, "172.20.41.14", "192.168.205.58", 24),
+  );
+  assert.deepEqual(
+    sorted.map((line) => {
+      const p = parseIceCandidateLine(line)!;
+      return `${p.protocol}:${p.address}`;
+    }),
+    [
+      "udp:172.20.41.14",
+      "udp:192.168.205.116",
+      "udp:172.20.1.14",
+      "udp:abcdef12-3456.local",
+      "tcp:172.20.41.14",
+    ],
+  );
 });

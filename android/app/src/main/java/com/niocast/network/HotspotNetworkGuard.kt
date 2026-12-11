@@ -64,7 +64,12 @@ data class HotspotWifiSnapshot(
             (':' !in literal || !literal.matches(IPV6_LITERAL))) return false
         val peer = runCatching { InetAddress.getByName(literal) }.getOrNull() ?: return false
         if (peer.isAnyLocalAddress || peer.isMulticastAddress || peer.isLoopbackAddress) return false
-        return links.any { it.matches(peer, local) }
+        if (local) return links.any { it.matches(peer, local = true) }
+        // Multi-domain car head units often route hotspot clients (e.g. 192.168.205.x) to
+        // an internal cockpit VLAN interface (e.g. 172.20.41.14). Keep outbound local candidates
+        // strictly bound to the phone's physical Wi-Fi IP, while allowing same-subnet and
+        // private LAN remote host candidates so ICE can probe the routed interface directly.
+        return links.any { it.matches(peer, local = false) } || WebRtcSessionPolicy.isPrivateIp(literal)
     }
 
     private companion object {

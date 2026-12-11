@@ -44,6 +44,54 @@ export interface ParsedIceCandidate {
 }
 
 const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+const LAST_CONNECTED_LOCAL_IP_KEY = "niocast.lastLocalIp";
+export const TCP_CANDIDATE_FALLBACK_DELAY_MS = 1_500;
+
+function readLastConnectedLocalIp(): string | null {
+  try {
+    if (typeof window === "undefined") return null;
+    const val = window.localStorage?.getItem(LAST_CONNECTED_LOCAL_IP_KEY)?.trim();
+    return val && isIpv4(val) ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastConnectedLocalIp(ip: string): void {
+  if (!isIpv4(ip)) return;
+  try {
+    if (typeof window === "undefined") return;
+    window.localStorage?.setItem(LAST_CONNECTED_LOCAL_IP_KEY, ip);
+  } catch {
+    // ignore storage quota / private-mode errors
+  }
+}
+
+/**
+ * Ranks local host candidates so the known-working car interface and UDP candidates
+ * are signaled first, minimizing ICE convergence time on multi-NIC car head units.
+ * Lower rank = higher priority.
+ */
+export function rankLocalHostCandidate(
+  candidateStr: string,
+  preferredLocalIp: string | null,
+  phoneWifiIp: string | null,
+  prefixLength = 24,
+): number {
+  const parsed = parseIceCandidateLine(candidateStr);
+  if (!parsed || parsed.type !== "host") return 99;
+  const protoPenalty = parsed.protocol === "tcp" ? 10 : 0;
+  if (preferredLocalIp && parsed.address === preferredLocalIp) {
+    return protoPenalty + 0;
+  }
+  if (phoneWifiIp && isSameIpv4Subnet(parsed.address, phoneWifiIp, prefixLength)) {
+    return protoPenalty + 1;
+  }
+  if (isIpv4(parsed.address)) {
+    return protoPenalty + 2;
+  }
+  return protoPenalty + 3;
+}
 
 /**
  * Structured RFC 5245/8445 SDP ICE candidate parser.
@@ -211,6 +259,9 @@ export class WebRtcManager {
 
   private pendingRemoteCandidates: RTCIceCandidateInit[] = [];
   private pendingLocalCandidates: RTCIceCandidate[] = [];
+  private deferredTcpCandidates: RTCIceCandidate[] = [];
+  private tcpFallbackTimer: number | null = null;
+  private lastConnectedLocalIp: string | null = readLastConnectedLocalIp();
   private negotiation: { id: string; offerReceived: boolean; numbered: boolean } | null = null;
   private remoteDescriptionSet = false;
   private answerSent = false;
@@ -318,6 +369,7 @@ export class WebRtcManager {
     if (!reuse) this.close(!recovering);
     this.pendingRemoteCandidates = [];
     this.pendingLocalCandidates = [];
+    this.clearDeferredTcpCandidates();
     this.remoteDescriptionSet = false;
     this.answerSent = false;
     const negotiation = { id: crypto.randomUUID(), offerReceived: false, numbered: false };
@@ -576,6 +628,7 @@ export class WebRtcManager {
     this.audioChannel = null;
     this.pendingRemoteCandidates = [];
     this.pendingLocalCandidates = [];
+    this.clearDeferredTcpCandidates();
     this.negotiation = null;
     this.remoteDescriptionSet = false;
     this.localHostCandidates.clear();
@@ -996,9 +1049,80 @@ export class WebRtcManager {
     this.answerSent = true;
     this.checkChannelsReady();
 
+    if (this.pendingLocalCandidates.length > 1) {
+      this.pendingLocalCandidates.sort(
+        (a, b) =>
+          rankLocalHostCandidate(
+            a.candidate,
+            this.lastConnectedLocalIp,
+            this.phoneWifiIp,
+            this.phoneWifiPrefixLength,
+          ) -
+          rankLocalHostCandidate(
+            b.candidate,
+            this.lastConnectedLocalIp,
+            this.phoneWifiIp,
+            this.phoneWifiPrefixLength,
+          ),
+      );
+    }
     while (this.pendingLocalCandidates.length > 0) {
       this.emitCandidate(this.pendingLocalCandidates.shift()!);
     }
+  }
+
+  private clearDeferredTcpCandidates(): void {
+    if (this.tcpFallbackTimer !== null) {
+      clearTimeout(this.tcpFallbackTimer);
+      this.tcpFallbackTimer = null;
+    }
+    this.deferredTcpCandidates = [];
+  }
+
+  private scheduleTcpCandidateFallback(): void {
+    if (this.tcpFallbackTimer !== null || this.deferredTcpCandidates.length === 0) return;
+    const targetNegotiation = this.negotiation;
+    this.tcpFallbackTimer = window.setTimeout(() => {
+      this.tcpFallbackTimer = null;
+      if (
+        this.isClosing ||
+        this.negotiation !== targetNegotiation ||
+        this.isTransportHealthy()
+      ) {
+        this.deferredTcpCandidates = [];
+        return;
+      }
+      const queued = this.deferredTcpCandidates;
+      this.deferredTcpCandidates = [];
+      queued.sort(
+        (a, b) =>
+          rankLocalHostCandidate(
+            a.candidate,
+            this.lastConnectedLocalIp,
+            this.phoneWifiIp,
+            this.phoneWifiPrefixLength,
+          ) -
+          rankLocalHostCandidate(
+            b.candidate,
+            this.lastConnectedLocalIp,
+            this.phoneWifiIp,
+            this.phoneWifiPrefixLength,
+          ),
+      );
+      for (const candidate of queued) {
+        this.sendLocalCandidate(candidate);
+      }
+    }, TCP_CANDIDATE_FALLBACK_DELAY_MS);
+  }
+
+  private sendLocalCandidate(candidate: RTCIceCandidate): void {
+    this.signaling.send({
+      type: "candidate",
+      negotiationId: this.negotiation?.id,
+      candidate: candidate.candidate,
+      sdpMid: candidate.sdpMid,
+      sdpMLineIndex: candidate.sdpMLineIndex,
+    });
   }
 
   private emitCandidate(candidate: RTCIceCandidate): void {
@@ -1014,13 +1138,15 @@ export class WebRtcManager {
       this.localIpv4Candidates.add(parsed.address);
     }
 
-    this.signaling.send({
-      type: "candidate",
-      negotiationId: this.negotiation?.id,
-      candidate: candidate.candidate,
-      sdpMid: candidate.sdpMid,
-      sdpMLineIndex: candidate.sdpMLineIndex,
-    });
+    if (parsed.protocol === "tcp") {
+      if (!this.isTransportHealthy()) {
+        this.deferredTcpCandidates.push(candidate);
+        this.scheduleTcpCandidateFallback();
+      }
+      return;
+    }
+
+    this.sendLocalCandidate(candidate);
   }
 
   private attachDataChannel(channel: RTCDataChannel): void {
@@ -1101,6 +1227,7 @@ export class WebRtcManager {
     this.disconnectedSince = null;
     this.lastEffectiveState = "connected";
     this.clearConnectWatchdog();
+    this.clearDeferredTcpCandidates();
     this.clearRecoveryTimers(true);
     this.callbacks.onConnectionStateChange("connected");
     if (this.statsTimer === null) this.startStatsLoop();
@@ -1313,9 +1440,14 @@ export class WebRtcManager {
       this.audioPlayer.setVideoBufferTargetMs(videoBufferMs);
       const audioStats = this.audioPlayer.getStats();
 
+      const localIpRaw = String(localCand?.["address"] ?? localCand?.["ip"] ?? "-");
+      if (isIpv4(localIpRaw) && localIpRaw !== this.lastConnectedLocalIp) {
+        this.lastConnectedLocalIp = localIpRaw;
+        writeLastConnectedLocalIp(localIpRaw);
+      }
       const localAddrStr = `${localType}:${localProto || "-"}${
         localCand?.["tcpType"] ? `/${String(localCand["tcpType"])}` : ""
-      } ${String(localCand?.["address"] ?? localCand?.["ip"] ?? "-")}`;
+      } ${localIpRaw}`;
       const remoteAddrStr = `${remoteType}:${remoteProto || "-"}${
         remoteCand?.["tcpType"] ? `/${String(remoteCand["tcpType"])}` : ""
       } ${String(remoteCand?.["address"] ?? remoteCand?.["ip"] ?? "-")}`;

@@ -21,6 +21,7 @@ function setup(t: TestContext) {
     iceConnectionState = "new";
     signalingState = "stable";
     localDescription?: { type: string; sdp: string };
+    onicecandidate?: (event: { candidate: RTCIceCandidate | null }) => void;
     oniceconnectionstatechange?: () => void;
     ondatachannel?: (event: { channel: object }) => void;
     candidates: unknown[] = [];
@@ -121,4 +122,39 @@ test("ICE connected retains the watchdog until both channels open, then waits fo
   assert.equal(h.timers.size, 1);
   h.manager.onVideoFrameRendered();
   assert.equal(h.timers.size, 0);
+});
+
+test("local TCP host candidates are deferred behind UDP and flushed only if UDP has not connected", async (t) => {
+  const h = setup(t);
+  const negotiationId = h.start();
+  await h.manager.handleSignal({ ...offer, negotiationId });
+  const peer = h.peers[0];
+
+  const udpCand = {
+    candidate: "candidate:1 1 udp 2122260223 172.20.41.14 50000 typ host",
+    sdpMid: "0",
+    sdpMLineIndex: 0,
+  } as RTCIceCandidate;
+  const tcpCand = {
+    candidate: "candidate:2 1 tcp 1518280447 172.20.41.14 9 typ host tcptype active",
+    sdpMid: "0",
+    sdpMLineIndex: 0,
+  } as RTCIceCandidate;
+
+  peer.onicecandidate?.({ candidate: udpCand });
+  peer.onicecandidate?.({ candidate: tcpCand });
+
+  const sentCandidates = () =>
+    h.sent.filter((m): m is Extract<SignalingMessage, { type: "candidate" }> => m.type === "candidate");
+  assert.equal(sentCandidates().length, 1);
+  assert.match(sentCandidates()[0].candidate ?? "", /\budp\b/);
+
+  // Watchdog + TCP fallback timer are both armed
+  assert.equal(h.timers.size, 2);
+  const tcpFallbackTimerId = [...h.timers.keys()][1];
+  h.timers.get(tcpFallbackTimerId)?.();
+  h.timers.delete(tcpFallbackTimerId);
+
+  assert.equal(sentCandidates().length, 2);
+  assert.match(sentCandidates()[1].candidate ?? "", /\btcp\b/);
 });
