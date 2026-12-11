@@ -8,6 +8,7 @@ export const FAILED_REBUILD_DELAY_MS = 2_000;
 export const UNRECOVERABLE_DISCONNECTED_MS = 30_000;
 export const UNRECOVERABLE_FAILED_OFFLINE_MS = 5_000;
 export const MAX_CONSECUTIVE_REBUILDS = 3;
+export const MAX_INITIAL_CONNECT_RETRIES = 2;
 export const REBUILD_TIMEOUT_MS = 18_000;
 export const HOTSPOT_CONNECT_WATCHDOG_MS = 10_000;
 
@@ -21,10 +22,69 @@ export type RecoveryDecision =
   | { kind: "wait_local_recovery"; fatalAfterMs: number; waitForSignaling: boolean }
   | { kind: "fatal"; reason: string };
 
+export type InitialConnectFailureDecision =
+  | {
+      kind: "retry";
+      delayMs: number;
+      attempt: number;
+      maxAttempts: number;
+      reason: string;
+    }
+  | { kind: "stop"; reason: string };
+
 export interface NetworkMismatchGuidance {
   title: string;
   detail: string;
   actionHint: string;
+}
+
+export function isRetryableNetworkMismatch(reason: string): boolean {
+  return reason === "lan_blocked";
+}
+
+export function evaluateInitialConnectFailure(params: {
+  canRenegotiate: boolean;
+  initialRetryAttempts: number;
+  maxInitialRetries?: number;
+  fastRerollAttempts?: number;
+  mismatchReason?: string | null;
+  fallbackDetail?: string;
+}): InitialConnectFailureDecision {
+  const maxRetries = params.maxInitialRetries ?? MAX_INITIAL_CONNECT_RETRIES;
+  const mismatchReason = params.mismatchReason ?? null;
+
+  if (mismatchReason && !isRetryableNetworkMismatch(mismatchReason)) {
+    return {
+      kind: "stop",
+      reason: params.fallbackDetail || mismatchReason,
+    };
+  }
+  if (!params.canRenegotiate) {
+    return {
+      kind: "stop",
+      reason: "信令通道或手机未就绪，已停止后台自动重试",
+    };
+  }
+  if ((params.fastRerollAttempts ?? 0) > 0) {
+    return {
+      kind: "stop",
+      reason: params.fallbackDetail || "自动重协商仍未联通，已停止后台重试",
+    };
+  }
+  if (params.initialRetryAttempts >= maxRetries) {
+    return {
+      kind: "stop",
+      reason: params.fallbackDetail || "多次自动重试连接仍失败，已停止后台重试",
+    };
+  }
+  const nextAttempt = params.initialRetryAttempts + 1;
+  return {
+    kind: "retry",
+    delayMs: nextAttempt === 1 ? 1_200 : 2_000,
+    attempt: nextAttempt,
+    maxAttempts: maxRetries,
+    reason: mismatchReason || "connect_failed",
+  };
 }
 
 /**

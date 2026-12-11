@@ -334,6 +334,18 @@ export class SignalingClient {
     }
   }
 
+  /**
+   * Stops future automatic reconnect timers (e.g. after bounded initial failures)
+   * without tearing down room configuration so the user can manually retry later.
+   */
+  stopReconnect(): void {
+    this.shouldReconnect = false;
+    this.stopTimers();
+    if (typeof window !== "undefined") {
+      window.removeEventListener("online", this.onBrowserOnline);
+    }
+  }
+
   send(msg: SignalingMessage): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     try {

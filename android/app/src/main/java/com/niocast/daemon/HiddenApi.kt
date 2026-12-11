@@ -94,7 +94,14 @@ object HiddenApi {
      * cache display 0's density (e.g. WeChat compat={600dpi}) render at 1:1 native proportions
      * and SurfaceFlinger cleanly hardware-downscales to the encoder surface.
      */
-    fun setVirtualDisplayLogicalMetrics(displayId: Int, width: Int, height: Int, dpi: Int): Boolean {
+    fun setVirtualDisplayLogicalMetrics(
+        displayId: Int,
+        width: Int,
+        height: Int,
+        dpi: Int,
+        updateDensity: Boolean = true,
+        applyPolicy: Boolean = true,
+    ): Boolean {
         if (displayId <= 0) return false
         try {
             val wmgClass = Class.forName("android.view.WindowManagerGlobal")
@@ -107,65 +114,77 @@ object HiddenApi {
                     Int::class.javaPrimitiveType,
                     Int::class.javaPrimitiveType,
                 ).invoke(wm, displayId, width, height)
-                wmClass.getMethod(
-                    "setForcedDisplayDensityForUser",
-                    Int::class.javaPrimitiveType,
-                    Int::class.javaPrimitiveType,
-                    Int::class.javaPrimitiveType,
-                ).invoke(wm, displayId, dpi, 0)
-                // Keep virtual displays strictly upright (ROTATION_0) so portrait-locked apps
-                // (e.g. iQIYI home / Douyin) never rotate a landscape car/fullscreen display 90° sideways.
-                runCatching {
+                if (updateDensity) {
                     wmClass.getMethod(
-                        "setFixedToUserRotation",
+                        "setForcedDisplayDensityForUser",
                         Int::class.javaPrimitiveType,
                         Int::class.javaPrimitiveType,
-                    ).invoke(wm, displayId, 2) // FIXED_TO_USER_ROTATION_ENABLED
+                        Int::class.javaPrimitiveType,
+                    ).invoke(wm, displayId, dpi, 0)
                 }
-                runCatching {
-                    wmClass.getMethod(
-                        "setIgnoreOrientationRequest",
-                        Int::class.javaPrimitiveType,
-                        Boolean::class.javaPrimitiveType,
-                    ).invoke(wm, displayId, true)
-                }
-                runCatching {
-                    val m3 = wmClass.methods.firstOrNull {
-                        it.name == "freezeDisplayRotation" && it.parameterTypes.size == 3
+                if (applyPolicy) {
+                    // Keep virtual displays strictly upright (ROTATION_0) so portrait-locked apps
+                    // (e.g. iQIYI home / Douyin) never rotate a landscape car/fullscreen display 90° sideways.
+                    runCatching {
+                        wmClass.getMethod(
+                            "setFixedToUserRotation",
+                            Int::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType,
+                        ).invoke(wm, displayId, 2) // FIXED_TO_USER_ROTATION_ENABLED
                     }
-                    val m2 = wmClass.methods.firstOrNull {
-                        it.name == "freezeDisplayRotation" && it.parameterTypes.size == 2
+                    runCatching {
+                        wmClass.getMethod(
+                            "setIgnoreOrientationRequest",
+                            Int::class.javaPrimitiveType,
+                            Boolean::class.javaPrimitiveType,
+                        ).invoke(wm, displayId, true)
                     }
-                    when {
-                        m3 != null -> m3.invoke(wm, displayId, 0, "niocast")
-                        m2 != null -> m2.invoke(wm, displayId, 0)
+                    runCatching {
+                        val m3 = wmClass.methods.firstOrNull {
+                            it.name == "freezeDisplayRotation" && it.parameterTypes.size == 3
+                        }
+                        val m2 = wmClass.methods.firstOrNull {
+                            it.name == "freezeDisplayRotation" && it.parameterTypes.size == 2
+                        }
+                        when {
+                            m3 != null -> m3.invoke(wm, displayId, 0, "niocast")
+                            m2 != null -> m2.invoke(wm, displayId, 0)
+                        }
+                    }
+                    // Keep soft keyboard (IME) appearing locally on this trusted app virtual display
+                    // even though system decorations (status bar / nav bar) are disabled.
+                    runCatching {
+                        wmClass.getMethod(
+                            "setDisplayImePolicy",
+                            Int::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType,
+                        ).invoke(wm, displayId, DISPLAY_IME_POLICY_LOCAL)
                     }
                 }
-                // Keep soft keyboard (IME) appearing locally on this trusted app virtual display
-                // even though system decorations (status bar / nav bar) are disabled.
-                runCatching {
-                    wmClass.getMethod(
-                        "setDisplayImePolicy",
-                        Int::class.javaPrimitiveType,
-                        Int::class.javaPrimitiveType,
-                    ).invoke(wm, displayId, DISPLAY_IME_POLICY_LOCAL)
-                }
-                Log.i(TAG, "setVirtualDisplayLogicalMetrics(d=$displayId) -> ${width}x${height} @ ${dpi}dpi (upright locked, no status bar) via IWindowManager")
+                Log.i(
+                    TAG,
+                    "setVirtualDisplayLogicalMetrics(d=$displayId) -> ${width}x${height} @ ${dpi}dpi (updateDensity=$updateDensity, applyPolicy=$applyPolicy) via IWindowManager",
+                )
                 return true
             }
         } catch (t: Throwable) {
             Log.w(TAG, "IWindowManager display override failed, falling back to wm CLI: ${t.cause?.message ?: t.message}")
         }
         return try {
+            val densityCmd = if (updateDensity) " && wm density $dpi -d $displayId" else ""
+            val policyCmd = if (applyPolicy) {
+                " && (" +
+                    "wm fixed-to-user-rotation -d $displayId enabled 2>/dev/null; " +
+                    "wm user-rotation -d $displayId lock 0 2>/dev/null; " +
+                    "wm set-ignore-orientation-request -d $displayId true 2>/dev/null; true)"
+            } else {
+                ""
+            }
             val proc = Runtime.getRuntime().exec(
                 arrayOf(
                     "sh",
                     "-c",
-                    "wm size ${width}x${height} -d $displayId && " +
-                        "wm density $dpi -d $displayId && (" +
-                        "wm fixed-to-user-rotation -d $displayId enabled 2>/dev/null; " +
-                        "wm user-rotation -d $displayId lock 0 2>/dev/null; " +
-                        "wm set-ignore-orientation-request -d $displayId true 2>/dev/null; true)",
+                    "wm size ${width}x${height} -d $displayId$densityCmd$policyCmd",
                 ),
             )
             val code = proc.waitFor()

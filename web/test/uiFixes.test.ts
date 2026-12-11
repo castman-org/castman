@@ -243,12 +243,17 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
   assert.equal(indexHtml.includes("diag-turn-provider"), false, "TURN row must be removed");
   assert.match(indexHtml, /<title>NIO Cast[^<]*<\/title>/);
   assert.match(indexHtml, /id="btn-audio-route"[^>]*>📱 输出: 手机\/蓝牙<\/button>/);
+  assert.match(indexHtml, /id="btn-retry-connect"[^>]*>手动重试<\/button>/);
+  assert.match(indexHtml, /id="btn-reset-connection"[^>]*>重置连接<\/button>/);
   assert.match(manifest, /"name":\s*"NIO Cast[^"]*"/);
   assert.equal(manifest.includes("公网"), false);
 
   const mainTs = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
   assert.match(mainTs, /let audioRouteTarget:\s*AudioOutputRoute\s*=\s*"device";/);
   assert.match(mainTs, /function enterCastView\(\): void \{[\s\S]*?audioRouteTarget = "device";/);
+  assert.match(mainTs, /signaling\.stopReconnect\(\)/);
+  assert.match(mainTs, /btnRetryConnect\.addEventListener\("click"/);
+  assert.match(mainTs, /btnResetConnection\.addEventListener\("click"/);
   assert.equal(
     /btnAudioRoute\.addEventListener\("click"[\s\S]*?mediaKeyCtrl\.release\(\)/.test(mainTs),
     false,

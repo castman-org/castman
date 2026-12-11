@@ -10,10 +10,12 @@ import {
   INTERNAL_ERROR_FAILURES_BEFORE_PROBE,
   isFatalRoomCloseCode,
   isFatalRoomErrorCode,
+  MAX_SIGNALING_RECONNECT_ATTEMPTS,
   PAIRING_EXPIRY_SAFETY_MS,
   PAIRING_GRANT_STORAGE_KEY,
   resolveInitialRoom,
   ROOM_STORAGE_KEY,
+  shouldStopSignalingAutoReconnect,
   SIGNALING_FAILURES_BEFORE_PROBE,
   TAB_CLIENT_ID_STORAGE_KEY,
 } from "../src/core/roomPolicy.ts";
@@ -311,4 +313,28 @@ test("evaluatePairingStartError and isFatalRoomErrorCode classify room errors pr
   assert.equal(isFatalRoomErrorCode("ROOM_UNRECOVERABLE"), true);
   assert.equal(isFatalRoomErrorCode("INVALID_JSON"), false);
   assert.equal(isFatalRoomErrorCode(undefined), false);
+});
+
+test("shouldStopSignalingAutoReconnect halts idle reconnect loops after bounded failures", () => {
+  assert.equal(
+    shouldStopSignalingAutoReconnect({
+      consecutiveFailedOpens: MAX_SIGNALING_RECONNECT_ATTEMPTS - 1,
+      inActiveCast: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldStopSignalingAutoReconnect({
+      consecutiveFailedOpens: MAX_SIGNALING_RECONNECT_ATTEMPTS,
+      inActiveCast: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldStopSignalingAutoReconnect({
+      consecutiveFailedOpens: MAX_SIGNALING_RECONNECT_ATTEMPTS + 5,
+      inActiveCast: true,
+    }),
+    false,
+  );
 });

@@ -8,6 +8,7 @@ export const PAIRING_EXPIRY_SAFETY_MS = 15_000;
 export const SIGNALING_FAILURES_BEFORE_PROBE = 3;
 export const INTERNAL_ERROR_FAILURES_BEFORE_PROBE = 2;
 export const MAX_AUTO_ROOM_REGENERATIONS = 1;
+export const MAX_SIGNALING_RECONNECT_ATTEMPTS = 4;
 
 export interface CachedPairingGrant {
   code: string;
@@ -237,4 +238,18 @@ export function evaluatePairingStartError(params: {
     return "regenerate_room";
   }
   return "keep_room";
+}
+
+/**
+ * Stops idle signaling auto-reconnect loops after bounded consecutive failed opens
+ * so the page shows a clear error prompt instead of spinning forever offline.
+ */
+export function shouldStopSignalingAutoReconnect(params: {
+  consecutiveFailedOpens: number;
+  inActiveCast: boolean;
+}): boolean {
+  return (
+    !params.inActiveCast &&
+    params.consecutiveFailedOpens >= MAX_SIGNALING_RECONNECT_ATTEMPTS
+  );
 }

@@ -319,4 +319,107 @@ class VirtualDisplayMetricsTest {
         assertEquals(4, idrFrame.frame.seq)
         assertEquals(LoopbackFlags.KEYFRAME, idrFrame.frame.flags)
     }
+
+    @Test
+    fun swapEncoderKeepingDisplayOnNeverDetachesVirtualDisplayWhenPlaceholderAvailable() {
+        val events = mutableListOf<String>()
+        val result = VirtualDisplaySession.swapEncoderKeepingDisplayOn(
+            hasVirtualDisplay = true,
+            acquirePlaceholder = {
+                events.add("acquirePlaceholder")
+                "placeholder-surface"
+            },
+            setDisplaySurface = { surface -> events.add("setDisplaySurface:$surface") },
+            releaseOldEncoder = { detach -> events.add("releaseOld:detach=$detach") },
+            createNewEncoder = {
+                events.add("createNew")
+                "new-encoder"
+            },
+            attachNewSurface = { enc -> events.add("attachNew:$enc") },
+            releasePlaceholder = { surface -> events.add("releasePlaceholder:$surface") },
+        )
+
+        assertEquals("new-encoder", result)
+        assertEquals(
+            listOf(
+                "acquirePlaceholder",
+                "setDisplaySurface:placeholder-surface",
+                "releaseOld:detach=false",
+                "createNew",
+                "attachNew:new-encoder",
+                "releasePlaceholder:placeholder-surface",
+            ),
+            events,
+        )
+        assertFalse(events.contains("setDisplaySurface:null"))
+    }
+
+    @Test
+    fun swapEncoderKeepingDisplayOnDetachesBeforeReleasingPlaceholderWhenCreateThrows() {
+        val events = mutableListOf<String>()
+        var threw = false
+        try {
+            VirtualDisplaySession.swapEncoderKeepingDisplayOn(
+                hasVirtualDisplay = true,
+                acquirePlaceholder = {
+                    events.add("acquirePlaceholder")
+                    "placeholder-surface"
+                },
+                setDisplaySurface = { surface -> events.add("setDisplaySurface:$surface") },
+                releaseOldEncoder = { detach -> events.add("releaseOld:detach=$detach") },
+                createNewEncoder = {
+                    events.add("createNew")
+                    throw IllegalStateException("hw exhausted")
+                },
+                attachNewSurface = { enc -> events.add("attachNew:$enc") },
+                releasePlaceholder = { surface -> events.add("releasePlaceholder:$surface") },
+            )
+        } catch (_: IllegalStateException) {
+            threw = true
+        }
+
+        assertTrue(threw)
+        assertEquals(
+            listOf(
+                "acquirePlaceholder",
+                "setDisplaySurface:placeholder-surface",
+                "releaseOld:detach=false",
+                "createNew",
+                "setDisplaySurface:null",
+                "releasePlaceholder:placeholder-surface",
+            ),
+            events,
+        )
+    }
+
+    @Test
+    fun swapEncoderKeepingDisplayOnFallsBackToDetachWhenPlaceholderUnavailable() {
+        val events = mutableListOf<String>()
+        val result = VirtualDisplaySession.swapEncoderKeepingDisplayOn(
+            hasVirtualDisplay = true,
+            acquirePlaceholder = {
+                events.add("acquirePlaceholder:null")
+                null
+            },
+            setDisplaySurface = { surface -> events.add("setDisplaySurface:$surface") },
+            releaseOldEncoder = { detach -> events.add("releaseOld:detach=$detach") },
+            createNewEncoder = {
+                events.add("createNew")
+                "new-encoder"
+            },
+            attachNewSurface = { enc -> events.add("attachNew:$enc") },
+            releasePlaceholder = { surface -> events.add("releasePlaceholder:$surface") },
+        )
+
+        assertEquals("new-encoder", result)
+        assertEquals(
+            listOf(
+                "acquirePlaceholder:null",
+                "releaseOld:detach=true",
+                "createNew",
+                "attachNew:new-encoder",
+            ),
+            events,
+        )
+    }
 }

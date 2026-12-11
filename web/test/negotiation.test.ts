@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import type { SignalingMessage } from "@niocast/shared";
+import type { NetworkMismatchPayload, SignalingMessage } from "@niocast/shared";
 import { WebRtcManager, type WebRtcCallbacks } from "../src/core/webrtc.ts";
+import { MAX_INITIAL_CONNECT_RETRIES } from "../src/core/connectionPolicy.ts";
 import type { SignalingClient } from "../src/core/signaling.ts";
 
 const offer = { type: "offer", sdp: "v=0\r\no=- 123 1 IN IP4 127.0.0.1" } as const;
@@ -11,6 +12,8 @@ function setup(t: TestContext) {
   const timers = new Map<number, { delay: number; callback: () => void }>();
   const sent: SignalingMessage[] = [];
   const failures: string[] = [];
+  const mismatches: NetworkMismatchPayload[] = [];
+  const retries: Array<{ attempt: number; maxAttempts: number; reason: string }> = [];
   let id = 0;
   let channelsReady = 0;
   let failAnswer = false;
@@ -59,9 +62,14 @@ function setup(t: TestContext) {
       sent.push(message);
       return !(failAnswer && message.type === "answer");
     },
+    isConnected() {
+      return true;
+    },
   } as SignalingClient, {
     onConnectionStateChange() {},
     onFatalDisconnect: (reason) => failures.push(reason),
+    onNetworkMismatch: (payload) => mismatches.push(payload),
+    onConnectRetry: (info) => retries.push(info),
     canRenegotiateViaSignaling: () => true,
     onChannelsReady: () => { channelsReady++; },
     getActiveSlotSnapshots: () => [],
@@ -74,6 +82,8 @@ function setup(t: TestContext) {
     sent,
     timers,
     failures,
+    mismatches,
+    retries,
     ready: () => channelsReady,
     failAnswer: () => { failAnswer = true; },
     setMockStats: (stats: Map<string, Record<string, unknown>>) => { mockStats = stats; },
@@ -194,4 +204,79 @@ test("fast ICE re-roll creates a fresh negotiation when outbound STUN gets 0 res
     (negotiateMsgs[1] as Extract<SignalingMessage, { type: "command" }>).payload?.iceRestart,
     false,
   );
+});
+
+test("initial connect failure auto-retries up to limit, then surfaces mismatch and leaves zero timers", async (t) => {
+  const h = setup(t);
+
+  for (let i = 0; i <= MAX_INITIAL_CONNECT_RETRIES; i++) {
+    const negId = i === 0
+      ? h.start()
+      : (() => {
+          const negotiateMsgs = h.sent.filter(
+            (m): m is Extract<SignalingMessage, { type: "command" }> =>
+              m.type === "command" && m.cmdType === "session.negotiate",
+          );
+          return negotiateMsgs.at(-1)!.negotiationId!;
+        })();
+
+    await h.manager.handleSignal({ ...offer, negotiationId: negId });
+    const peer = h.peers.at(-1)!;
+    peer.connectionState = "failed";
+    peer.iceConnectionState = "failed";
+    peer.oniceconnectionstatechange?.();
+
+    if (i < MAX_INITIAL_CONNECT_RETRIES) {
+      assert.equal(h.mismatches.length, 0, "error UI must not fire while auto-retrying");
+      assert.equal(h.retries.length, i + 1);
+      const retryTimer = [...h.timers.entries()].find(([, entry]) => entry.delay < 5000);
+      assert.ok(retryTimer, "expected scheduled initial retry timer");
+      h.timers.delete(retryTimer[0]);
+      retryTimer[1].callback();
+    } else {
+      assert.equal(h.mismatches.length, 1, "mismatch error must surface once retries exhaust");
+      assert.equal(h.retries.length, MAX_INITIAL_CONNECT_RETRIES);
+      assert.equal(h.timers.size, 0, "no background retry timers may remain after error");
+    }
+  }
+});
+
+test("non-retryable remote network.mismatch stops immediately with zero retries and zero timers", async (t) => {
+  const h = setup(t);
+  const negotiationId = h.start();
+  await h.manager.handleSignal({ ...offer, negotiationId });
+
+  h.manager.handleRemoteNetworkMismatch({
+    reason: "no_wifi",
+    detail: "手机未连接热点",
+  });
+
+  assert.equal(h.retries.length, 0);
+  assert.equal(h.mismatches.length, 1);
+  assert.equal(h.mismatches[0].reason, "no_wifi");
+  assert.equal(h.timers.size, 0);
+});
+
+test("connect watchdog retries once when no offer arrives then stops cleanly with zero timers", async (t) => {
+  const h = setup(t);
+  h.start();
+
+  for (let i = 0; i <= MAX_INITIAL_CONNECT_RETRIES; i++) {
+    const watchdog = [...h.timers.entries()].find(([, entry]) => entry.delay === 10_000);
+    assert.ok(watchdog, `expected 10s watchdog on attempt ${i}`);
+    h.timers.delete(watchdog[0]);
+    watchdog[1].callback();
+
+    if (i < MAX_INITIAL_CONNECT_RETRIES) {
+      assert.equal(h.failures.length, 0);
+      assert.equal(h.retries.length, i + 1);
+      const retryTimer = [...h.timers.entries()].find(([, entry]) => entry.delay < 5000);
+      assert.ok(retryTimer);
+      h.timers.delete(retryTimer[0]);
+      retryTimer[1].callback();
+    } else {
+      assert.equal(h.failures.length, 1);
+      assert.equal(h.timers.size, 0);
+    }
+  }
 });

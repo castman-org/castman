@@ -1,6 +1,8 @@
 package com.niocast.daemon
 
+import android.graphics.PixelFormat
 import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -81,6 +83,9 @@ class VirtualDisplaySession(
     @Volatile
     private var actualHeight: Int = height
 
+    @Volatile
+    private var lastLogicalDensityDpi: Int? = null
+
     private fun isHomeScreenMirror(): Boolean = packageName == NioCastProtocol.HOME_SCREEN_TARGET
 
     fun start() {
@@ -137,6 +142,7 @@ class VirtualDisplaySession(
             virtualDisplay = vd
             displayId = vd?.display?.displayId ?: 0
             if (displayId > 0) {
+                lastLogicalDensityDpi = logicalDpi
                 HiddenApi.launchAppOnDisplay(
                     packageName = packageName,
                     displayId = displayId,
@@ -195,12 +201,6 @@ class VirtualDisplaySession(
                 if (clampedBitrate != null) currentBitrateBps = clampedBitrate
                 if (clampedFps != null) targetMaxFps = clampedFps
 
-                // 1. Stop old drain loop, detach surface, and release old encoder+surface FIRST
-                stopAndReleaseEncoderLocked(detachVirtualDisplay = true)
-
-                // 2. Allocate and start replacement hardware encoder
-                val (newCodec, newSurface) = createAndStartEncoder(alignedW, alignedH)
-
                 val mainMetrics = HiddenApi.getDisplayLogicalMetrics(0)
                 val logicalMetrics = if (!isHomeScreenMirror() && displayId > 0) {
                     computeLogicalMetricsMatchingMain(
@@ -213,9 +213,25 @@ class VirtualDisplaySession(
                     null
                 }
 
-                // 3. Re-attach Surface & resize VirtualDisplay (or recreate legacy mirror token)
+                // Swap Surface via a temporary ImageReader placeholder so VirtualDisplay never sees
+                // a null Surface (which would transition Display.STATE_OFF -> STATE_ON and trigger
+                // hot-start splash ads in active apps).
+                val (newCodec, newSurface) = swapEncoderKeepingDisplayOn(
+                    hasVirtualDisplay = vd != null,
+                    acquirePlaceholder = { createPlaceholderReader() },
+                    setDisplaySurface = { reader -> runCatching { vd?.setSurface(reader?.surface) } },
+                    releaseOldEncoder = { detach -> stopAndReleaseEncoderLocked(detachVirtualDisplay = detach) },
+                    createNewEncoder = { createAndStartEncoder(alignedW, alignedH) },
+                    attachNewSurface = { (_, replacementSurface) ->
+                        if (vd != null) {
+                            vd.setSurface(replacementSurface)
+                        }
+                    },
+                    releasePlaceholder = { reader -> runCatching { reader.close() } },
+                )
+
+                // Resize VirtualDisplay (or recreate legacy mirror token)
                 if (vd != null) {
-                    vd.setSurface(newSurface)
                     val vdResizeDpi = resolveResizeDpi(
                         isHomeScreen = isHomeScreenMirror(),
                         logicalDpi = logicalMetrics?.third,
@@ -225,13 +241,18 @@ class VirtualDisplaySession(
                     vd.resize(alignedW, alignedH, vdResizeDpi)
                     if (logicalMetrics != null && displayId > 0) {
                         val (logicalW, logicalH, logicalDpi) = logicalMetrics
+                        val densityChanged = lastLogicalDensityDpi != logicalDpi
                         val applied = HiddenApi.setVirtualDisplayLogicalMetrics(
-                            displayId,
-                            logicalW,
-                            logicalH,
-                            logicalDpi,
+                            displayId = displayId,
+                            width = logicalW,
+                            height = logicalH,
+                            dpi = logicalDpi,
+                            updateDensity = densityChanged,
+                            applyPolicy = false,
                         )
-                        if (!applied && logicalDpi != newDpi) {
+                        if (applied) {
+                            lastLogicalDensityDpi = logicalDpi
+                        } else if (logicalDpi != newDpi) {
                             runCatching { vd.resize(alignedW, alignedH, newDpi) }
                         }
                     }
@@ -317,12 +338,21 @@ class VirtualDisplaySession(
             if (vd == null && legacyMirror == null) return false
 
             return try {
-                stopAndReleaseEncoderLocked(detachVirtualDisplay = true)
-                val (newCodec, newSurface) = createAndStartEncoder(actualWidth, actualHeight)
+                val (newCodec, newSurface) = swapEncoderKeepingDisplayOn(
+                    hasVirtualDisplay = vd != null,
+                    acquirePlaceholder = { createPlaceholderReader() },
+                    setDisplaySurface = { reader -> runCatching { vd?.setSurface(reader?.surface) } },
+                    releaseOldEncoder = { detach -> stopAndReleaseEncoderLocked(detachVirtualDisplay = detach) },
+                    createNewEncoder = { createAndStartEncoder(actualWidth, actualHeight) },
+                    attachNewSurface = { (_, replacementSurface) ->
+                        if (vd != null) {
+                            vd.setSurface(replacementSurface)
+                        }
+                    },
+                    releasePlaceholder = { reader -> runCatching { reader.close() } },
+                )
 
-                if (vd != null) {
-                    vd.setSurface(newSurface)
-                } else if (legacyMirror != null) {
+                if (vd == null && legacyMirror != null) {
                     HiddenApi.destroyMirrorDisplay(legacyMirror)
                     mirrorToken = HiddenApi.createLegacyMainScreenMirror(
                         "niocast_$stageId",
@@ -374,6 +404,14 @@ class VirtualDisplaySession(
             encodeBitrateBps = ((bytes * 8.0) / secs).roundToLong(),
         )
     }
+
+    private fun createPlaceholderReader(): ImageReader? = runCatching {
+        ImageReader.newInstance(64, 64, PixelFormat.RGBA_8888, 4).apply {
+            setOnImageAvailableListener({ reader ->
+                runCatching { reader.acquireLatestImage()?.close() }
+            }, null)
+        }
+    }.getOrNull()
 
     private fun stopAndReleaseEncoderLocked(detachVirtualDisplay: Boolean) {
         val oldDrainFlag = drainRunning
@@ -575,6 +613,7 @@ class VirtualDisplaySession(
             HiddenApi.destroyMirrorDisplay(mirrorToken)
             virtualDisplay = null
             mirrorToken = null
+            lastLogicalDensityDpi = null
         }
     }
 
@@ -807,6 +846,43 @@ class VirtualDisplaySession(
                 else -> fallbackDpi
             }
             return raw.coerceIn(160, 640)
+        }
+
+        /**
+         * Swaps the active MediaCodec encoder + input Surface while keeping the VirtualDisplay
+         * attached to a valid placeholder Surface so Android never transitions the display through
+         * `STATE_OFF -> STATE_ON` (which would re-trigger onResume/splash ads in hosted apps).
+         */
+        internal inline fun <S : Any, E> swapEncoderKeepingDisplayOn(
+            hasVirtualDisplay: Boolean,
+            acquirePlaceholder: () -> S?,
+            setDisplaySurface: (S?) -> Unit,
+            releaseOldEncoder: (detachVirtualDisplay: Boolean) -> Unit,
+            createNewEncoder: () -> E,
+            attachNewSurface: (E) -> Unit,
+            releasePlaceholder: (S) -> Unit,
+        ): E {
+            val placeholder = if (hasVirtualDisplay) acquirePlaceholder() else null
+            if (hasVirtualDisplay && placeholder != null) {
+                setDisplaySurface(placeholder)
+                releaseOldEncoder(false)
+            } else {
+                releaseOldEncoder(hasVirtualDisplay)
+            }
+            return try {
+                val created = createNewEncoder()
+                attachNewSurface(created)
+                created
+            } catch (t: Throwable) {
+                if (hasVirtualDisplay && placeholder != null) {
+                    setDisplaySurface(null)
+                }
+                throw t
+            } finally {
+                if (placeholder != null) {
+                    releasePlaceholder(placeholder)
+                }
+            }
         }
     }
 }

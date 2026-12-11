@@ -585,6 +585,28 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 }
                 webrtc.startOffer(iceRestart, negotiationId)
             }
+            "network.mismatch" -> scope.launch(sessionCommands) {
+                if (stopping || webrtc.isDataPlaneActive()) return@launch
+                val reason = payload?.optString("reason").orEmpty()
+                val detail = payload?.optString("detail").orEmpty()
+                    .ifBlank { "对端报告局域网直连失败，已停止本次协商" }
+                Log.w(TAG, "Received remote network.mismatch (reason=$reason): closing PeerConnection")
+                webrtc.close()
+                closeDaemonSocket()
+                val wifi = networkGuard.refresh()
+                val currentMismatch = _state.value.networkMismatch
+                _state.value = _state.value.copy(
+                    webrtcState = "IDLE",
+                    transportPath = "unknown",
+                    wifi = wifi,
+                    networkMismatch = currentMismatch ?: NetworkMismatchDiagnosis(
+                        reason = reason.ifBlank { "remote_mismatch" },
+                        phoneWifiIp = wifi.wifiIp,
+                        detail = detail,
+                    ),
+                    lastError = _state.value.lastError ?: detail,
+                )
+            }
             "session.end" -> scope.launch(sessionCommands) {
                 webrtc.close()
                 closeDaemonSocket()

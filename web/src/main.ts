@@ -48,6 +48,7 @@ import {
   PAIRING_GRANT_STORAGE_KEY,
   resolveInitialRoom,
   ROOM_STORAGE_KEY,
+  shouldStopSignalingAutoReconnect,
   type CachedPairingGrant,
 } from "./core/roomPolicy.ts";
 import {
@@ -95,6 +96,8 @@ const phoneStatusBox = $<HTMLElement>("phone-status-box");
 const phoneStatusTitle = $<HTMLElement>("phone-status-title");
 const phoneStatusDesc = $<HTMLElement>("phone-status-desc");
 const btnStartCast = $<HTMLButtonElement>("btn-start-cast");
+const btnRetryConnect = $<HTMLButtonElement>("btn-retry-connect");
+const btnResetConnection = $<HTMLButtonElement>("btn-reset-connection");
 const btnTakeover = $<HTMLButtonElement>("btn-takeover");
 const appsGrid = $<HTMLElement>("apps-grid");
 const appsAlphaIndex = $<HTMLElement>("apps-alpha-index");
@@ -124,6 +127,65 @@ let allApps: AppEntry[] = [];
 let lastThermalWarnAt = 0;
 let lastDecoderErrorToastAt = 0;
 let audioUnsupportedWarned = false;
+
+interface ConnectionErrorState {
+  kind: "network_mismatch" | "fatal" | "unavailable" | "signaling";
+  title: string;
+  desc: string;
+  canRetry: boolean;
+}
+
+let activeConnectionError: ConnectionErrorState | null = null;
+let isNegotiatingConnection = false;
+let skipPendingPermission: (() => void) | undefined;
+
+function clearConnectionUiState(): void {
+  activeConnectionError = null;
+  isNegotiatingConnection = false;
+  phoneStatusBox.classList.remove("error", "connecting");
+  btnRetryConnect.style.display = "none";
+  btnResetConnection.style.display = "none";
+  btnStartCast.disabled = false;
+  btnStartCast.textContent = "开始投屏";
+}
+
+function showConnectionProgress(title: string, desc: string): void {
+  activeConnectionError = null;
+  isNegotiatingConnection = true;
+  setConnectionIndicator("connecting", title);
+  if (!isInActiveCast()) {
+    phoneStatusBox.style.display = "block";
+    phoneStatusBox.classList.remove("error");
+    phoneStatusBox.classList.add("connecting");
+    phoneStatusTitle.textContent = title;
+    phoneStatusDesc.textContent = desc;
+    btnStartCast.style.display = "none";
+    btnRetryConnect.style.display = "none";
+    btnResetConnection.style.display = "inline-block";
+    btnTakeover.style.display = "none";
+  }
+}
+
+function showConnectionError(err: ConnectionErrorState): void {
+  activeConnectionError = err;
+  isNegotiatingConnection = false;
+  if (skipPendingPermission) {
+    skipPendingPermission();
+    skipPendingPermission = undefined;
+  }
+  setConnectionIndicator("error", err.title);
+  if (!isInActiveCast()) {
+    phoneStatusBox.style.display = "block";
+    phoneStatusBox.classList.remove("connecting");
+    phoneStatusBox.classList.add("error");
+    phoneStatusTitle.textContent = err.title;
+    phoneStatusDesc.textContent = err.desc;
+    btnStartCast.style.display = "none";
+    btnTakeover.style.display = "none";
+    btnRetryConnect.style.display = err.canRetry ? "inline-block" : "none";
+    btnResetConnection.style.display = "inline-block";
+  }
+}
 
 function readStoredRoomId(): string | null {
   try {
@@ -310,10 +372,12 @@ function handleNetworkMismatch(payload: NetworkMismatchPayload): void {
   diagMismatchAlert.style.display = "block";
   showToast(`${guidance.title}：${guidance.actionHint}`, "error");
   if (!isInActiveCast()) {
-    setConnectionIndicator("error", guidance.title);
-    phoneStatusBox.style.display = "block";
-    phoneStatusTitle.textContent = guidance.title;
-    phoneStatusDesc.textContent = `${guidance.detail} ${guidance.actionHint}`;
+    showConnectionError({
+      kind: "network_mismatch",
+      title: guidance.title,
+      desc: `${guidance.detail} ${guidance.actionHint}（后台自动重试已停止，请排查后手动重试或重置连接）`,
+      canRetry: signaling.isConnected() && phoneOnline,
+    });
   }
 }
 
@@ -323,7 +387,13 @@ const signaling = new SignalingClient({
     if (isInActiveCast()) {
       refreshActiveCastIndicator();
     } else {
-      setConnectionIndicator("connecting", `信令已连接 · 房间 ${currentRoomId}`);
+      if (activeConnectionError?.kind === "signaling") {
+        clearConnectionUiState();
+        updatePhoneStatusCard();
+      }
+      if (!activeConnectionError && !isNegotiatingConnection) {
+        setConnectionIndicator("connecting", `信令已连接 · 房间 ${currentRoomId}`);
+      }
       if (pairingNeedsOnlineRetry && !pairingRequestInFlight && currentRoomId) {
         void ensurePairingForRoom(currentRoomId, {
           forceNewCode: false,
@@ -364,6 +434,23 @@ const signaling = new SignalingClient({
       return;
     }
 
+    if (
+      shouldStopSignalingAutoReconnect({
+        consecutiveFailedOpens: meta.consecutiveFailedOpens,
+        inActiveCast: isInActiveCast(),
+      })
+    ) {
+      signaling.stopReconnect();
+      showConnectionError({
+        kind: "signaling",
+        title: "无法连接到信令服务器",
+        desc: "自动重连多次失败，已停止后台重试。请检查车机网络后点击「手动重试」或「重置连接」。",
+        canRetry: true,
+      });
+      showToast("信令连接多次失败，已停止自动重试", "error");
+      return;
+    }
+
     if (action === "probe_room_health") {
       setConnectionIndicator("connecting", "信令重连中…");
       void probeAndRecoverRoomIfUnrecoverable(currentRoomId);
@@ -374,7 +461,7 @@ const signaling = new SignalingClient({
       // Cloud signaling dropped while hotspot LAN WebRTC data plane is still alive:
       // keep casting uninterrupted while SignalingClient reconnects in background.
       refreshActiveCastIndicator();
-    } else {
+    } else if (!activeConnectionError) {
       setConnectionIndicator("connecting", "信令重连中…");
     }
   },
@@ -382,6 +469,7 @@ const signaling = new SignalingClient({
 });
 
 function showOccupiedPrompt(activeName?: string): void {
+  clearConnectionUiState();
   setConnectionIndicator("error", "房间已被另一个网页占用");
   phoneStatusBox.style.display = "block";
   phoneStatusTitle.textContent = activeName
@@ -394,6 +482,7 @@ function showOccupiedPrompt(activeName?: string): void {
 }
 
 function showSupersededPrompt(): void {
+  clearConnectionUiState();
   exitCastView();
   setConnectionIndicator("idle", "投屏已被另一台设备接管");
   phoneStatusBox.style.display = "block";
@@ -424,11 +513,29 @@ const webrtc = new WebRtcManager(signaling, {
   },
   onFatalDisconnect: (reason) => {
     exitCastView();
-    updatePhoneStatusCard();
+    showConnectionError({
+      kind: "fatal",
+      title: "投屏连接失败",
+      desc: `${reason}（已停止后台自动重试）`,
+      canRetry: signaling.isConnected() && phoneOnline,
+    });
     showToast(reason, "error");
+  },
+  onConnectRetry: ({ attempt, maxAttempts, reason }) => {
+    if (!isInActiveCast()) {
+      const hint =
+        reason === "ice_reroll"
+          ? "正在切换直连候选重协商"
+          : "正在尝试建立热点 LAN 直连";
+      showConnectionProgress(
+        `正在自动重试连接 (${attempt}/${maxAttempts})…`,
+        `${hint}；若自动重试失败，将立即停止并提示您手动处理`,
+      );
+    }
   },
   canRenegotiateViaSignaling: () => signaling.isConnected() && phoneOnline,
   onChannelsReady: () => {
+    clearConnectionUiState();
     diagMismatchAlert.style.display = "none";
     enterCastView();
     refreshActiveCastIndicator();
@@ -761,20 +868,27 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
           updatePhoneStatusCard();
         }
       } else if (msg.cmdType === "session.end") {
+        clearConnectionUiState();
         exitCastView();
         updatePhoneStatusCard();
         showToast("手机端已停止投屏", "info");
       } else if (msg.cmdType === "session.unavailable") {
         if (!webrtc.acceptsNegotiationMessage(msg.negotiationId)) break;
-        exitCastView();
         const detail = String(msg.payload?.detail ?? "请在手机 App 内检查投屏服务状态");
-        setConnectionIndicator("error", "手机无法建立投屏连接");
-        phoneStatusDesc.textContent = detail;
+        webrtc.close(true);
+        exitCastView();
+        showConnectionError({
+          kind: "unavailable",
+          title: "手机端投屏服务未就绪",
+          desc: `${detail}（已停止后台自动重试）`,
+          canRetry: signaling.isConnected() && phoneOnline,
+        });
         showToast(detail, "error");
       } else if (msg.cmdType === "network.mismatch" && msg.payload) {
         if (!webrtc.acceptsNegotiationMessage(msg.negotiationId)) break;
-        webrtc.clearConnectWatchdog();
-        handleNetworkMismatch(msg.payload as unknown as NetworkMismatchPayload);
+        webrtc.handleRemoteNetworkMismatch(
+          msg.payload as unknown as NetworkMismatchPayload,
+        );
       }
       break;
     }
@@ -881,6 +995,7 @@ function handleControlMessage(msg: ControlMessage): void {
       break;
     }
     case NC_CMD.SESSION_TERMINATE: {
+      clearConnectionUiState();
       exitCastView();
       updatePhoneStatusCard();
       showToast("手机端已停止投屏", "info");
@@ -897,6 +1012,17 @@ function formatWifiBandLabel(band?: string): string {
 }
 
 function updatePhoneStatusCard(): void {
+  if (activeConnectionError) {
+    showConnectionError(activeConnectionError);
+    return;
+  }
+  if (isNegotiatingConnection) {
+    return;
+  }
+  phoneStatusBox.classList.remove("error", "connecting");
+  btnRetryConnect.style.display = "none";
+  btnResetConnection.style.display = "none";
+
   if (!phoneOnline) {
     phoneStatusBox.style.display = "none";
     setConnectionIndicator(
@@ -1246,6 +1372,12 @@ async function createAndConnectNewRoom(options: {
     } else {
       pairingNeedsOnlineRetry = true;
       qrBox.innerHTML = `<div class="qr-loading">无法连接信令服务</div>`;
+      showConnectionError({
+        kind: "signaling",
+        title: "无法连接信令服务",
+        desc: `获取房间或配对码失败（${String(err)}），已停止自动重试。请点击「手动重试」或「重置连接」。`,
+        canRetry: true,
+      });
       showToast(`生成新房间失败：${String(err)}`, "error");
     }
     return false;
@@ -1255,7 +1387,13 @@ async function createAndConnectNewRoom(options: {
 async function handleUnrecoverableRoomError(reason: string): Promise<void> {
   if (isInActiveCast() || regeneratingRoom) return;
   if (autoRegenerateCount >= MAX_AUTO_ROOM_REGENERATIONS) {
-    setConnectionIndicator("error", "信令房间连接异常，请点击「更换房间」重试");
+    signaling.disconnect();
+    showConnectionError({
+      kind: "signaling",
+      title: "信令房间连接异常",
+      desc: `${reason}，自动重建次数已达上限，已停止后台重试。请点击「重置连接」或左侧「更换房间」。`,
+      canRetry: false,
+    });
     showToast(`${reason}，自动重建次数已达上限，请手动点击「更换房间」`, "error");
     return;
   }
@@ -1886,6 +2024,7 @@ function bindUI(): void {
   );
 
   $<HTMLButtonElement>("btn-refresh-pair").addEventListener("click", () => {
+    clearConnectionUiState();
     if (passcodeRow.style.display !== "none") {
       api.setPasscode(passcodeInput.value);
     }
@@ -1901,6 +2040,7 @@ function bindUI(): void {
   });
 
   $<HTMLButtonElement>("btn-new-room").addEventListener("click", () => {
+    clearConnectionUiState();
     if (passcodeRow.style.display !== "none") {
       api.setPasscode(passcodeInput.value);
     }
@@ -1913,6 +2053,7 @@ function bindUI(): void {
   });
 
   $<HTMLButtonElement>("btn-join-room").addEventListener("click", () => {
+    clearConnectionUiState();
     api.setPasscode(passcodeInput.value);
     const clean = manualRoomInput.value.trim();
     if (!connectToRoom(clean, false)) return;
@@ -1921,16 +2062,26 @@ function bindUI(): void {
     void ensurePairingForRoom(clean, { forceNewCode: false });
   });
 
-  let skipPendingPermission: (() => void) | undefined;
-  btnStartCast.addEventListener("click", async () => {
+  async function startCastFlow(options?: { forceUnmask?: boolean }): Promise<void> {
     if (skipPendingPermission) {
       skipPendingPermission();
       return;
     }
     if (!signaling.isConnected()) {
+      showConnectionError({
+        kind: "signaling",
+        title: "信令尚未连接",
+        desc: "当前信令通道未连接，无法发起投屏协商。请点击「手动重试」重连信令或「重置连接」。",
+        canRetry: true,
+      });
       showToast("信令尚未连接", "warn");
       return;
     }
+    if (!phoneOnline) {
+      showToast("手机尚未上线，请先用手机扫码或加入房间", "warn");
+      return;
+    }
+    clearConnectionUiState();
     diagMismatchAlert.style.display = "none";
 
     if (phoneReadiness && !phoneReadiness.wifiConnected) {
@@ -1938,26 +2089,103 @@ function bindUI(): void {
     }
 
     const room = currentRoomId;
+    btnStartCast.style.display = "inline-block";
     btnStartCast.textContent = "跳过授权，尝试直连";
     const skip = new Promise<{ ok: false; error: string }>((resolve) => {
       skipPendingPermission = () => resolve({ ok: false, error: "已跳过" });
     });
     setConnectionIndicator("connecting", "请在车机浏览器允许麦克风，以获取热点地址；拒绝后将尝试直接连接");
-    const unmask = await Promise.race([webrtc.unmaskLocalIpCandidates(), skip]);
+    const unmask = await Promise.race([
+      webrtc.unmaskLocalIpCandidates(options?.forceUnmask ?? false),
+      skip,
+    ]);
     skipPendingPermission = undefined;
     btnStartCast.textContent = "开始投屏";
-    if (room !== currentRoomId || !signaling.isConnected() || !phoneOnline) return;
+    if (room !== currentRoomId || !signaling.isConnected() || !phoneOnline) {
+      isNegotiatingConnection = false;
+      updatePhoneStatusCard();
+      return;
+    }
     if (!unmask.ok) {
       showToast(
         `本地 IP 授权未完成（${unmask.error ?? "已跳过"}），正在尝试热点被动直连…`,
         "warn",
       );
     }
-    setConnectionIndicator("connecting", "正在请求手机建立热点 LAN 直连…");
+    showConnectionProgress(
+      "正在请求手机建立热点 LAN 直连…",
+      "若首次直连失败系统将自动重试；超过上限后会停止并提示原因",
+    );
     webrtc.requestNegotiation(false);
+  }
+
+  btnStartCast.addEventListener("click", () => {
+    void startCastFlow();
+  });
+
+  btnRetryConnect.addEventListener("click", () => {
+    diagMismatchAlert.style.display = "none";
+    if (activeConnectionError?.kind === "signaling" || !signaling.isConnected()) {
+      clearConnectionUiState();
+      if (currentRoomId && isValidRoomId(currentRoomId)) {
+        connectToRoom(currentRoomId, false);
+        void ensurePairingForRoom(currentRoomId, { forceNewCode: false });
+      } else {
+        autoRegenerateCount = 0;
+        void createAndConnectNewRoom({ reason: "initial" });
+      }
+      return;
+    }
+    if (phoneOnline) {
+      void startCastFlow();
+      return;
+    }
+    clearConnectionUiState();
+    updatePhoneStatusCard();
+  });
+
+  btnResetConnection.addEventListener("click", () => {
+    if (skipPendingPermission) {
+      skipPendingPermission();
+      skipPendingPermission = undefined;
+    }
+    diagMismatchAlert.style.display = "none";
+    webrtc.close(true);
+    webrtc.clearCachedLocalIp();
+    exitCastView();
+    clearConnectionUiState();
+    if (signaling.isConnected() && phoneOnline) {
+      signaling.send({
+        type: "command",
+        cmdType: "session.end",
+        payload: { reason: "web_user_reset" },
+      });
+      signaling.send({
+        type: "command",
+        cmdType: "device.probe",
+        payload: { action: "query" },
+      });
+      updatePhoneStatusCard();
+      showToast("已重置连接与本地缓存，可点击「开始投屏」", "info");
+    } else if (currentRoomId && isValidRoomId(currentRoomId)) {
+      connectToRoom(currentRoomId, false);
+      void ensurePairingForRoom(currentRoomId, {
+        forceNewCode: false,
+        showErrorToast: false,
+      });
+      updatePhoneStatusCard();
+      showToast("已重置连接并重新连接信令", "info");
+    } else {
+      autoRegenerateCount = 0;
+      void createAndConnectNewRoom({
+        reason: "manual",
+        notifyMessage: "已重置连接状态",
+      });
+    }
   });
 
   btnTakeover.addEventListener("click", () => {
+    clearConnectionUiState();
     connectToRoom(currentRoomId, true);
   });
 
@@ -1986,6 +2214,7 @@ function bindUI(): void {
   });
 
   btnStopCast.addEventListener("click", () => {
+    clearConnectionUiState();
     const sentOverSignaling = phoneOnline && signaling.send({
       type: "command",
       cmdType: "session.end",
@@ -2051,6 +2280,7 @@ function bindUI(): void {
   $<HTMLButtonElement>("btn-unmask-lan").addEventListener("click", async () => {
     const res = await webrtc.unmaskLocalIpCandidates(true);
     if (res.ok) {
+      clearConnectionUiState();
       diagMismatchAlert.style.display = "none";
       showToast("已解除 mDNS 隐藏，正在重建热点 LAN 直连…", "success");
       webrtc.requestNegotiation(false);
@@ -2074,6 +2304,7 @@ function bindUI(): void {
   });
 
   $<HTMLButtonElement>("btn-ice-restart").addEventListener("click", () => {
+    clearConnectionUiState();
     diagMismatchAlert.style.display = "none";
     if (webrtc.requestNegotiation(false)) {
       showToast("已触发热点 LAN 重新协商", "info");

@@ -336,6 +336,11 @@ body {
   background: var(--brand-hover);
 }
 
+.primary-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .ghost-btn,
 .top-btn {
   background: var(--bg-card);
@@ -546,7 +551,26 @@ input[type="password"]:focus {
 
 .phone-status-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
+}
+
+.phone-status-box.connecting {
+  background: rgba(59, 130, 246, 0.1);
+  border-color: rgba(59, 130, 246, 0.35);
+}
+
+.phone-status-box.connecting .phone-status-title {
+  color: var(--brand);
+}
+
+.phone-status-box.error {
+  background: rgba(239, 68, 68, 0.1);
+  border-color: rgba(239, 68, 68, 0.42);
+}
+
+.phone-status-box.error .phone-status-title {
+  color: var(--danger);
 }
 
 /* Cast Stage (3 Virtual Display Slots) */

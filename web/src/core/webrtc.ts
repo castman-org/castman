@@ -15,6 +15,7 @@ import {
 import { OpusAudioPlayer, type AudioPlayerStats } from "./audioPlayer.ts";
 import {
   evaluateDataPlaneRecovery,
+  evaluateInitialConnectFailure,
   FAILED_REBUILD_DELAY_MS,
   HOTSPOT_CONNECT_WATCHDOG_MS,
   isLanDirectPath,
@@ -48,7 +49,7 @@ const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const LAST_CONNECTED_LOCAL_IP_KEY = "niocast.lastLocalIp";
 export const TCP_CANDIDATE_FALLBACK_DELAY_MS = 1_500;
 export const FAST_ICE_REROLL_MS = 2_800;
-export const MAX_FAST_ICE_REROLLS = 10;
+export const MAX_FAST_ICE_REROLLS = 3;
 export const NIO_TARGET_UDP_PORT_MIN = 60_000;
 export const NIO_TARGET_UDP_PORT_MAX = 60_050;
 const NIO_PREROLL_BATCH_SIZE = 6;
@@ -249,6 +250,11 @@ export interface WebRtcCallbacks {
   onRttUpdate?: (rttMs: number) => void;
   onLocalCandidatesChanged?: (summary: string) => void;
   onNetworkMismatch?: (payload: NetworkMismatchPayload) => void;
+  onConnectRetry?: (info: {
+    attempt: number;
+    maxAttempts: number;
+    reason: string;
+  }) => void;
 }
 
 export interface UnmaskLocalIpResult {
@@ -298,6 +304,8 @@ export class WebRtcManager {
   private firstFrameTimer: number | null = null;
   private fastRerollTimer: number | null = null;
   private fastRerollAttempts = 0;
+  private initialConnectRetryTimer: number | null = null;
+  private initialConnectRetryAttempts = 0;
 
   // Transport & recovery state
   private activeTransportPath: TransportPath = "unknown";
@@ -390,6 +398,11 @@ export class WebRtcManager {
   requestNegotiation(iceRestart: boolean, recovering = false): boolean {
     if (!recovering) {
       this.fastRerollAttempts = 0;
+      this.initialConnectRetryAttempts = 0;
+      if (this.initialConnectRetryTimer !== null) {
+        clearTimeout(this.initialConnectRetryTimer);
+        this.initialConnectRetryTimer = null;
+      }
     }
     // Only reuse an already connected PeerConnection; never ICE-restart a PC that failed to connect
     // (NIO Browser Chrome 128 emits 0 local candidates on ICE restart of an unconnected PC).
@@ -451,7 +464,18 @@ export class WebRtcManager {
       void this.captureIceStatsSnapshot("connect_watchdog_10s");
       if (!this.negotiation?.offerReceived) {
         webDiagLog.error("RTC", "watchdog: no offer received in 10s");
-        this.triggerFatalDisconnect("手机尚未发出连接邀请。请查看手机端投屏服务状态并确认已激活。");
+        const detail = "手机尚未发出连接邀请。请查看手机端投屏服务状态并确认已激活。";
+        const decision = evaluateInitialConnectFailure({
+          canRenegotiate: this.callbacks.canRenegotiateViaSignaling(),
+          initialRetryAttempts: this.initialConnectRetryAttempts,
+          fastRerollAttempts: this.fastRerollAttempts,
+          fallbackDetail: detail,
+        });
+        if (decision.kind === "retry") {
+          this.scheduleInitialConnectRetry(decision);
+        } else {
+          this.triggerFatalDisconnect(detail);
+        }
         return;
       }
       if (this.isIceConnected()) {
@@ -459,19 +483,33 @@ export class WebRtcManager {
           ctrl: this.controlChannel?.readyState,
           vid0: this.videoChannels[0]?.readyState,
         });
-        this.triggerFatalDisconnect("热点已连通，但投屏数据通道未在规定时间内打开，请重试");
+        const detail = "热点已连通，但投屏数据通道未在规定时间内打开，请重试";
+        const decision = evaluateInitialConnectFailure({
+          canRenegotiate: this.callbacks.canRenegotiateViaSignaling(),
+          initialRetryAttempts: this.initialConnectRetryAttempts,
+          fastRerollAttempts: this.fastRerollAttempts,
+          fallbackDetail: detail,
+        });
+        if (decision.kind === "retry") {
+          this.scheduleInitialConnectRetry(decision);
+        } else {
+          this.triggerFatalDisconnect(detail);
+        }
         return;
       }
       const mismatch = this.diagnoseHotspotMismatch();
       webDiagLog.warn("RTC", "watchdog: hotspot mismatch", mismatch);
-      this.callbacks.onNetworkMismatch?.(mismatch);
-      if (this.signaling.isConnected()) {
-        this.signaling.send({
-          type: "command",
-          cmdType: "network.mismatch",
-          negotiationId: this.negotiation?.id,
-          payload: mismatch as unknown as Record<string, unknown>,
-        });
+      const decision = evaluateInitialConnectFailure({
+        canRenegotiate: this.callbacks.canRenegotiateViaSignaling(),
+        initialRetryAttempts: this.initialConnectRetryAttempts,
+        fastRerollAttempts: this.fastRerollAttempts,
+        mismatchReason: mismatch.reason,
+        fallbackDetail: mismatch.detail,
+      });
+      if (decision.kind === "retry") {
+        this.scheduleInitialConnectRetry(decision);
+      } else {
+        this.abortInitialConnectWithMismatch(mismatch, true);
       }
     }, HOTSPOT_CONNECT_WATCHDOG_MS);
   }
@@ -714,6 +752,7 @@ export class WebRtcManager {
       this.hasEverConnected = false;
       this.rebuildAttempts = 0;
       this.fastRerollAttempts = 0;
+      this.initialConnectRetryAttempts = 0;
       this.pendingRebuildOnSignaling = false;
       this.currentIssueSeverity = null;
       this.disconnectedSince = null;
@@ -728,6 +767,36 @@ export class WebRtcManager {
       this.prevSenderSendDrops = 0;
     }
     this.isClosing = false;
+  }
+
+  clearCachedLocalIp(): void {
+    this.lastConnectedLocalIp = null;
+    this.localIpPermissionDenied = false;
+    try {
+      if (typeof window !== "undefined") {
+        window.localStorage?.removeItem(LAST_CONNECTED_LOCAL_IP_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  handleRemoteNetworkMismatch(payload: NetworkMismatchPayload): void {
+    if (this.isClosing || this.hasEverConnected) return;
+    this.clearConnectWatchdog();
+    this.clearFastIceReroll();
+    const decision = evaluateInitialConnectFailure({
+      canRenegotiate: this.callbacks.canRenegotiateViaSignaling(),
+      initialRetryAttempts: this.initialConnectRetryAttempts,
+      fastRerollAttempts: this.fastRerollAttempts,
+      mismatchReason: payload.reason,
+      fallbackDetail: payload.detail,
+    });
+    if (decision.kind === "retry") {
+      this.scheduleInitialConnectRetry(decision);
+    } else {
+      this.abortInitialConnectWithMismatch(payload, false);
+    }
   }
 
   // Start capture from the user's gesture, before the browser gathers ICE candidates.
@@ -818,6 +887,10 @@ export class WebRtcManager {
   }
 
   private clearRecoveryTimers(clearRebuildTimeout: boolean): void {
+    if (this.initialConnectRetryTimer !== null) {
+      clearTimeout(this.initialConnectRetryTimer);
+      this.initialConnectRetryTimer = null;
+    }
     if (this.iceRestartDebounceTimer !== null) {
       clearTimeout(this.iceRestartDebounceTimer);
       this.iceRestartDebounceTimer = null;
@@ -993,6 +1066,53 @@ export class WebRtcManager {
     }, REBUILD_TIMEOUT_MS);
   }
 
+  private abortInitialConnectWithMismatch(
+    mismatch: NetworkMismatchPayload,
+    notifyPhone: boolean,
+  ): void {
+    if (this.isClosing) return;
+    const negotiationId = this.negotiation?.id;
+    this.close(true);
+    if (notifyPhone && this.signaling.isConnected?.()) {
+      this.signaling.send({
+        type: "command",
+        cmdType: "network.mismatch",
+        negotiationId,
+        payload: mismatch as unknown as Record<string, unknown>,
+      });
+    }
+    this.callbacks.onNetworkMismatch?.(mismatch);
+  }
+
+  private scheduleInitialConnectRetry(decision: {
+    delayMs: number;
+    attempt: number;
+    maxAttempts: number;
+    reason: string;
+  }): void {
+    if (this.isClosing) return;
+    if (this.initialConnectRetryTimer !== null) {
+      clearTimeout(this.initialConnectRetryTimer);
+      this.initialConnectRetryTimer = null;
+    }
+    this.initialConnectRetryAttempts = decision.attempt;
+    this.close(false);
+    this.callbacks.onConnectRetry?.({
+      attempt: decision.attempt,
+      maxAttempts: decision.maxAttempts,
+      reason: decision.reason,
+    });
+    this.initialConnectRetryTimer = window.setTimeout(() => {
+      this.initialConnectRetryTimer = null;
+      if (this.isClosing || this.hasEverConnected || this.isTransportHealthy()) return;
+      if (!this.callbacks.canRenegotiateViaSignaling()) {
+        this.triggerFatalDisconnect("信令通道或手机端不可用，已停止自动重连，请检查后手动重试");
+        return;
+      }
+      this.requestNegotiation(false, true);
+    }, decision.delayMs);
+  }
+
   private triggerFatalDisconnect(reason: string): void {
     if (this.isClosing) return;
     this.close(true);
@@ -1099,6 +1219,24 @@ export class WebRtcManager {
         const reported: RTCPeerConnectionState =
           conn === "closed" ? "closed" : "failed";
         this.lastEffectiveState = reported;
+        if (!this.hasEverConnected) {
+          this.clearConnectWatchdog();
+          this.clearFastIceReroll();
+          const mismatch = this.diagnoseHotspotMismatch();
+          const decision = evaluateInitialConnectFailure({
+            canRenegotiate: this.callbacks.canRenegotiateViaSignaling(),
+            initialRetryAttempts: this.initialConnectRetryAttempts,
+            fastRerollAttempts: this.fastRerollAttempts,
+            mismatchReason: mismatch.reason,
+            fallbackDetail: mismatch.detail,
+          });
+          if (decision.kind === "retry") {
+            this.scheduleInitialConnectRetry(decision);
+          } else {
+            this.abortInitialConnectWithMismatch(mismatch, true);
+          }
+          return;
+        }
         this.callbacks.onConnectionStateChange(reported);
         this.handleDataPlaneIssue("failed", pc);
       } else if (conn === "disconnected" || ice === "disconnected") {
@@ -1400,6 +1538,11 @@ export class WebRtcManager {
               max: MAX_FAST_ICE_REROLLS,
               totalReqSent,
             });
+            this.callbacks.onConnectRetry?.({
+              attempt: this.fastRerollAttempts,
+              maxAttempts: MAX_FAST_ICE_REROLLS,
+              reason: "ice_reroll",
+            });
             this.requestNegotiation(false, true);
           }
         } catch {
@@ -1577,6 +1720,7 @@ export class WebRtcManager {
     this.hasEverConnected = true;
     this.rebuildAttempts = 0;
     this.fastRerollAttempts = 0;
+    this.initialConnectRetryAttempts = 0;
     this.pendingRebuildOnSignaling = false;
     this.currentIssueSeverity = null;
     this.disconnectedSince = null;

@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   evaluateDataPlaneRecovery,
+  evaluateInitialConnectFailure,
   FAILED_REBUILD_DELAY_MS,
   formatCastStatusText,
   formatNetworkMismatchGuidance,
   HOTSPOT_CONNECT_WATCHDOG_MS,
   isLanDirectPath,
+  isRetryableNetworkMismatch,
   LAN_DISCONNECTED_REBUILD_DELAY_MS,
   MAX_CONSECUTIVE_REBUILDS,
+  MAX_INITIAL_CONNECT_RETRIES,
   shouldIgnoreSignalingPeerOffline,
   UNRECOVERABLE_DISCONNECTED_MS,
   UNRECOVERABLE_FAILED_OFFLINE_MS,
@@ -171,4 +174,52 @@ test("formatNetworkMismatchGuidance produces actionable Chinese copy for all 4 m
   const blocked = formatNetworkMismatchGuidance({ reason: "lan_blocked" });
   assert.match(blocked.title, /受阻/);
   assert.match(blocked.actionHint, /允许访问局域网.*VPN 分流/);
+});
+
+test("isRetryableNetworkMismatch and evaluateInitialConnectFailure auto-retry bounded times before stopping", () => {
+  assert.equal(isRetryableNetworkMismatch("lan_blocked"), true);
+  assert.equal(isRetryableNetworkMismatch("no_wifi"), false);
+  assert.equal(isRetryableNetworkMismatch("subnet_mismatch"), false);
+  assert.equal(isRetryableNetworkMismatch("mdns_masked"), false);
+
+  const retry1 = evaluateInitialConnectFailure({
+    canRenegotiate: true,
+    initialRetryAttempts: 0,
+    mismatchReason: "lan_blocked",
+  });
+  assert.equal(retry1.kind, "retry");
+  if (retry1.kind === "retry") {
+    assert.equal(retry1.attempt, 1);
+    assert.equal(retry1.maxAttempts, MAX_INITIAL_CONNECT_RETRIES);
+  }
+
+  const exhausted = evaluateInitialConnectFailure({
+    canRenegotiate: true,
+    initialRetryAttempts: MAX_INITIAL_CONNECT_RETRIES,
+    mismatchReason: "lan_blocked",
+  });
+  assert.equal(exhausted.kind, "stop");
+
+  const nonRetryable = evaluateInitialConnectFailure({
+    canRenegotiate: true,
+    initialRetryAttempts: 0,
+    mismatchReason: "no_wifi",
+    fallbackDetail: "手机未连 Wi-Fi",
+  });
+  assert.deepEqual(nonRetryable, { kind: "stop", reason: "手机未连 Wi-Fi" });
+
+  const afterFastReroll = evaluateInitialConnectFailure({
+    canRenegotiate: true,
+    initialRetryAttempts: 0,
+    fastRerollAttempts: 1,
+    mismatchReason: "lan_blocked",
+  });
+  assert.equal(afterFastReroll.kind, "stop");
+
+  const offline = evaluateInitialConnectFailure({
+    canRenegotiate: false,
+    initialRetryAttempts: 0,
+    mismatchReason: "lan_blocked",
+  });
+  assert.equal(offline.kind, "stop");
 });
