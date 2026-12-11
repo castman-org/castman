@@ -431,6 +431,12 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
         }
     }
 
+    LaunchedEffect(serviceState.casting) {
+        if (serviceState.casting) {
+            statusTip = ""
+        }
+    }
+
     LaunchedEffect(updateState) {
         val ready = updateState as? UpdateState.ReadyToInstall
         if (ready != null && ready.autoTriggerInstall) {
@@ -557,7 +563,10 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
                         }
                     },
                     onScanQr = { openPortraitQrScanner() },
-                    onStartCast = { startServiceAction(NioCastSessionService.ACTION_REQUEST_START_CAST) },
+                    onStartCast = {
+                        statusTip = ""
+                        startServiceAction(NioCastSessionService.ACTION_REQUEST_START_CAST)
+                    },
                     onStopCast = { startServiceAction(NioCastSessionService.ACTION_STOP_CAST) },
                     onSetAudioRoute = { toCar ->
                         startServiceAction(NioCastSessionService.ACTION_SET_AUDIO_ROUTE) {

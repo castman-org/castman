@@ -44,6 +44,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -51,6 +52,7 @@ import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.net.Socket
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 data class CastLiveMetrics(
     val activeSlots: Int = 0,
@@ -141,6 +143,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     private var activeRoomId: String = ""
     @Volatile
     private var activePairEpoch: Int = 0
+    private val sessionGen = AtomicLong(0)
 
     private var pendingStopJob: Job? = null
     private val daemonWriteExecutor = Executors.newSingleThreadExecutor { r ->
@@ -187,20 +190,22 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         CastNotificationListenerService.addObserver(notificationObserver)
 
         val pairedInfo = pairingStore.loadPairing()
-        _state.value = _state.value.copy(
-            paired = pairedInfo != null,
-            roomId = pairedInfo?.roomId.orEmpty(),
-            browserLabel = pairedInfo?.browserLabel.orEmpty(),
-            pairEpoch = pairedInfo?.pairEpoch ?: 0,
-            notificationAccessGranted = CastNotificationListenerService.isNotificationAccessGranted(this),
-            activation = privilege.probeActivation(),
-            wifi = networkGuard.refresh(),
-            thermalStatus = thermalStatus,
-        )
+        _state.update {
+            it.copy(
+                paired = pairedInfo != null,
+                roomId = pairedInfo?.roomId.orEmpty(),
+                browserLabel = pairedInfo?.browserLabel.orEmpty(),
+                pairEpoch = pairedInfo?.pairEpoch ?: 0,
+                notificationAccessGranted = CastNotificationListenerService.isNotificationAccessGranted(this),
+                activation = privilege.probeActivation(),
+                wifi = networkGuard.refresh(),
+                thermalStatus = thermalStatus,
+            )
+        }
 
         scope.launch {
             networkGuard.snapshot.collect { wifiSnap ->
-                _state.value = _state.value.copy(wifi = wifiSnap)
+                _state.update { it.copy(wifi = wifiSnap) }
             }
         }
     }
@@ -210,6 +215,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
             ACTION_STOP -> {
                 if (!stopping) {
                     stopping = true
+                    sessionGen.incrementAndGet()
                     val sentOverDc = notifyRemoteStopCasting("phone_user_stop")
                     if (sentOverDc) {
                         pendingStopJob?.cancel()
@@ -272,6 +278,16 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                     activeServerUrl == serverUrl &&
                     activePasscode == passcode
                 ) {
+                    _state.update {
+                        it.copy(
+                            running = true,
+                            paired = true,
+                            roomId = roomId,
+                            browserLabel = browserLabel,
+                            pairEpoch = pairEpoch,
+                            lastError = null,
+                        )
+                    }
                     if (!signaling.isConnected()) {
                         signaling.connect(
                             baseUrl = serverUrl,
@@ -352,6 +368,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         pairEpoch: Int,
         browserLabel: String,
     ) {
+        val gen = sessionGen.incrementAndGet()
         stopping = false
         signalingTerminatedStatus = null
         pendingStopJob?.cancel()
@@ -367,12 +384,8 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         activeRoomId = roomId
         activePairEpoch = pairEpoch
 
-        val phoneId = pairingStore.getOrCreatePhoneId()
-        scope.launch {
-            val act = privilege.probeActivation()
-            val wifi = networkGuard.refresh()
-            val notifGranted = CastNotificationListenerService.isNotificationAccessGranted(this@NioCastSessionService)
-            _state.value = _state.value.copy(
+        _state.update {
+            it.copy(
                 running = true,
                 paired = true,
                 roomId = roomId,
@@ -380,19 +393,32 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 pairEpoch = pairEpoch,
                 webOnline = false,
                 casting = false,
-                notificationAccessGranted = notifGranted,
                 signalingStatus = "正在连接信令…",
                 webrtcState = "IDLE",
                 transportPath = "unknown",
                 audioToCar = false,
-                activation = act,
-                wifi = wifi,
                 thermalStatus = thermalStatus,
                 liveMetrics = CastLiveMetrics(),
                 networkMismatch = null,
                 lastError = null,
             )
-            requestTileRefresh()
+        }
+        requestTileRefresh()
+
+        val phoneId = pairingStore.getOrCreatePhoneId()
+        scope.launch {
+            val act = privilege.probeActivation()
+            val wifi = networkGuard.refresh()
+            val notifGranted = CastNotificationListenerService.isNotificationAccessGranted(this@NioCastSessionService)
+            if (sessionGen.get() != gen || stopping) return@launch
+            _state.update {
+                it.copy(
+                    activation = act,
+                    wifi = wifi,
+                    notificationAccessGranted = notifGranted,
+                    thermalStatus = thermalStatus,
+                )
+            }
             signaling.connect(
                 baseUrl = serverUrl,
                 roomId = roomId,
@@ -404,71 +430,118 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     private fun handleRequestStartCast() {
-        val st = _state.value
-        if (!st.paired || st.roomId.isBlank()) {
-            _state.value = st.copy(lastError = "尚未配对车机，请先扫码配对")
-            return
-        }
-        startForegroundSafe("正在发起投屏 · ${st.browserLabel.ifBlank { st.roomId }}")
-        if (!st.running || !signaling.isConnected()) {
-            val info = pairingStore.loadPairing()
-            if (info != null && info.serverUrl.isNotBlank()) {
-                connectStandbyRoom(info.serverUrl, info.roomId, info.passcode, info.pairEpoch, info.browserLabel)
+        val wasRunning = _state.value.running
+        val resolution = CastStartRequestPolicy.resolve(
+            state = _state.value,
+            storedPairing = pairingStore.loadPairing(),
+            signalingConnected = signaling.isConnected(),
+            signalingRoomId = signaling.getCurrentRoomId(),
+        )
+        when (resolution) {
+            StartCastResolution.Unpaired -> {
+                if (!wasRunning) {
+                    startForegroundSafe("尚未配对车机")
+                }
+                _state.update { it.copy(paired = false, roomId = "", lastError = "尚未配对车机，请先扫码配对") }
+                if (!wasRunning) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        stopForeground(true)
+                    }
+                    stopSelf()
+                }
+                return
             }
-            _state.value = _state.value.copy(lastError = "正在重连车机信令，请稍候再试")
-            return
-        }
-        if (!st.webOnline) {
-            _state.value = st.copy(lastError = "车机网页当前离线，请在车机打开 NIO Cast 页面")
-            return
-        }
-        scope.launch(sessionCommands) {
-            val wifi = networkGuard.refresh()
-            if (!wifi.wifiConnected || wifi.links.isEmpty()) {
-                val diagnosis = HotspotNetworkGuard.diagnoseNetworkMismatch(wifi, emptyList(), false)
-                _state.value = _state.value.copy(wifi = wifi)
-                onNetworkMismatch(diagnosis)
-                return@launch
+            is StartCastResolution.ReconnectRequired -> {
+                startForegroundSafe("正在连接车机 · ${resolution.browserLabel.ifBlank { resolution.roomId }}")
+                _state.update {
+                    it.copy(
+                        paired = true,
+                        roomId = resolution.roomId,
+                        browserLabel = resolution.browserLabel,
+                        pairEpoch = resolution.pairEpoch,
+                    )
+                }
+                val info = resolution.storedPairing
+                if (info != null && info.serverUrl.isNotBlank()) {
+                    connectStandbyRoom(info.serverUrl, info.roomId, info.passcode, info.pairEpoch, info.browserLabel)
+                } else if (activeServerUrl.isNotBlank()) {
+                    connectStandbyRoom(activeServerUrl, resolution.roomId, activePasscode, resolution.pairEpoch, resolution.browserLabel)
+                }
+                _state.update { it.copy(lastError = "正在重连车机信令，请稍候再试") }
+                return
             }
-            _state.value = _state.value.copy(
-                wifi = wifi,
-                networkMismatch = null,
-                lastError = null,
-                signalingStatus = "已向车机发起投屏请求…",
-            )
-            val sent = signaling.sendCommand(
-                "session.start_request",
-                JSONObject().put("source", "phone"),
-            )
-            if (!sent) {
-                _state.value = _state.value.copy(lastError = "信令未就绪，请稍后重试")
+            is StartCastResolution.CarOffline -> {
+                startForegroundSafe("等待车机上线 · ${resolution.browserLabel.ifBlank { resolution.roomId }}")
+                _state.update {
+                    it.copy(
+                        running = true,
+                        paired = true,
+                        roomId = resolution.roomId,
+                        browserLabel = resolution.browserLabel,
+                        pairEpoch = resolution.pairEpoch,
+                        lastError = "车机网页当前离线，请在车机打开 NIO Cast 页面",
+                    )
+                }
+                return
+            }
+            is StartCastResolution.ReadyToRequest -> {
+                startForegroundSafe("正在发起投屏 · ${resolution.browserLabel.ifBlank { resolution.roomId }}")
+                _state.update {
+                    it.copy(
+                        running = true,
+                        paired = true,
+                        roomId = resolution.roomId,
+                        browserLabel = resolution.browserLabel,
+                        pairEpoch = resolution.pairEpoch,
+                        lastError = null,
+                    )
+                }
+                scope.launch(sessionCommands) {
+                    val wifi = networkGuard.refresh()
+                    if (!wifi.wifiConnected || wifi.links.isEmpty()) {
+                        val diagnosis = HotspotNetworkGuard.diagnoseNetworkMismatch(wifi, emptyList(), false)
+                        _state.update { it.copy(wifi = wifi) }
+                        onNetworkMismatch(diagnosis)
+                        return@launch
+                    }
+                    _state.update {
+                        it.copy(
+                            wifi = wifi,
+                            networkMismatch = null,
+                            lastError = null,
+                            signalingStatus = "已向车机发起投屏请求…",
+                        )
+                    }
+                    val sent = signaling.sendCommand(
+                        "session.start_request",
+                        JSONObject().put("source", "phone"),
+                    )
+                    if (!sent) {
+                        _state.update { it.copy(lastError = "信令未就绪，请稍后重试") }
+                    }
+                }
             }
         }
     }
 
     private fun handleLocalUnpair() {
-        scope.launch(sessionCommands) {
-            val pairedInfo = pairingStore.loadPairing()
-            val room = pairedInfo?.roomId?.ifBlank { activeRoomId }.orEmpty().ifBlank { activeRoomId }
-            val epoch = pairedInfo?.pairEpoch ?: activePairEpoch
-            val url = pairedInfo?.serverUrl?.ifBlank { activeServerUrl }.orEmpty()
-                .ifBlank { activeServerUrl.ifBlank { BuildConfig.DEFAULT_SERVER_URL } }
-            val pass = pairedInfo?.passcode ?: activePasscode
+        val gen = sessionGen.incrementAndGet()
+        val pairedInfo = pairingStore.loadPairing()
+        val room = pairedInfo?.roomId?.ifBlank { activeRoomId }.orEmpty().ifBlank { activeRoomId }
+        val epoch = pairedInfo?.pairEpoch ?: activePairEpoch
+        val url = pairedInfo?.serverUrl?.ifBlank { activeServerUrl }.orEmpty()
+            .ifBlank { activeServerUrl.ifBlank { BuildConfig.DEFAULT_SERVER_URL } }
+        val pass = pairedInfo?.passcode ?: activePasscode
 
-            signaling.sendCommand(
-                "pairing.unpair",
-                JSONObject().apply {
-                    if (epoch > 0) put("pairEpoch", epoch)
-                    put("reason", "phone_unpaired")
-                },
-            )
-            if (room.isNotBlank() && url.isNotBlank()) {
-                signaling.unpairRoom(url, room, epoch, pass, "phone_unpaired")
-            }
-            pairingStore.clearPairing()
-            stopping = true
-            stopAllInternal(notifyRemote = false)
-            _state.value = _state.value.copy(
+        pairingStore.clearPairing()
+        stopping = true
+        activeRoomId = ""
+        activePairEpoch = 0
+        _state.update {
+            it.copy(
                 running = false,
                 paired = false,
                 roomId = "",
@@ -477,8 +550,40 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 webOnline = false,
                 casting = false,
                 signalingStatus = "未配对",
+                networkMismatch = null,
                 lastError = null,
             )
+        }
+
+        scope.launch(sessionCommands) {
+            if (sessionGen.get() == gen && signaling.getCurrentRoomId() == room) {
+                signaling.sendCommand(
+                    "pairing.unpair",
+                    JSONObject().apply {
+                        if (epoch > 0) put("pairEpoch", epoch)
+                        put("reason", "phone_unpaired")
+                    },
+                )
+            }
+            if (room.isNotBlank() && url.isNotBlank()) {
+                signaling.unpairRoom(url, room, epoch, pass, "phone_unpaired")
+            }
+            if (sessionGen.get() != gen) return@launch
+            stopAllInternal(notifyRemote = false)
+            _state.update {
+                it.copy(
+                    running = false,
+                    paired = false,
+                    roomId = "",
+                    browserLabel = "",
+                    pairEpoch = 0,
+                    webOnline = false,
+                    casting = false,
+                    signalingStatus = "未配对",
+                    networkMismatch = null,
+                    lastError = null,
+                )
+            }
             stopSelf()
         }
     }
@@ -486,17 +591,22 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     private fun stopActiveCastKeepStandby(notifyRemote: Boolean) {
         scope.launch(sessionCommands) {
             releaseCastResources(notifyRemote = notifyRemote)
-            val label = _state.value.browserLabel.ifBlank { _state.value.roomId }
-            _state.value = _state.value.copy(
-                casting = false,
-                webrtcState = "IDLE",
-                transportPath = "unknown",
-                liveMetrics = CastLiveMetrics(),
-                networkMismatch = null,
-                lastError = null,
-                activation = privilege.probeActivation(),
-                wifi = networkGuard.refresh(),
-            )
+            val act = privilege.probeActivation()
+            val wifi = networkGuard.refresh()
+            _state.update {
+                it.copy(
+                    casting = false,
+                    webrtcState = "IDLE",
+                    transportPath = "unknown",
+                    liveMetrics = CastLiveMetrics(),
+                    networkMismatch = null,
+                    lastError = null,
+                    activation = act,
+                    wifi = wifi,
+                )
+            }
+            val current = _state.value
+            val label = current.browserLabel.ifBlank { current.roomId }
             refreshNotification("待机中 · $label")
             requestTileRefresh()
         }
@@ -533,24 +643,29 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         activeRoomId = ""
         activePairEpoch = 0
         val pairedInfo = pairingStore.loadPairing()
-        _state.value = CastServiceState(
-            running = false,
-            paired = pairedInfo != null,
-            roomId = pairedInfo?.roomId.orEmpty(),
-            browserLabel = pairedInfo?.browserLabel.orEmpty(),
-            pairEpoch = pairedInfo?.pairEpoch ?: 0,
-            casting = false,
-            notificationAccessGranted = CastNotificationListenerService.isNotificationAccessGranted(this),
-            activation = privilege.probeActivation(),
-            wifi = networkGuard.refresh(),
-            thermalStatus = thermalStatus,
-        )
+        val act = privilege.probeActivation()
+        val wifi = networkGuard.refresh()
+        val notifGranted = CastNotificationListenerService.isNotificationAccessGranted(this)
+        _state.update {
+            CastServiceState(
+                running = false,
+                paired = pairedInfo != null,
+                roomId = pairedInfo?.roomId.orEmpty(),
+                browserLabel = pairedInfo?.browserLabel.orEmpty(),
+                pairEpoch = pairedInfo?.pairEpoch ?: 0,
+                casting = false,
+                notificationAccessGranted = notifGranted,
+                activation = act,
+                wifi = wifi,
+                thermalStatus = thermalStatus,
+            )
+        }
         requestTileRefresh()
     }
 
     private fun setAudioRoute(audioToCar: Boolean, notifyWeb: Boolean) {
         val route = if (audioToCar) "car" else "device"
-        _state.value = _state.value.copy(audioToCar = audioToCar)
+        _state.update { it.copy(audioToCar = audioToCar) }
         val cmd = JSONObject().apply {
             put("cmd", NcCmd.AUDIO_OUTPUT)
             put("route", route)
@@ -597,7 +712,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
             thermalStatus = pm.currentThermalStatus
             val l = PowerManager.OnThermalStatusChangedListener { status ->
                 thermalStatus = status
-                _state.value = _state.value.copy(thermalStatus = status)
+                _state.update { it.copy(thermalStatus = status) }
             }
             pm.addThermalStatusListener(l)
             thermalListener = l
@@ -676,11 +791,13 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
             val act = privilege.probeActivation()
             val wifi = networkGuard.refresh()
             val notifGranted = CastNotificationListenerService.isNotificationAccessGranted(this@NioCastSessionService)
-            _state.value = _state.value.copy(
-                activation = act,
-                wifi = wifi,
-                notificationAccessGranted = notifGranted,
-            )
+            _state.update {
+                it.copy(
+                    activation = act,
+                    wifi = wifi,
+                    notificationAccessGranted = notifGranted,
+                )
+            }
             signaling.sendCommand(
                 "device.readiness",
                 act.toDeviceReadinessJson(wifi, notifGranted),
@@ -698,10 +815,12 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
             pairingStore.updatePairEpoch(epoch)
             activePairEpoch = epoch
         }
-        _state.value = _state.value.copy(
-            browserLabel = label.ifBlank { _state.value.browserLabel },
-            pairEpoch = if (epoch > 0) epoch else _state.value.pairEpoch,
-        )
+        _state.update {
+            it.copy(
+                browserLabel = label.ifBlank { it.browserLabel },
+                pairEpoch = if (epoch > 0) epoch else it.pairEpoch,
+            )
+        }
         refreshNotification()
     }
 
@@ -710,19 +829,26 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     override fun onSignalingConnected(roomId: String) {
         Log.i(TAG, "Signaling connected: room=$roomId")
         DiagnosticLogStore.info("SIG", "connected room=$roomId")
+        if (stopping || activeRoomId != roomId) return
         signalingTerminatedStatus = null
         scope.launch {
             val act = privilege.probeActivation()
             val wifi = networkGuard.refresh()
             val notifGranted = CastNotificationListenerService.isNotificationAccessGranted(this@NioCastSessionService)
-            _state.value = _state.value.copy(
-                signalingStatus = "已连接车机信令",
-                webrtcState = webrtc.currentDisplayState(),
-                transportPath = webrtc.getTransportPath(),
-                activation = act,
-                wifi = wifi,
-                notificationAccessGranted = notifGranted,
-            )
+            if (stopping || activeRoomId != roomId) return@launch
+            _state.update {
+                it.copy(
+                    running = true,
+                    paired = true,
+                    roomId = roomId,
+                    signalingStatus = "已连接车机信令",
+                    webrtcState = webrtc.currentDisplayState(),
+                    transportPath = webrtc.getTransportPath(),
+                    activation = act,
+                    wifi = wifi,
+                    notificationAccessGranted = notifGranted,
+                )
+            }
             signaling.sendCommand(
                 "device.readiness",
                 act.toDeviceReadinessJson(wifi, notifGranted),
@@ -736,7 +862,15 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         webOnline: Boolean,
         pairing: JSONObject?,
     ) {
-        _state.value = _state.value.copy(webOnline = webOnline)
+        if (stopping || activeRoomId != roomId) return
+        _state.update {
+            it.copy(
+                running = true,
+                paired = true,
+                roomId = roomId,
+                webOnline = webOnline,
+            )
+        }
         if (pairing != null) {
             applyPairingSnapshot(pairing)
         } else {
@@ -751,26 +885,34 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     override fun onPairingUnpaired(pairEpoch: Int, reason: String, by: String) {
         Log.w(TAG, "Pairing revoked/unpaired: epoch=$pairEpoch reason=$reason by=$by")
         DiagnosticLogStore.warn("PAIR", "unpaired reason=$reason by=$by")
+        sessionGen.incrementAndGet()
         signalingTerminatedStatus = "车机端已解除配对"
         pairingStore.clearPairing()
         stopping = true
+        activeRoomId = ""
+        activePairEpoch = 0
         releaseCastResources(notifyRemote = false)
         signaling.disconnect()
-        _state.value = CastServiceState(
-            running = false,
-            paired = false,
-            roomId = "",
-            browserLabel = "",
-            pairEpoch = 0,
-            webOnline = false,
-            casting = false,
-            notificationAccessGranted = CastNotificationListenerService.isNotificationAccessGranted(this),
-            signalingStatus = "未配对",
-            activation = privilege.probeActivation(),
-            wifi = networkGuard.refresh(),
-            thermalStatus = thermalStatus,
-            lastError = "当前配对已解除，请重新扫描车机二维码",
-        )
+        val act = privilege.probeActivation()
+        val wifi = networkGuard.refresh()
+        val notifGranted = CastNotificationListenerService.isNotificationAccessGranted(this)
+        _state.update {
+            CastServiceState(
+                running = false,
+                paired = false,
+                roomId = "",
+                browserLabel = "",
+                pairEpoch = 0,
+                webOnline = false,
+                casting = false,
+                notificationAccessGranted = notifGranted,
+                signalingStatus = "未配对",
+                activation = act,
+                wifi = wifi,
+                thermalStatus = thermalStatus,
+                lastError = "当前配对已解除，请重新扫描车机二维码",
+            )
+        }
         stopSelf()
     }
 
@@ -796,10 +938,12 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
             else ->
                 "信令断开（重连中）: $reason"
         }
-        _state.value = _state.value.copy(
-            signalingStatus = statusText,
-            webOnline = if (terminated != null) false else _state.value.webOnline,
-        )
+        _state.update {
+            it.copy(
+                signalingStatus = statusText,
+                webOnline = if (terminated != null) false else it.webOnline,
+            )
+        }
     }
 
     override fun onHostSuperseded(reason: String) {
@@ -809,13 +953,15 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         if (!webrtc.isDataPlaneActive()) {
             releaseCastResources(notifyRemote = false)
         }
-        _state.value = _state.value.copy(
-            signalingStatus = status,
-            casting = webrtc.isDataPlaneActive(),
-            webrtcState = if (webrtc.isDataPlaneActive()) webrtc.currentDisplayState() else "IDLE",
-            transportPath = if (webrtc.isDataPlaneActive()) webrtc.getTransportPath() else "unknown",
-            lastError = "当前房间已被其他连接接管（$reason），请重新扫码或重新加入",
-        )
+        _state.update {
+            it.copy(
+                signalingStatus = status,
+                casting = webrtc.isDataPlaneActive(),
+                webrtcState = if (webrtc.isDataPlaneActive()) webrtc.currentDisplayState() else "IDLE",
+                transportPath = if (webrtc.isDataPlaneActive()) webrtc.getTransportPath() else "unknown",
+                lastError = "当前房间已被其他连接接管（$reason），请重新扫码或重新加入",
+            )
+        }
     }
 
     override fun onSignalingError(code: String, message: String) {
@@ -826,13 +972,15 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
             if (!webrtc.isDataPlaneActive()) {
                 releaseCastResources(notifyRemote = false)
             }
-            _state.value = _state.value.copy(
-                signalingStatus = status,
-                casting = webrtc.isDataPlaneActive(),
-                webrtcState = if (webrtc.isDataPlaneActive()) webrtc.currentDisplayState() else "IDLE",
-                transportPath = if (webrtc.isDataPlaneActive()) webrtc.getTransportPath() else "unknown",
-                lastError = message.ifBlank { "房间存储发生不可恢复错误，请重新扫码配对" },
-            )
+            _state.update {
+                it.copy(
+                    signalingStatus = status,
+                    casting = webrtc.isDataPlaneActive(),
+                    webrtcState = if (webrtc.isDataPlaneActive()) webrtc.currentDisplayState() else "IDLE",
+                    transportPath = if (webrtc.isDataPlaneActive()) webrtc.getTransportPath() else "unknown",
+                    lastError = message.ifBlank { "房间存储发生不可恢复错误，请重新扫码配对" },
+                )
+            }
         }
     }
 
@@ -844,13 +992,15 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 val act = privilege.probeActivation()
                 val wifi = networkGuard.refresh()
                 val notifGranted = CastNotificationListenerService.isNotificationAccessGranted(this@NioCastSessionService)
-                _state.value = _state.value.copy(
-                    webOnline = true,
-                    signalingStatus = "车机在线 · 已连接信令",
-                    activation = act,
-                    wifi = wifi,
-                    notificationAccessGranted = notifGranted,
-                )
+                _state.update {
+                    it.copy(
+                        webOnline = true,
+                        signalingStatus = "车机在线 · 已连接信令",
+                        activation = act,
+                        wifi = wifi,
+                        notificationAccessGranted = notifGranted,
+                    )
+                }
                 refreshNotification()
                 signaling.sendCommand(
                     "device.readiness",
@@ -864,7 +1014,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         Log.w(TAG, "Peer offline: role=$role name=$name")
         DiagnosticLogStore.warn("SIG", "peer offline role=$role name=$name")
         if (role == "web") {
-            _state.value = _state.value.copy(webOnline = false)
+            _state.update { it.copy(webOnline = false) }
             if (WebRtcSessionPolicy.shouldIgnoreSignalingPeerLeft(
                     hasPeerConnection = webrtc.hasPeerConnection(),
                     effectiveWebRtcState = webrtc.currentDisplayState(),
@@ -879,17 +1029,19 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 } else {
                     "车机信令离线（投屏保持运行）"
                 }
-                _state.value = _state.value.copy(signalingStatus = statusText)
+                _state.update { it.copy(signalingStatus = statusText) }
                 return
             }
             releaseCastResources(notifyRemote = false)
-            _state.value = _state.value.copy(
-                casting = false,
-                webrtcState = "IDLE",
-                transportPath = "unknown",
-                liveMetrics = CastLiveMetrics(),
-                signalingStatus = "已配对 · 车机离线",
-            )
+            _state.update {
+                it.copy(
+                    casting = false,
+                    webrtcState = "IDLE",
+                    transportPath = "unknown",
+                    liveMetrics = CastLiveMetrics(),
+                    signalingStatus = "已配对 · 车机离线",
+                )
+            }
             refreshNotification()
         }
     }
@@ -920,7 +1072,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 val wifi = networkGuard.refresh()
                 if (!wifi.wifiConnected || wifi.links.isEmpty()) {
                     val diagnosis = HotspotNetworkGuard.diagnoseNetworkMismatch(wifi, emptyList(), false)
-                    _state.value = _state.value.copy(wifi = wifi, casting = false)
+                    _state.update { it.copy(wifi = wifi, casting = false) }
                     onNetworkMismatch(diagnosis)
                     networkGuard.releaseWifiHold()
                     releaseKeepAliveLocks()
@@ -930,16 +1082,18 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                     }, negotiationId)
                     return@launch
                 }
-                _state.value = _state.value.copy(
-                    wifi = wifi,
-                    casting = true,
-                    networkMismatch = null,
-                    lastError = null,
-                )
+                _state.update {
+                    it.copy(
+                        wifi = wifi,
+                        casting = true,
+                        networkMismatch = null,
+                        lastError = null,
+                    )
+                }
                 refreshNotification()
                 if (!ensureDaemonConnected()) {
                     val detail = "手机投屏服务未启动。请在手机 App 内重新激活无线调试或 ADB 后重试。"
-                    _state.value = _state.value.copy(casting = false, lastError = detail)
+                    _state.update { it.copy(casting = false, lastError = detail) }
                     networkGuard.releaseWifiHold()
                     releaseKeepAliveLocks()
                     signaling.sendCommand("session.unavailable", JSONObject().put("detail", detail), negotiationId)
@@ -955,32 +1109,35 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 Log.w(TAG, "Received remote network.mismatch (reason=$reason): closing PeerConnection")
                 releaseCastResources(notifyRemote = false)
                 val wifi = networkGuard.refresh()
-                val currentMismatch = _state.value.networkMismatch
-                _state.value = _state.value.copy(
-                    casting = false,
-                    webrtcState = "IDLE",
-                    transportPath = "unknown",
-                    liveMetrics = CastLiveMetrics(),
-                    wifi = wifi,
-                    networkMismatch = currentMismatch ?: NetworkMismatchDiagnosis(
-                        reason = reason.ifBlank { "remote_mismatch" },
-                        phoneWifiIp = wifi.wifiIp,
-                        detail = detail,
-                    ),
-                    lastError = _state.value.lastError ?: detail,
-                )
+                _state.update {
+                    it.copy(
+                        casting = false,
+                        webrtcState = "IDLE",
+                        transportPath = "unknown",
+                        liveMetrics = CastLiveMetrics(),
+                        wifi = wifi,
+                        networkMismatch = it.networkMismatch ?: NetworkMismatchDiagnosis(
+                            reason = reason.ifBlank { "remote_mismatch" },
+                            phoneWifiIp = wifi.wifiIp,
+                            detail = detail,
+                        ),
+                        lastError = it.lastError ?: detail,
+                    )
+                }
                 refreshNotification()
             }
             "session.end" -> scope.launch(sessionCommands) {
                 releaseCastResources(notifyRemote = false)
-                _state.value = _state.value.copy(
-                    casting = false,
-                    webrtcState = "IDLE",
-                    transportPath = "unknown",
-                    liveMetrics = CastLiveMetrics(),
-                    networkMismatch = null,
-                    lastError = null,
-                )
+                _state.update {
+                    it.copy(
+                        casting = false,
+                        webrtcState = "IDLE",
+                        transportPath = "unknown",
+                        liveMetrics = CastLiveMetrics(),
+                        networkMismatch = null,
+                        lastError = null,
+                    )
+                }
                 refreshNotification()
             }
         }
@@ -990,45 +1147,53 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     override fun onConnectionState(state: String) {
         val isCastingNow = webrtc.isDataPlaneActive() || state == "CONNECTED" || state == "CONNECTING"
-        _state.value = _state.value.copy(
-            casting = isCastingNow,
-            webrtcState = state,
-            networkMismatch = if (state == "CONNECTED") null else _state.value.networkMismatch,
-            lastError = if (state == "CONNECTED") null else _state.value.lastError,
-        )
+        _state.update {
+            it.copy(
+                casting = isCastingNow,
+                webrtcState = state,
+                networkMismatch = if (state == "CONNECTED") null else it.networkMismatch,
+                lastError = if (state == "CONNECTED") null else it.lastError,
+            )
+        }
         refreshNotification()
     }
 
     override fun onTransportPathChanged(path: String) {
-        _state.value = _state.value.copy(transportPath = path)
+        _state.update { it.copy(transportPath = path) }
     }
 
     override fun onDataPlaneFailed(reason: String) {
         Log.w(TAG, "WebRTC data plane unrecoverable: $reason")
         releaseCastResources(notifyRemote = false)
-        _state.value = _state.value.copy(
-            casting = false,
-            webrtcState = "IDLE",
-            transportPath = "unknown",
-            liveMetrics = CastLiveMetrics(),
-            lastError = reason,
-        )
+        _state.update {
+            it.copy(
+                casting = false,
+                webrtcState = "IDLE",
+                transportPath = "unknown",
+                liveMetrics = CastLiveMetrics(),
+                lastError = reason,
+            )
+        }
         refreshNotification()
     }
 
     override fun onNetworkMismatch(diagnosis: NetworkMismatchDiagnosis) {
-        _state.value = _state.value.copy(
-            networkMismatch = diagnosis,
-            lastError = diagnosis.detail,
-        )
+        _state.update {
+            it.copy(
+                networkMismatch = diagnosis,
+                lastError = diagnosis.detail,
+            )
+        }
     }
 
     override fun onNegotiationFailed(reason: String) {
-        _state.value = _state.value.copy(
-            casting = false,
-            webrtcState = "FAILED",
-            lastError = reason,
-        )
+        _state.update {
+            it.copy(
+                casting = false,
+                webrtcState = "FAILED",
+                lastError = reason,
+            )
+        }
         networkGuard.releaseWifiHold()
         releaseKeepAliveLocks()
         refreshNotification()
@@ -1090,9 +1255,9 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 if (json.has("rttMs")) {
                     val rtt = json.optInt("rttMs", -1)
                     if (rtt >= 0) {
-                        _state.value = _state.value.copy(
-                            liveMetrics = _state.value.liveMetrics.copy(rttMs = rtt),
-                        )
+                        _state.update {
+                            it.copy(liveMetrics = it.liveMetrics.copy(rttMs = rtt))
+                        }
                     }
                 }
                 forwardControlToDaemon(json)
@@ -1182,10 +1347,12 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
             val wasCurrent = closeDaemonSocket(sock)
             if (wasCurrent && unexpected) {
                 val detail = disconnectError?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
-                _state.value = _state.value.copy(
-                    casting = false,
-                    lastError = "后台显示守护进程已断开$detail，请重新开始投屏或重新激活",
-                )
+                _state.update {
+                    it.copy(
+                        casting = false,
+                        lastError = "后台显示守护进程已断开$detail，请重新开始投屏或重新激活",
+                    )
+                }
             }
         }
     }
@@ -1224,13 +1391,15 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 )
             }
 
-            _state.value = _state.value.copy(
-                liveMetrics = _state.value.liveMetrics.copy(
-                    activeSlots = activeSlots,
-                    encodeFps = peakFps,
-                    bitrateMbps = totalBps / 1_000_000.0,
-                ),
-            )
+            _state.update {
+                it.copy(
+                    liveMetrics = it.liveMetrics.copy(
+                        activeSlots = activeSlots,
+                        encodeFps = peakFps,
+                        bitrateMbps = totalBps / 1_000_000.0,
+                    ),
+                )
+            }
 
             val inAudio = daemonJson.optJSONObject("audio") ?: JSONObject()
             val outAudio = JSONObject().apply {
