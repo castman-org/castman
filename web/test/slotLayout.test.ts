@@ -8,6 +8,7 @@ import {
   getMaxAllowedSlots,
   isValidSlotCombination,
   SLOT_BORDER_PX,
+  SLOT_GAP_PX,
   SLOT_TOOLBAR_HEIGHT,
 } from "../src/core/slotLayout.ts";
 
@@ -89,7 +90,7 @@ test("computeSlotLayouts scales height proportionally when 3 slots share a narro
     ],
   });
 
-  const totalWidth = layouts.reduce((s, l) => s + l.slotWidth, 0) + 2 * 16;
+  const totalWidth = layouts.reduce((s, l) => s + l.slotWidth, 0) + 2 * SLOT_GAP_PX;
   assert.ok(totalWidth <= 780, `totalWidth ${totalWidth} must fit inside 780px`);
   for (const l of layouts) {
     assert.ok(l.slotHeight <= 680);

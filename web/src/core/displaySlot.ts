@@ -36,11 +36,7 @@ export interface DisplaySlotCallbacks {
 }
 
 const ICON_BACK = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>`;
-const ICON_HOME = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/></svg>`;
-const ICON_TEXT = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/><path d="M6.5 9.5h.01M10 9.5h.01M13.5 9.5h.01M17 9.5h.01M6.5 13h.01M10 13h.01M13.5 13h.01M17 13h.01M8 16h8"/></svg>`;
-const ICON_DOUBLE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M3 12h18"/></svg>`;
-const ICON_ROTATE = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M15 2l3 3-3 3" opacity="0.85"/></svg>`;
-const ICON_ROTATE_TO_PORTRAIT = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M12 10v4" opacity="0.85"/></svg>`;
+const ICON_ROTATE = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="10" rx="2"/><path d="M9 3h6M12 3v4"/></svg>`;
 const ICON_FULL_EXPAND = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>`;
 const ICON_FULL_COLLAPSE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/></svg>`;
 const ICON_RESTART = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>`;
@@ -66,6 +62,7 @@ export class DisplaySlot {
   isFullscreen = false;
   landscape = false;
   space: 1 | 2 = 1;
+  hasLandscapeSibling = false;
   videoWidth = 0;
   videoHeight = 0;
   preferFillContainer = false;
@@ -114,11 +111,9 @@ export class DisplaySlot {
       <span class="slot-label">空闲槽位</span>
       <div class="slot-actions">
         <button type="button" class="slot-btn" data-act="back" title="返回" aria-label="返回">${ICON_BACK}</button>
-        <button type="button" class="slot-btn" data-act="home" title="主页" aria-label="主页">${ICON_HOME}</button>
-        <button type="button" class="slot-btn" data-act="text" title="文字输入" aria-label="文字输入">${ICON_TEXT}</button>
-        <button type="button" class="slot-btn" data-act="double" title="切换 1x / 2x 宽度" aria-label="切换 1x / 2x 宽度">${ICON_DOUBLE}</button>
-        <button type="button" class="slot-btn" data-act="rotate" title="切换横屏 / 竖屏" aria-label="切换横屏 / 竖屏">${ICON_ROTATE}</button>
-        <button type="button" class="slot-btn" data-act="full" title="全屏/退出全屏" aria-label="全屏">${ICON_FULL_EXPAND}</button>
+        <button type="button" class="slot-btn" data-act="double" title="切换 1x / 2x 竖屏 (支持 2x+1x+1x 或双 2x)" aria-label="切换 1x / 2x 宽度">1x</button>
+        <button type="button" class="slot-btn" data-act="rotate" title="切换横屏 (支持双横屏上下排列)" aria-label="切换横屏 / 竖屏">${ICON_ROTATE}</button>
+        <button type="button" class="slot-btn" data-act="full" title="全屏" aria-label="全屏">${ICON_FULL_EXPAND}</button>
         <button type="button" class="slot-btn" data-act="restart" title="重启应用" aria-label="重启应用">${ICON_RESTART}</button>
         <button type="button" class="slot-btn slot-btn-danger" data-act="close" title="关闭此屏" aria-label="关闭此屏">${ICON_CLOSE}</button>
       </div>
@@ -228,6 +223,7 @@ export class DisplaySlot {
     this.isFullscreen = false;
     this.landscape = false;
     this.space = 1;
+    this.hasLandscapeSibling = false;
     this.videoWidth = 0;
     this.videoHeight = 0;
     this.preferFillContainer = false;
@@ -246,6 +242,7 @@ export class DisplaySlot {
       "compact-toolbar",
       "ultra-compact-toolbar",
       "immersive-slot",
+      "immersive-flush",
     );
     this.rootEl.style.display = "none";
     this.rootEl.style.width = "";
@@ -325,10 +322,29 @@ export class DisplaySlot {
     showDragBar: boolean;
     showToolbar: boolean;
     immersive: boolean;
+    flushSingleLandscape?: boolean;
   }): void {
     this.dragHandleEl.style.display = options.showDragBar ? "flex" : "none";
     this.toolbarEl.style.display = options.showToolbar ? "flex" : "none";
     this.rootEl.classList.toggle("immersive-slot", options.immersive);
+    this.rootEl.classList.toggle(
+      "immersive-flush",
+      Boolean(options.immersive && options.flushSingleLandscape),
+    );
+  }
+
+  setHasLandscapeSibling(has: boolean): void {
+    if (this.hasLandscapeSibling !== has) {
+      this.hasLandscapeSibling = has;
+      this.syncActionButtonStates();
+    }
+  }
+
+  openTextInput(): void {
+    if (!this.isPlaying) return;
+    this.callbacks.onFocusChanged(this);
+    this.decoder.notifyUserActivity();
+    this.input.openTextInputOverlay();
   }
 
   applyLayout(layout: SlotLayoutResult): void {
@@ -340,8 +356,8 @@ export class DisplaySlot {
     this.rootEl.style.display = "flex";
     this.rootEl.style.width = `${layout.slotWidth}px`;
     this.rootEl.style.height = `${layout.slotHeight}px`;
-    this.rootEl.classList.toggle("compact-toolbar", layout.slotWidth < 430);
-    this.rootEl.classList.toggle("ultra-compact-toolbar", layout.slotWidth < 250);
+    this.rootEl.classList.toggle("compact-toolbar", layout.slotWidth < 290);
+    this.rootEl.classList.toggle("ultra-compact-toolbar", layout.slotWidth < 230);
     this.input.invalidateLayoutCache();
   }
 
@@ -430,18 +446,21 @@ export class DisplaySlot {
   }
 
   private syncActionButtonStates(): void {
-    this.doubleBtn.style.display = this.landscape ? "none" : "inline-flex";
-    this.doubleBtn.classList.toggle("active", !this.landscape && this.space === 2);
+    const hideDouble =
+      this.isFullscreen || this.landscape || this.hasLandscapeSibling;
+    this.doubleBtn.style.display = hideDouble ? "none" : "inline-flex";
+    this.doubleBtn.textContent = `${this.space}x`;
+    this.doubleBtn.classList.toggle("active", !hideDouble && this.space === 2);
     this.rotateBtn.classList.toggle("active", this.landscape);
-    this.rotateBtn.innerHTML = this.landscape
-      ? ICON_ROTATE_TO_PORTRAIT
-      : ICON_ROTATE;
-    this.rotateBtn.title = this.landscape ? "切回竖屏" : "切换横屏 (16:9)";
+    this.rotateBtn.innerHTML = ICON_ROTATE;
+    this.rotateBtn.title = this.landscape
+      ? "切回竖屏"
+      : "切换横屏 (支持双横屏上下排列)";
     this.fullBtn.classList.toggle("active", this.isFullscreen);
     this.fullBtn.innerHTML = this.isFullscreen
       ? ICON_FULL_COLLAPSE
       : ICON_FULL_EXPAND;
-    this.fullBtn.title = this.isFullscreen ? "退出全屏" : "全屏显示";
+    this.fullBtn.title = this.isFullscreen ? "退出全屏" : "全屏";
   }
 
   private handleToolbarAction(act: string): void {
@@ -521,7 +540,7 @@ export class DisplaySlot {
   private clearCanvas(): void {
     const ctx = this.canvas.getContext("2d");
     if (!ctx) return;
-    ctx.fillStyle = "#05070c";
+    ctx.fillStyle = "#060709";
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
   }
 }

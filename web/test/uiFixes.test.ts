@@ -242,7 +242,10 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
   );
   assert.equal(indexHtml.includes("diag-turn-provider"), false, "TURN row must be removed");
   assert.match(indexHtml, /<title>NIO Cast[^<]*<\/title>/);
-  assert.match(indexHtml, /id="btn-audio-route"[^>]*>📱 输出: 手机\/蓝牙<\/button>/);
+  assert.match(
+    indexHtml,
+    /id="btn-audio-route"[\s\S]*?id="audio-route-sub"[^>]*>手机 \/ 蓝牙<\/div>[\s\S]*?<\/button>/,
+  );
   assert.match(indexHtml, /id="btn-retry-connect"[^>]*>手动重试<\/button>/);
   assert.match(indexHtml, /id="btn-reset-connection"[^>]*>重置连接<\/button>/);
   assert.match(manifest, /"name":\s*"NIO Cast[^"]*"/);

@@ -1,7 +1,7 @@
-export const SLOT_TOOLBAR_HEIGHT = 52;
+export const SLOT_TOOLBAR_HEIGHT = 44;
 export const SLOT_DRAG_BAR_HEIGHT = 20;
-export const SLOT_BORDER_PX = 4; // 2px border on each side
-export const SLOT_GAP_PX = 16;
+export const SLOT_BORDER_PX = 3; // 1.5px border on each side
+export const SLOT_GAP_PX = 14;
 export const ADD_TILE_RESERVE_PX = 82;
 export const PORTRAIT_UNIT_BUDGET = 4;
 export const DEFAULT_PORTRAIT_ASPECT = 9 / 20; // 0.45, standard 20:9 phone ratio (e.g. 576x1280)
