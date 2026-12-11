@@ -764,7 +764,6 @@ private fun CastHomeScreen() {
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DiagnosticLogCard(
     serverUrl: String,
@@ -918,6 +917,7 @@ private fun DiagnosticLogCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HotspotWifiStatusCard(
     wifi: HotspotWifiSnapshot,
