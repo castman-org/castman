@@ -24,7 +24,12 @@ import {
   formatDetailedBuildInfo,
   formatPairingBuildBadge,
   getWebBuildInfo,
+  type WebBuildInfo,
 } from "./core/buildInfo.ts";
+import {
+  createWebUpdateChecker,
+  prepareAndReloadForUpdate,
+} from "./core/versionCheck.ts";
 import {
   formatCastStatusText,
   formatNetworkMismatchGuidance,
@@ -2175,6 +2180,75 @@ function renderWebBuildInfo(): void {
   console.info("[NIO Cast Web]", detailed);
 }
 
+function initWebUpdateNotifier(): void {
+  const banner = $<HTMLElement>("web-update-banner");
+  const versionEl = $<HTMLElement>("web-update-version");
+  const btnReload = $<HTMLButtonElement>("btn-web-update-reload");
+  const btnDismiss = $<HTMLButtonElement>("btn-web-update-dismiss");
+  const diagUpdateRow = $<HTMLElement>("diag-web-update-row");
+  const diagUpdateText = $<HTMLElement>("diag-web-update-text");
+  const btnDiagUpdate = $<HTMLButtonElement>("btn-diag-web-update");
+  const topbarBadge = $<HTMLButtonElement>("topbar-version-badge");
+  const pairingBadge = $<HTMLButtonElement>("pairing-version-badge");
+
+  let reloading = false;
+  const triggerUpdateReload = () => {
+    if (reloading) return;
+    reloading = true;
+    if (btnReload) {
+      btnReload.disabled = true;
+      btnReload.textContent = "正在更新…";
+    }
+    if (btnDiagUpdate) {
+      btnDiagUpdate.disabled = true;
+      btnDiagUpdate.textContent = "正在更新…";
+    }
+    void prepareAndReloadForUpdate();
+  };
+
+  btnReload?.addEventListener("click", triggerUpdateReload);
+  btnDiagUpdate?.addEventListener("click", triggerUpdateReload);
+
+  const showUpdatePrompt = (remote: WebBuildInfo) => {
+    const compact = formatCompactBuildBadge(remote);
+    const detailed = formatDetailedBuildInfo(remote);
+
+    if (versionEl) {
+      versionEl.textContent = compact;
+      versionEl.title = detailed;
+    }
+    if (banner) {
+      banner.style.display = "flex";
+    }
+    if (diagUpdateRow) {
+      diagUpdateRow.style.display = "flex";
+    }
+    if (diagUpdateText) {
+      diagUpdateText.textContent = `发现新版本 ${compact}`;
+    }
+    if (topbarBadge) {
+      topbarBadge.classList.add("has-update");
+      topbarBadge.title = `发现网页端新版本：${detailed}（点击查看并更新）`;
+    }
+    if (pairingBadge) {
+      pairingBadge.classList.add("has-update");
+      pairingBadge.title = `发现网页端新版本：${detailed}（点击查看并更新）`;
+    }
+  };
+
+  const checker = createWebUpdateChecker({
+    currentBuild: getWebBuildInfo(),
+    onUpdateAvailable: showUpdatePrompt,
+  });
+
+  btnDismiss?.addEventListener("click", () => {
+    if (banner) banner.style.display = "none";
+    checker.dismiss();
+  });
+
+  checker.start();
+}
+
 async function bootstrap(): Promise<void> {
   renderWebBuildInfo();
   initDisplaySlots();
@@ -2184,6 +2258,7 @@ async function bootstrap(): Promise<void> {
   setupCarFullscreenBanner();
   renderSidebarPinned();
   registerAppShellServiceWorker();
+  initWebUpdateNotifier();
 
   passcodeInput.value = api.getPasscode();
 

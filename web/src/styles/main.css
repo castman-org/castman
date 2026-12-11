@@ -282,6 +282,23 @@ body {
   background: rgba(59, 130, 246, 0.1);
 }
 
+.version-pill.has-update {
+  color: var(--brand);
+  border-color: rgba(59, 130, 246, 0.55);
+  background: rgba(59, 130, 246, 0.12);
+}
+
+.version-pill.has-update::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--brand);
+  vertical-align: middle;
+}
+
 @media (max-width: 640px) {
   .topbar .version-pill {
     display: none;
@@ -1174,6 +1191,121 @@ input[type="password"]:focus {
   font-weight: 600;
   box-shadow: var(--shadow);
   cursor: pointer;
+}
+
+/* Web App Update Prompt Banner */
+.update-banner {
+  position: fixed;
+  top: 58px;
+  right: 16px;
+  z-index: 195;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px 10px 14px;
+  border-radius: 12px;
+  background: var(--bg-card);
+  color: var(--text);
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  box-shadow: var(--shadow);
+  max-width: calc(100vw - 24px);
+  animation: updateBannerIn 0.2s ease-out;
+}
+
+@keyframes updateBannerIn {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.update-banner-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--brand);
+  box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.2);
+  flex-shrink: 0;
+}
+
+.update-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.25;
+}
+
+.update-banner-text strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.update-banner-text span {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.update-banner-btn {
+  padding: 6px 14px;
+  font-size: 13px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.update-banner-close {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+  padding: 6px;
+  border-radius: 8px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.15s, background 0.15s;
+}
+
+.update-banner-close:hover {
+  color: var(--text);
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.diag-update-row {
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(59, 130, 246, 0.1);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+}
+
+.diag-update-btn {
+  padding: 5px 12px;
+  font-size: 12px;
+}
+
+[data-car-env="true"] .update-banner-btn {
+  min-height: 36px;
+  padding: 7px 16px;
+  font-size: 14px;
+}
+
+@media (max-width: 640px) {
+  .update-banner {
+    left: 12px;
+    right: 12px;
+  }
+  .update-banner-text {
+    flex: 1;
+  }
 }
 
 /* Toasts */

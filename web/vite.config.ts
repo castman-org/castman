@@ -1,6 +1,6 @@
 import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 
 function readPackageVersion(): string {
   try {
@@ -60,31 +60,64 @@ function resolveBuildInfo(mode: string) {
   };
 }
 
-export default defineConfig(({ mode }) => ({
-  define: {
-    __WEB_BUILD_INFO__: JSON.stringify(resolveBuildInfo(mode)),
-  },
-  server: {
-    port: 5173,
-    proxy: {
-      "/api": {
-        target: "http://127.0.0.1:8787",
-        changeOrigin: true,
-      },
-      "/download": {
-        target: "http://127.0.0.1:8787",
-        changeOrigin: true,
-      },
-      "/ws": {
-        target: "ws://127.0.0.1:8787",
-        ws: true,
-        changeOrigin: true,
+function emitWebVersionPlugin(
+  buildInfo: ReturnType<typeof resolveBuildInfo>,
+): Plugin {
+  const payload = JSON.stringify(buildInfo);
+  return {
+    name: "niocast-emit-web-version",
+    generateBundle() {
+      this.emitFile({
+        type: "asset",
+        fileName: "version.json",
+        source: payload,
+      });
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const reqPath = req.url?.split("?")[0];
+        if (reqPath === "/version.json") {
+          res.statusCode = 200;
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+          res.end(payload);
+          return;
+        }
+        next();
+      });
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => {
+  const buildInfo = resolveBuildInfo(mode);
+  return {
+    plugins: [emitWebVersionPlugin(buildInfo)],
+    define: {
+      __WEB_BUILD_INFO__: JSON.stringify(buildInfo),
+    },
+    server: {
+      port: 5173,
+      proxy: {
+        "/api": {
+          target: "http://127.0.0.1:8787",
+          changeOrigin: true,
+        },
+        "/download": {
+          target: "http://127.0.0.1:8787",
+          changeOrigin: true,
+        },
+        "/ws": {
+          target: "ws://127.0.0.1:8787",
+          ws: true,
+          changeOrigin: true,
+        },
       },
     },
-  },
-  build: {
-    outDir: "dist",
-    sourcemap: false,
-    target: "es2022",
-  },
-}));
+    build: {
+      outDir: "dist",
+      sourcemap: false,
+      target: "es2022",
+    },
+  };
+});

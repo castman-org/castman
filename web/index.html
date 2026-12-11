@@ -206,6 +206,10 @@
         <div class="diag-row"><span>手机温控与发送背压</span><strong id="diag-sender">--</strong></div>
         <div class="diag-row"><span>音频接收与缓冲</span><strong id="diag-audio">--</strong></div>
         <div class="diag-row"><span>前端版本</span><strong class="mono-hash" id="diag-web-version">--</strong></div>
+        <div class="diag-row diag-update-row" id="diag-web-update-row" style="display:none;">
+          <span id="diag-web-update-text">发现网页端新版本</span>
+          <button class="primary-btn diag-update-btn" id="btn-diag-web-update" type="button">刷新更新</button>
+        </div>
         <div class="diag-alert diag-upload-box" id="diag-upload-result" style="display:none;"></div>
         <div class="diag-log-section">
           <div class="diag-log-header">
@@ -704,6 +708,31 @@
         </div>
       </div>
     </div>
+  </div>
+
+  <!-- Web App Update Prompt -->
+  <div
+    class="update-banner"
+    id="web-update-banner"
+    role="status"
+    aria-live="polite"
+    style="display:none;"
+  >
+    <span class="update-banner-dot" aria-hidden="true"></span>
+    <div class="update-banner-text">
+      <strong>发现新版本</strong>
+      <span class="mono-hash" id="web-update-version"></span>
+    </div>
+    <button class="primary-btn update-banner-btn" id="btn-web-update-reload" type="button">
+      刷新更新
+    </button>
+    <button
+      class="update-banner-close"
+      id="btn-web-update-dismiss"
+      type="button"
+      title="稍后更新"
+      aria-label="关闭更新提示"
+    >✕</button>
   </div>
 
   <!-- Toast notification -->

@@ -23,7 +23,8 @@ function shouldBypass(url) {
     url.pathname.startsWith("/api/") ||
     url.pathname.startsWith("/ws/") ||
     url.pathname.startsWith("/download/") ||
-    url.pathname === "/sw.js"
+    url.pathname === "/sw.js" ||
+    url.pathname === "/version.json"
   );
 }
 
@@ -52,7 +53,24 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-async function revalidateShellAndAssets(cache) {
+async function notifyClientsShellUpdated() {
+  try {
+    const clients = await self.clients.matchAll({
+      type: "window",
+      includeUncontrolled: false,
+    });
+    for (const client of clients) {
+      client.postMessage({ type: "NIOCAST_SHELL_UPDATED" });
+    }
+  } catch {
+    // ignore client messaging errors
+  }
+}
+
+async function revalidateShellAndAssets(cache, options) {
+  const prevCached = await cache.match(SHELL_KEY);
+  const prevHtml = prevCached ? await prevCached.clone().text().catch(() => "") : "";
+
   const resp = await fetch(new Request(SHELL_KEY, { cache: "no-cache" }));
   if (!resp || !resp.ok) return resp;
 
@@ -85,8 +103,42 @@ async function revalidateShellAndAssets(cache) {
   }
 
   await cache.put(SHELL_KEY, resp.clone());
+  if (
+    prevHtml &&
+    htmlText &&
+    prevHtml !== htmlText &&
+    !(options && options.silent)
+  ) {
+    void notifyClientsShellUpdated();
+  }
   return resp;
 }
+
+self.addEventListener("message", (event) => {
+  const data = event.data;
+  if (!data || data.type !== "NIOCAST_PREPARE_RELOAD") return;
+  const replyPort = event.ports && event.ports[0];
+
+  event.waitUntil(
+    caches
+      .open(CACHE_NAME)
+      .then(async (cache) => {
+        try {
+          const resp = await revalidateShellAndAssets(cache, { silent: true });
+          if (!resp || !resp.ok) {
+            await cache.delete(SHELL_KEY);
+          }
+        } catch {
+          await cache.delete(SHELL_KEY).catch(() => {});
+        }
+      })
+      .finally(() => {
+        if (replyPort) {
+          replyPort.postMessage({ ok: true });
+        }
+      }),
+  );
+});
 
 self.addEventListener("fetch", (event) => {
   const request = event.request;
