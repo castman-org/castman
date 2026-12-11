@@ -811,6 +811,21 @@ private fun DiagnosticLogCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (wifi.vpnActive) {
+                Text(
+                    if (wifi.vpnBlocksWifiBind) {
+                        "⚠️ 检测到 VPN 已开启且禁止绕过：请在 VPN（如 Clash）中开启「允许应用绕过 VPN」或将 NIO Cast 加入绕过名单"
+                    } else {
+                        "ℹ️ 检测到 VPN 已开启（已允许绕过物理 Wi-Fi）"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (wifi.vpnBlocksWifiBind) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                )
+            }
 
             Surface(
                 modifier = Modifier
@@ -874,6 +889,8 @@ private fun DiagnosticLogCard(
                                 "wifiRssiDbm" to wifi.wifiRssiDbm,
                                 "wifiLinkMbps" to wifi.wifiLinkMbps,
                                 "wifiHasInternet" to wifi.hasInternet,
+                                "vpnActive" to wifi.vpnActive,
+                                "vpnBlocksWifiBind" to wifi.vpnBlocksWifiBind,
                                 "wifiLinks" to linksText,
                             )
                             val res = withContext(Dispatchers.IO) {

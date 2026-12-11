@@ -102,6 +102,7 @@ class WebRtcCastManager(
     private var negotiation: OfferAttempt? = null
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
     private val observedRemoteHostIps = Collections.synchronizedSet(LinkedHashSet<String>())
+    private val localUdpCandidateCount = AtomicInteger(0)
     @Volatile
     private var sawRemoteMdnsCandidate = false
 
@@ -209,12 +210,15 @@ class WebRtcCastManager(
                 "iceRestart" to iceRestart,
                 "negId" to (negotiationId?.take(8) ?: "-"),
                 "wifi" to wifiSnap.wifiConnected,
+                "vpn" to wifiSnap.vpnActive,
+                "vpnBlocksBind" to wifiSnap.vpnBlocksWifiBind,
                 "iface" to (wifiSnap.interfaceName ?: "-"),
                 "ip" to (wifiSnap.wifiIp ?: "-"),
                 "prefix" to wifiSnap.prefixLength,
                 "links" to wifiSnap.links.joinToString(",") { "${it.address.hostAddress}/${it.prefix}" },
             ),
         )
+        localUdpCandidateCount.set(0)
 
         if (iceRestart && current != null && current.signalingState() == PeerConnection.SignalingState.STABLE) {
             synchronized(candidateLock) {
@@ -279,6 +283,10 @@ class WebRtcCastManager(
             }
             override fun onIceCandidate(candidate: IceCandidate) {
                 if (sessionGen.get() != gen) return
+                val parsed = WebRtcSessionPolicy.parseIceCandidate(candidate.sdp)
+                if (parsed?.protocol == "udp") {
+                    localUdpCandidateCount.incrementAndGet()
+                }
                 val wifi = networkGuard.snapshot.value.let { snap ->
                     if (snap.wifiConnected && snap.links.isNotEmpty()) snap else networkGuard.refresh()
                 }
@@ -769,6 +777,7 @@ class WebRtcCastManager(
             phoneSnapshot = wifi,
             remoteHostIps = remoteIps,
             sawMdnsCandidate = sawRemoteMdnsCandidate,
+            localUdpCandidateCount = localUdpCandidateCount.get(),
         )
         if (sessionGen.get() != gen || negotiation !== attempt) return
         Log.w(TAG, "Hotspot LAN mismatch: reason=${diagnosis.reason} phoneIp=${diagnosis.phoneWifiIp} carIp=${diagnosis.carHostIp}")

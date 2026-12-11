@@ -145,6 +145,21 @@ class WebRtcSessionPolicyTest {
             sawMdnsCandidate = false,
         )
         assertEquals("lan_blocked", blocked.reason)
+
+        val vpnBlocked = HotspotNetworkGuard.diagnoseNetworkMismatch(
+            phoneSnapshot = HotspotWifiSnapshot(
+                wifiConnected = true,
+                wifiIp = "192.168.205.58",
+                prefixLength = 24,
+                vpnActive = true,
+                vpnBlocksWifiBind = true,
+            ),
+            remoteHostIps = listOf("172.20.41.14"),
+            sawMdnsCandidate = false,
+            localUdpCandidateCount = 0,
+        )
+        assertEquals("lan_blocked", vpnBlocked.reason)
+        assertTrue(vpnBlocked.detail.contains("允许应用绕过 VPN"))
     }
 
     @Test

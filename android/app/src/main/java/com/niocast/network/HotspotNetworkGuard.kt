@@ -13,6 +13,7 @@ import android.util.Log
 import com.niocast.webrtc.WebRtcSessionPolicy
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -52,6 +53,8 @@ data class HotspotWifiSnapshot(
     val wifiRssiDbm: Int? = null,
     val wifiLinkMbps: Int? = null,
     val hasInternet: Boolean = false,
+    val vpnActive: Boolean = false,
+    val vpnBlocksWifiBind: Boolean = false,
     val interfaceName: String? = null,
     val links: List<WifiLink> = emptyList(),
 ) {
@@ -111,6 +114,7 @@ class HotspotNetworkGuard(context: Context) {
             phoneSnapshot: HotspotWifiSnapshot,
             remoteHostIps: Collection<String>,
             sawMdnsCandidate: Boolean,
+            localUdpCandidateCount: Int = -1,
         ): NetworkMismatchDiagnosis {
             if (!phoneSnapshot.wifiConnected || (phoneSnapshot.wifiIp == null && phoneSnapshot.links.isEmpty())) {
                 return NetworkMismatchDiagnosis(
@@ -118,6 +122,15 @@ class HotspotNetworkGuard(context: Context) {
                     phoneWifiIp = null,
                     carHostIp = remoteHostIps.firstOrNull(),
                     detail = "手机尚未连接车机 Wi-Fi 热点，请先连接车机热点后重试",
+                )
+            }
+
+            if (phoneSnapshot.vpnActive && (phoneSnapshot.vpnBlocksWifiBind || localUdpCandidateCount == 0)) {
+                return NetworkMismatchDiagnosis(
+                    reason = "lan_blocked",
+                    phoneWifiIp = phoneSnapshot.wifiIp,
+                    carHostIp = remoteHostIps.firstOrNull { WebRtcSessionPolicy.parseIpv4ToInt(it) != null },
+                    detail = "检测到手机开启了 VPN（如 Clash）且未开启「允许应用绕过 VPN」，系统拦截了局域网直连。请在 VPN 设置中开启「允许应用绕过 VPN」或将 NIO Cast 加入分应用绕过名单后重试。",
                 )
             }
 
@@ -272,6 +285,10 @@ class HotspotNetworkGuard(context: Context) {
         return try {
             @Suppress("DEPRECATION")
             val networks = connectivityManager.allNetworks
+            val hasVpn = networks.any { net ->
+                connectivityManager.getNetworkCapabilities(net)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            }
             var best: HotspotWifiSnapshot? = null
             for (net in networks) {
                 val caps = connectivityManager.getNetworkCapabilities(net) ?: continue
@@ -284,6 +301,7 @@ class HotspotNetworkGuard(context: Context) {
                 val ip = v4Link?.address?.hostAddress
                 val prefix = v4Link?.prefixLength?.takeIf { it in 1..32 } ?: 24
                 val radio = readWifiRadioMetrics(caps)
+                val blocksBind = hasVpn && !canBindSocketToNetwork(net)
                 val candidate = HotspotWifiSnapshot(
                     wifiConnected = true,
                     wifiIp = ip,
@@ -294,6 +312,8 @@ class HotspotNetworkGuard(context: Context) {
                     wifiLinkMbps = radio.linkMbps,
                     hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                    vpnActive = hasVpn,
+                    vpnBlocksWifiBind = blocksBind,
                     interfaceName = lp?.interfaceName,
                     links = lp?.linkAddresses.orEmpty().map { WifiLink(it.address, it.prefixLength) },
                 )
@@ -306,6 +326,17 @@ class HotspotNetworkGuard(context: Context) {
         } catch (t: Throwable) {
             Log.w(TAG, "probeWifiStatus CM scan failed: ${t.message}")
             null
+        }
+    }
+
+    private fun canBindSocketToNetwork(network: Network): Boolean {
+        return try {
+            DatagramSocket().use { sock ->
+                network.bindSocket(sock)
+                true
+            }
+        } catch (_: Throwable) {
+            false
         }
     }
 

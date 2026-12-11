@@ -4,13 +4,16 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.util.Log
+import com.niocast.network.DiagnosticLogStore
 import com.niocast.network.hotspotWifiRequest
 import com.niocast.network.isPhysicalWifi
 import org.webrtc.NetworkChangeDetector
 import org.webrtc.NetworkChangeDetector.ConnectionType
 import org.webrtc.NetworkChangeDetector.IPAddress
 import org.webrtc.NetworkChangeDetector.NetworkInformation
+import java.net.DatagramSocket
 
 /**
  * Supplies native WebRTC with Wi-Fi network handles for per-socket binding.
@@ -74,12 +77,47 @@ internal class HotspotNetworkDetector(
         val name = properties.interfaceName ?: return null
         val addresses = properties.linkAddresses.map { IPAddress(it.address.address) }.toTypedArray()
         if (addresses.isEmpty()) return null
+        val canBind = canBindSocketToNetwork(network)
+        if (!canBind && hasActiveVpn()) {
+            DiagnosticLogStore.warn(
+                "NET",
+                "VPN blocks wlan0 bindSocket (allowBypass=false); falling back to system routing",
+                mapOf("iface" to name),
+            )
+        }
+        // When VPN does not call allowBypass(), android_setsocknetwork(networkHandle) fails with EPERM
+        // and prevents libwebrtc from creating any UDP socket. Passing INVALID_NET_ID (-1L) lets the
+        // UDP socket bind normally and follow system/VPN private-LAN bypass routes if configured.
+        val handle = if (canBind) network.networkHandle else -1L
         return NetworkInformation(
             name,
             ConnectionType.CONNECTION_WIFI,
             ConnectionType.CONNECTION_UNKNOWN,
-            network.networkHandle,
+            handle,
             addresses,
         )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun hasActiveVpn(): Boolean {
+        return try {
+            connectivityManager.allNetworks.any { net ->
+                connectivityManager.getNetworkCapabilities(net)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun canBindSocketToNetwork(network: Network): Boolean {
+        return try {
+            DatagramSocket().use { sock ->
+                network.bindSocket(sock)
+                true
+            }
+        } catch (_: Throwable) {
+            false
+        }
     }
 }
