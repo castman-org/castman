@@ -134,6 +134,12 @@ export class DisplaySlot {
     this.rootEl.appendChild(this.screenWrap);
     this.rootEl.appendChild(toolbar);
 
+    this.rootEl.addEventListener("click", () => {
+      if (!this.isPlaying || this.isFocused) return;
+      this.callbacks.onFocusChanged(this);
+      this.decoder.notifyUserActivity();
+    });
+
     this.decoder = new SlotVideoDecoder(this.canvas, {
       onFirstFrame: (w, h) => this.handleDecodedResolution(w, h),
       onFrameRendered: callbacks.onFrameRendered,

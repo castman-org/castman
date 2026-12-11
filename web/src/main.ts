@@ -143,6 +143,8 @@ const stageContainer = $<HTMLElement>("stage-container");
 const stageFocusBanner = $<HTMLElement>("stage-focus-banner");
 const stageFocusText = $<HTMLElement>("stage-focus-text");
 const btnExitSlotFull = $<HTMLButtonElement>("btn-exit-slot-full");
+const stageEmptyCard = $<HTMLElement>("stage-empty-card");
+const btnStageOpenLauncher = $<HTMLButtonElement>("btn-stage-open-launcher");
 const slotsStage = $<HTMLElement>("slots-stage");
 const slotsWrapper = $<HTMLElement>("slots-wrapper");
 const btnAddSlot = $<HTMLButtonElement>("btn-add-slot");
@@ -643,12 +645,7 @@ function setImmersiveMode(enabled: boolean): void {
 }
 
 function setCarView(next: "launcher" | "stage"): void {
-  const activeCount = slots.filter((s) => s.isPlaying).length;
-  if (next === "stage" && activeCount === 0) {
-    carView = "launcher";
-  } else {
-    carView = next;
-  }
+  carView = next;
   if (carView === "launcher" && immersiveMode) {
     immersiveMode = false;
     document.documentElement.setAttribute("data-immersive", "false");
@@ -704,7 +701,14 @@ const signaling = new SignalingClient({
         updatePhoneStatusCard();
       }
       if (!activeConnectionError && !isNegotiatingConnection) {
-        setConnectionIndicator("connecting", `信令已连接 · 房间 ${currentRoomId}`);
+        if (roomPairingState?.paired) {
+          setConnectionIndicator(
+            phoneOnline ? "online" : "connecting",
+            phoneOnline ? "手机在线" : `等待已配对手机上线 · 房间 ${currentRoomId}`,
+          );
+        } else {
+          setConnectionIndicator("idle", `等待手机扫码配对 · 房间 ${currentRoomId}`);
+        }
       }
       if (
         pairingNeedsOnlineRetry &&
@@ -954,6 +958,11 @@ function startSlotDragReorder(dragSlot: DisplaySlot, startEv: PointerEvent): voi
   startEv.preventDefault();
   dragSlot.rootEl.classList.add("dragging-slot");
   let hoveredTarget: DisplaySlot | null = null;
+  try {
+    dragSlot.dragHandleEl.setPointerCapture(startEv.pointerId);
+  } catch {
+    // ignore pointer capture issues in unsupported environments
+  }
 
   const findHoveredSibling = (clientX: number, clientY: number): DisplaySlot | null => {
     const candidates = getOrderedActiveSlots().filter(
@@ -985,6 +994,13 @@ function startSlotDragReorder(dragSlot: DisplaySlot, startEv: PointerEvent): voi
   const cleanup = () => {
     dragSlot.rootEl.classList.remove("dragging-slot");
     hoveredTarget?.rootEl.classList.remove("drag-over-slot");
+    try {
+      if (dragSlot.dragHandleEl.hasPointerCapture(startEv.pointerId)) {
+        dragSlot.dragHandleEl.releasePointerCapture(startEv.pointerId);
+      }
+    } catch {
+      // ignore
+    }
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
     window.removeEventListener("pointercancel", onCancel);
@@ -994,7 +1010,13 @@ function startSlotDragReorder(dragSlot: DisplaySlot, startEv: PointerEvent): voi
     const target = hoveredTarget ?? findHoveredSibling(ev.clientX, ev.clientY);
     cleanup();
     if (target) {
+      const nameA = dragSlot.appLabel || dragSlot.packageName;
+      const nameB = target.appLabel || target.packageName;
       swapSlotsInOrder(dragSlot.stageId, target.stageId);
+      slots.forEach((s) => s.setFocused(s === dragSlot));
+      webrtc.notifyFocusChanged();
+      renderSidebarPinned();
+      showToast(`已交换「${nameA}」与「${nameB}」的位置`, "info");
     }
   };
 
@@ -1033,11 +1055,6 @@ function initDisplaySlots(): void {
               document.documentElement.setAttribute("data-immersive", "false");
               document.documentElement.setAttribute("data-immersive-flush", "false");
               immersiveExitZone.style.display = "none";
-            }
-            if (castView.style.display !== "none" && carView === "stage") {
-              carView = "launcher";
-              launcherPad.style.display = "flex";
-              stageContainer.style.display = "none";
             }
           }
           relayoutSlots();
@@ -1145,9 +1162,13 @@ function relayoutSlots(): void {
     slotsWrapper.classList.remove("column-layout");
     btnAddSlot.style.display = "none";
     stageFocusBanner.style.display = "none";
+    stageEmptyCard.style.display = "flex";
+    slotsStage.style.display = "none";
     document.documentElement.setAttribute("data-immersive-flush", "false");
     return;
   }
+  stageEmptyCard.style.display = "none";
+  slotsStage.style.display = "flex";
 
   if (!active.some((s) => s.isFocused)) {
     slots.forEach((s) => s.setFocused(s === active[0]));
@@ -1220,8 +1241,7 @@ function resolvePreferredLandscape(pkg: string): boolean {
   if (typeof appOrientationPrefs[pkg] === "boolean") {
     return appOrientationPrefs[pkg];
   }
-  const appMeta = allApps.find((a) => a.packageName === pkg);
-  return Boolean(appMeta?.defaultLandscape);
+  return false;
 }
 
 function openAppInBestSlot(pkg: string, label?: string): void {
@@ -1249,17 +1269,28 @@ function openAppInBestSlot(pkg: string, label?: string): void {
     return;
   }
 
-  const free = slots.find((s) => !s.isPlaying);
-  if (!free) {
-    setCarView("stage");
-    showToast("当前最多支持 3 个虚拟屏，请先关闭一个窗口", "warn");
-    return;
-  }
-
-  const active = getOrderedActiveSlots();
+  let active = getOrderedActiveSlots();
   let wantLandscape = resolvePreferredLandscape(pkg);
+  let targetSlot = slots.find((s) => !s.isPlaying);
+  let replacedFocused = false;
 
-  if (!canAddSlot(active, { space: 1, landscape: wantLandscape })) {
+  if (!targetSlot) {
+    const prevCount = active.length;
+    const replaceSlot =
+      active.find((s) => s.isFocused) ?? active[active.length - 1];
+    if (!replaceSlot) return;
+    replaceSlot.closeSlot(true);
+    targetSlot = replaceSlot;
+    replacedFocused = true;
+    active = getOrderedActiveSlots();
+    if (!canAddSlot(active, { space: 1, landscape: wantLandscape })) {
+      wantLandscape = false;
+    }
+    showToast(
+      `当前布局容量已满（${prevCount} 屏），已在焦点槽位切换为 ${label ?? pkg}`,
+      "info",
+    );
+  } else if (!canAddSlot(active, { space: 1, landscape: wantLandscape })) {
     if (
       wantLandscape &&
       canAddSlot(active, { space: 1, landscape: false })
@@ -1278,27 +1309,54 @@ function openAppInBestSlot(pkg: string, label?: string): void {
         sendLayoutCmd: true,
       });
     } else {
-      setCarView("stage");
-      showToast("当前分屏组合已满，请先关闭一个窗口或切回竖屏 1x", "warn");
-      return;
+      const prevCount = active.length;
+      const replaceSlot =
+        active.find((s) => s.isFocused) ?? active[active.length - 1];
+      if (!replaceSlot) return;
+      replaceSlot.closeSlot(true);
+      targetSlot = replaceSlot;
+      replacedFocused = true;
+      active = getOrderedActiveSlots();
+      if (!canAddSlot(active, { space: 1, landscape: wantLandscape })) {
+        if (
+          wantLandscape &&
+          active.length === 1 &&
+          !active[0].landscape &&
+          active[0].space === 2
+        ) {
+          active[0].applyOrientationAndSpace({
+            landscape: false,
+            space: 1,
+            sendLayoutCmd: true,
+          });
+        } else {
+          wantLandscape = false;
+        }
+      }
+      showToast(
+        `当前布局容量已满（${prevCount} 屏），已在焦点槽位切换为 ${label ?? pkg}`,
+        "info",
+      );
     }
   }
 
-  // Put newly opened slot at the end of current visual order so user controls arrangement cleanly
-  slotVisualOrder = [
-    ...slotVisualOrder.filter((id) => id !== free.stageId),
-    free.stageId,
-  ];
-  for (const id of slotVisualOrder) {
-    const s = slots.find((x) => x.stageId === id);
-    if (s) slotsWrapper.appendChild(s.rootEl);
+  if (!replacedFocused) {
+    // Put newly opened slot at the end of current visual order so user controls arrangement cleanly
+    slotVisualOrder = [
+      ...slotVisualOrder.filter((id) => id !== targetSlot.stageId),
+      targetSlot.stageId,
+    ];
+    for (const id of slotVisualOrder) {
+      const s = slots.find((x) => x.stageId === id);
+      if (s) slotsWrapper.appendChild(s.rootEl);
+    }
+    slotsWrapper.appendChild(btnAddSlot);
   }
-  slotsWrapper.appendChild(btnAddSlot);
 
   setCarView("stage");
-  webrtc.resetSlotAssembler(free.index);
+  webrtc.resetSlotAssembler(targetSlot.index);
   webrtc.armFirstFrameWatchdog();
-  free.startApp(pkg, label, { landscape: wantLandscape, space: 1 });
+  targetSlot.startApp(pkg, label, { landscape: wantLandscape, space: 1 });
 }
 
 function updateAudioRouteUI(): void {
@@ -1320,8 +1378,11 @@ function enterCastView(): void {
   updateAudioRouteUI();
   btnNotifCenter.style.display = "inline-flex";
   btnControlCenter.style.display = "inline-flex";
+  metricsBadge.style.display = "inline-flex";
+  metricsBadge.textContent = "--";
   btnStopCast.style.display = "inline-block";
   updatePairingUiVisibility();
+  updateLauncherNotifStrip();
   relayoutSlots();
   renderSidebarPinned();
   updateDockBadgesAndChrome();
@@ -1486,14 +1547,17 @@ function updateNotificationBadgesAndViews(): void {
 }
 
 function updateLauncherNotifStrip(): void {
+  launcherNotifStrip.style.display = "flex";
+  btnLauncherNotifAll.textContent = `全部 (${phoneNotifications.length}) →`;
   if (phoneNotifications.length === 0) {
-    launcherNotifStrip.style.display = "none";
+    launcherNotifText.textContent = "暂无新通知";
+    launcherNotifText.classList.add("notif-strip-muted");
     return;
   }
   const latest = phoneNotifications[0];
-  launcherNotifStrip.style.display = "flex";
   const prefix = latest.appName || latest.packageName;
   const detail = [latest.title, latest.text].filter(Boolean).join(" · ");
+  launcherNotifText.classList.remove("notif-strip-muted");
   launcherNotifText.textContent = `${prefix}：${detail || "收到一条手机通知"}`;
 }
 
@@ -1813,19 +1877,14 @@ function handleControlMessage(msg: ControlMessage): void {
       break;
     }
     case NC_CMD.SURFACE_ORIENTATION: {
-      const slot = slots.find((s) => s.stageId === msg.stageId);
-      if (slot) {
-        slots.forEach((s) => {
-          if (s === slot) {
-            s.setFullscreen(msg.landscape, false);
-            s.rootEl.style.display = "flex";
-          } else if (s.isPlaying) {
-            s.setFullscreen(false, false);
-            s.rootEl.style.display = msg.landscape ? "none" : "flex";
-          }
+      const targetSlot = slots.find((s) => s.stageId === msg.stageId && s.isPlaying);
+      if (targetSlot) {
+        handleSurfaceOrientationChanged({
+          cmd: NC_CMD.SURFACE_ORIENTATION_CHANGED,
+          stageId: msg.stageId,
+          packageName: targetSlot.packageName,
+          landscape: msg.landscape,
         });
-        relayoutSlots();
-        slot.notifyFullscreenSize();
       }
       break;
     }
@@ -1908,7 +1967,7 @@ function updatePhoneStatusCard(): void {
   if (!phoneOnline) {
     phoneStatusBox.style.display = "none";
     setConnectionIndicator(
-      signaling.isConnected() ? "connecting" : "idle",
+      roomPairingState?.paired ? "connecting" : "idle",
       roomPairingState?.paired
         ? "等待已配对手机上线"
         : signaling.isConnected()
@@ -1978,7 +2037,7 @@ function formatThermalLabel(status: number): string {
 }
 
 function updateDiagnosticsUI(diag: TransportDiagnostics): void {
-  metricsBadge.style.display = "inline-block";
+  metricsBadge.style.display = "inline-flex";
 
   const pathLabel =
     diag.transportPath === "lan-udp"
@@ -2456,6 +2515,8 @@ function createDockAppButton(app: AppEntry, isPinned: boolean): HTMLElement {
   // 450ms long-press on Dock item enters Dock Unpin mode (shows × buttons)
   let pressTimer: number | null = null;
   let longPressTriggered = false;
+  let startX = 0;
+  let startY = 0;
   const clearPress = () => {
     if (pressTimer !== null) {
       clearTimeout(pressTimer);
@@ -2466,24 +2527,31 @@ function createDockAppButton(app: AppEntry, isPinned: boolean): HTMLElement {
   btn.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !isPinned) return;
     longPressTriggered = false;
+    startX = e.clientX;
+    startY = e.clientY;
     clearPress();
     pressTimer = window.setTimeout(() => {
       pressTimer = null;
       longPressTriggered = true;
       setDockUnpinMode(true);
+      showToast("点击图标右上角 × 可取消固定", "info");
     }, 450);
+  });
+  btn.addEventListener("pointermove", (e) => {
+    if (
+      pressTimer !== null &&
+      (Math.abs(e.clientX - startX) > 8 || Math.abs(e.clientY - startY) > 8)
+    ) {
+      clearPress();
+    }
   });
   btn.addEventListener("pointerup", clearPress);
   btn.addEventListener("pointercancel", clearPress);
-  btn.addEventListener("pointerleave", clearPress);
 
-  btn.addEventListener("click", () => {
-    if (longPressTriggered) {
+  btn.addEventListener("click", (e) => {
+    if (longPressTriggered || dockUnpinMode) {
+      e.preventDefault();
       longPressTriggered = false;
-      return;
-    }
-    if (dockUnpinMode) {
-      setDockUnpinMode(false);
       return;
     }
     openAppInBestSlot(app.packageName, app.name);
@@ -2545,6 +2613,7 @@ function scrollToAlphaLetter(
   letter: string,
   showBubble: boolean,
   clientY?: number,
+  keepBubbleVisible = false,
 ): void {
   if (showBubble) {
     appsAlphaBubble.textContent = letter;
@@ -2562,11 +2631,16 @@ function scrollToAlphaLetter(
       appsAlphaBubble.style.transform = "translateY(-50%)";
     }
     appsAlphaBubble.style.display = "flex";
-    if (alphaBubbleTimer !== null) clearTimeout(alphaBubbleTimer);
-    alphaBubbleTimer = window.setTimeout(() => {
-      appsAlphaBubble.style.display = "none";
+    if (alphaBubbleTimer !== null) {
+      clearTimeout(alphaBubbleTimer);
       alphaBubbleTimer = null;
-    }, 500);
+    }
+    if (!keepBubbleVisible) {
+      alphaBubbleTimer = window.setTimeout(() => {
+        appsAlphaBubble.style.display = "none";
+        alphaBubbleTimer = null;
+      }, 220);
+    }
   }
 
   let targetLetter = letter;
@@ -2654,7 +2728,7 @@ function initAlphaIndexInteraction(): void {
     });
     const letter = pickAlphaIndexLetter(clientY, itemRects);
     if (letter) {
-      scrollToAlphaLetter(letter, true, clientY);
+      scrollToAlphaLetter(letter, true, clientY, dragging);
     }
   };
 
@@ -2678,6 +2752,11 @@ function initAlphaIndexInteraction(): void {
   const endDrag = (e: PointerEvent) => {
     if (!dragging) return;
     dragging = false;
+    if (alphaBubbleTimer !== null) clearTimeout(alphaBubbleTimer);
+    alphaBubbleTimer = window.setTimeout(() => {
+      appsAlphaBubble.style.display = "none";
+      alphaBubbleTimer = null;
+    }, 220);
     try {
       appsAlphaIndex.releasePointerCapture(e.pointerId);
     } catch {
@@ -2705,7 +2784,7 @@ function renderAppsGrid(): void {
   );
 
   launcherAppCount.textContent =
-    allApps.length > 0 ? `共 ${filtered.length} 个应用` : "等待同步应用…";
+    allApps.length > 0 ? `${filtered.length} 个应用` : "等待同步应用…";
 
   appsGrid.innerHTML = "";
   if (filtered.length === 0) {
@@ -2775,7 +2854,7 @@ function renderAppsGrid(): void {
         }
       });
 
-      // 450ms long-press pins/unpins without firing launch click on finger up
+      // 450ms long-press pins to Dock without firing launch click on finger up
       let lpTimer: number | null = null;
       let lpFired = false;
       let startX = 0;
@@ -2797,14 +2876,26 @@ function renderAppsGrid(): void {
         lpTimer = window.setTimeout(() => {
           lpTimer = null;
           lpFired = true;
-          togglePinApp(app.packageName, app.name);
+          if (app.packageName === HOME_SCREEN_TARGET) {
+            showToast("手机主屏镜像无需固定到 Dock", "info");
+          } else if (!pinnedPackages.includes(app.packageName)) {
+            pinnedPackages.push(app.packageName);
+            saveDockPrefs();
+            renderSidebarPinned();
+            if (castView.style.display !== "none" && carView === "launcher") {
+              renderAppsGrid();
+            }
+            showToast(`已将「${app.name}」固定到左侧 Dock`, "success");
+          } else {
+            showToast(`「${app.name}」已在左侧 Dock 固定栏`, "info");
+          }
         }, 450);
       });
       tile.addEventListener("pointermove", (e) => {
         if (lpTimer !== null) {
           if (
-            Math.abs(e.clientX - startX) > 10 ||
-            Math.abs(e.clientY - startY) > 10
+            Math.abs(e.clientX - startX) > 8 ||
+            Math.abs(e.clientY - startY) > 8
           ) {
             cancelLp();
           }
@@ -3000,19 +3091,21 @@ function bindUI(): void {
     if (dockUnpinMode) {
       setDockUnpinMode(false);
     }
-    if (carView === "launcher") {
-      if (slots.some((s) => s.isPlaying)) {
-        setCarView("stage");
-      } else {
-        showToast("请点击下方任意应用启动虚拟屏", "info");
-      }
-    } else {
-      setCarView("launcher");
-    }
+    setCarView(carView === "launcher" ? "stage" : "launcher");
+  });
+
+  btnStageOpenLauncher.addEventListener("click", () => {
+    setCarView("launcher");
   });
 
   btnDockUnpinDone.addEventListener("click", () => {
     setDockUnpinMode(false);
+  });
+
+  document.addEventListener("pointerdown", (e) => {
+    if (dockUnpinMode && !sidebar.contains(e.target as Node)) {
+      setDockUnpinMode(false);
+    }
   });
 
   btnExitSlotFull.addEventListener("click", () => {

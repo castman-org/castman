@@ -162,8 +162,10 @@
             <div class="standby-primary-actions">
               <button class="standby-cast-cta" id="btn-standby-start-cast" type="button">开始 NIO Cast 投屏</button>
               <button class="standby-sec-btn" id="btn-standby-diag" type="button">网络诊断</button>
-              <button class="standby-sec-btn" id="btn-standby-activate-guide" type="button">激活指引</button>
-              <button class="standby-sec-btn" id="btn-standby-download" type="button">下载 App</button>
+            </div>
+            <div class="standby-quiet-links">
+              <button class="standby-quiet-btn" id="btn-standby-activate-guide" type="button">激活指引</button>
+              <button class="standby-quiet-btn" id="btn-standby-download" type="button">下载 App</button>
             </div>
           </div>
 
@@ -220,12 +222,12 @@
               <div class="alpha-bubble skin-surface-elevated" id="apps-alpha-bubble" style="display:none;">A</div>
             </div>
 
-            <div class="launcher-notif-strip" id="launcher-notif-strip" style="display:none;">
+            <div class="launcher-notif-strip" id="launcher-notif-strip">
               <div class="notif-strip-left">
                 <span class="notif-strip-tag">通知</span>
-                <button class="notif-strip-text" id="launcher-notif-text" type="button">暂无新通知</button>
+                <button class="notif-strip-text notif-strip-muted" id="launcher-notif-text" type="button">暂无新通知</button>
               </div>
-              <button class="notif-strip-all" id="btn-launcher-notif-all" type="button">全部 →</button>
+              <button class="notif-strip-all" id="btn-launcher-notif-all" type="button">全部 (0) →</button>
             </div>
           </div>
 
@@ -234,6 +236,16 @@
             <div class="stage-focus-banner skin-surface" id="stage-focus-banner" style="display:none;">
               <span id="stage-focus-text">全屏焦点模式</span>
               <button class="stage-focus-exit" id="btn-exit-slot-full" type="button">退出全屏恢复多屏</button>
+            </div>
+            <div class="stage-empty-card skin-surface" id="stage-empty-card" style="display:none;">
+              <div class="stage-empty-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>
+              </div>
+              <div class="stage-empty-copy">
+                <h3>多屏桌面空闲</h3>
+                <p>点击左上角图标或从左侧 Dock 选择应用打开独立虚拟屏</p>
+              </div>
+              <button class="cedar-btn-primary" id="btn-stage-open-launcher" type="button">打开 App Launcher</button>
             </div>
             <div class="slots-stage" id="slots-stage">
               <div class="slots-wrapper" id="slots-wrapper">
@@ -482,7 +494,9 @@
     <div class="modal-card">
       <div class="modal-header">
         <h2>激活手机虚拟屏权限（无线调试 / WebUSB ADB）</h2>
-        <button class="modal-close" data-close="webusb-modal">✕</button>
+        <button class="modal-close" data-close="webusb-modal" type="button" aria-label="关闭">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
       </div>
       <div class="activate-body">
         <div class="activate-option">
@@ -513,7 +527,9 @@
     <div class="modal-card modal-download">
       <div class="modal-header">
         <h2>下载 NIO Cast Android 手机端</h2>
-        <button class="modal-close" data-close="download-modal">✕</button>
+        <button class="modal-close" data-close="download-modal" type="button" aria-label="关闭">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
       </div>
       <div class="download-body">
         <div class="download-grid">
@@ -564,7 +580,9 @@
     <div class="modal-card modal-manual">
       <div class="modal-header">
         <h2>NIO Cast 用户手册与 App 激活指南</h2>
-        <button class="modal-close" data-close="manual-modal">✕</button>
+        <button class="modal-close" data-close="manual-modal" type="button" aria-label="关闭">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
       </div>
       <div class="manual-tabs" role="tablist">
         <button class="manual-tab active" data-manual-tab="quickstart" type="button">快速上手</button>
