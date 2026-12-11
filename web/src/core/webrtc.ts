@@ -49,11 +49,12 @@ const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const LAST_CONNECTED_LOCAL_IP_KEY = "niocast.lastLocalIp";
 export const TCP_CANDIDATE_FALLBACK_DELAY_MS = 1_500;
 export const FAST_ICE_REROLL_MS = 2_800;
-export const MAX_FAST_ICE_REROLLS = 3;
+export const MAX_FAST_ICE_REROLLS = 6;
 export const NIO_TARGET_UDP_PORT_MIN = 60_000;
 export const NIO_TARGET_UDP_PORT_MAX = 60_050;
-const NIO_PREROLL_BATCH_SIZE = 6;
-const NIO_PREROLL_MAX_BATCHES = 20;
+export const NIO_PREROLL_BATCH_SIZE = 8;
+export const NIO_PREROLL_MAX_BATCHES = 50;
+export const NIO_PREROLL_MAX_DURATION_MS = 2_800;
 const NIO_PREROLL_PROBE_TIMEOUT_MS = 150;
 
 export function isNioCarBrowser(): boolean {
@@ -1340,6 +1341,7 @@ export class WebRtcManager {
       }
     };
 
+    let batchesRun = 0;
     for (let batch = 1; batch <= NIO_PREROLL_MAX_BATCHES; batch++) {
       if (this.isClosing || this.negotiation !== attempt) {
         if (fallback) {
@@ -1347,13 +1349,18 @@ export class WebRtcManager {
         }
         return null;
       }
+      batchesRun = batch;
       const results = await Promise.all(
         Array.from({ length: NIO_PREROLL_BATCH_SIZE }, () => probeOne()),
       );
       const winner = results.find((r) => r?.hit !== null) ?? null;
+      const stopAfterBatch =
+        !winner &&
+        (batch === NIO_PREROLL_MAX_BATCHES ||
+          Date.now() - startedAt >= NIO_PREROLL_MAX_DURATION_MS);
       for (const r of results) {
         if (!r || r === winner) continue;
-        if (!winner && batch === NIO_PREROLL_MAX_BATCHES && !fallback) {
+        if (stopAfterBatch && !fallback) {
           fallback = { pc: r.pc, localCandidates: r.localCandidates };
         } else {
           try { r.pc.close(); } catch { /* ignore */ }
@@ -1371,10 +1378,13 @@ export class WebRtcManager {
         });
         return { pc: winner.pc, localCandidates: winner.localCandidates };
       }
+      if (stopAfterBatch) {
+        break;
+      }
     }
 
     webDiagLog.warn("ICE", "NIO pre-roll missed target range, using fallback PC", {
-      batches: NIO_PREROLL_MAX_BATCHES,
+      batches: batchesRun,
       elapsedMs: Date.now() - startedAt,
     });
     return fallback;

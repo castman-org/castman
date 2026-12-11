@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { NetworkMismatchPayload, SignalingMessage } from "@niocast/shared";
-import { WebRtcManager, type WebRtcCallbacks } from "../src/core/webrtc.ts";
+import {
+  MAX_FAST_ICE_REROLLS,
+  NIO_PREROLL_BATCH_SIZE,
+  NIO_PREROLL_MAX_BATCHES,
+  NIO_PREROLL_MAX_DURATION_MS,
+  WebRtcManager,
+  type WebRtcCallbacks,
+} from "../src/core/webrtc.ts";
 import { MAX_INITIAL_CONNECT_RETRIES } from "../src/core/connectionPolicy.ts";
 import type { SignalingClient } from "../src/core/signaling.ts";
 
@@ -279,4 +286,49 @@ test("connect watchdog retries once when no offer arrives then stops cleanly wit
       assert.equal(h.timers.size, 0);
     }
   }
+});
+
+test("NIO UDP pre-roll and fast ICE re-roll limits match widened budget and stop cleanly after re-roll failure", async (t) => {
+  assert.equal(MAX_FAST_ICE_REROLLS, 6);
+  assert.equal(NIO_PREROLL_BATCH_SIZE, 8);
+  assert.equal(NIO_PREROLL_MAX_BATCHES, 50);
+  assert.equal(NIO_PREROLL_MAX_DURATION_MS, 2_800);
+
+  const h = setup(t);
+  const firstNegId = h.start();
+  await h.manager.handleSignal({ ...offer, negotiationId: firstNegId });
+  const peer1 = h.peers[0];
+
+  h.setMockStats(new Map([
+    ["pair-1", { type: "candidate-pair", requestsSent: 4, responsesReceived: 0, requestsReceived: 0 }],
+  ]));
+  peer1.onicecandidate?.({
+    candidate: {
+      candidate: "candidate:1 1 udp 2122260223 192.168.205.116 41960 typ host",
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+    } as RTCIceCandidate,
+  });
+
+  const rerollEntry = [...h.timers.entries()].find(([, entry]) => entry.delay === 2800);
+  assert.ok(rerollEntry);
+  rerollEntry[1].callback();
+  h.timers.delete(rerollEntry[0]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(h.retries.length, 1);
+  assert.equal(h.retries[0].maxAttempts, MAX_FAST_ICE_REROLLS);
+
+  const secondNeg = h.sent.filter(
+    (m): m is Extract<SignalingMessage, { type: "command" }> =>
+      m.type === "command" && m.cmdType === "session.negotiate",
+  ).at(-1)!;
+  await h.manager.handleSignal({ ...offer, negotiationId: secondNeg.negotiationId });
+  const peer2 = h.peers.at(-1)!;
+  peer2.connectionState = "failed";
+  peer2.iceConnectionState = "failed";
+  peer2.oniceconnectionstatechange?.();
+
+  assert.equal(h.mismatches.length, 1);
+  assert.equal(h.timers.size, 0);
 });
