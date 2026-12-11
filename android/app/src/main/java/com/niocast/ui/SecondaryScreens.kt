@@ -72,6 +72,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -96,65 +97,123 @@ import kotlinx.coroutines.withContext
 internal fun CompactUpdateBanner(
     updateState: UpdateState,
     onOpenVersion: () -> Unit,
+    onStartDownload: (AppReleaseInfo) -> Unit,
     onInstallNow: () -> Unit,
 ) {
     when (updateState) {
         is UpdateState.UpdateAvailable -> {
+            val rel = updateState.release
+            val containerColor = if (updateState.mandatory) {
+                MaterialTheme.colorScheme.errorContainer
+            } else {
+                MaterialTheme.colorScheme.secondaryContainer
+            }
+            val contentColor = if (updateState.mandatory) {
+                MaterialTheme.colorScheme.onErrorContainer
+            } else {
+                MaterialTheme.colorScheme.onSecondaryContainer
+            }
+            val ctaContainer = if (updateState.mandatory) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.primary
+            }
+            val ctaContent = if (updateState.mandatory) {
+                MaterialTheme.colorScheme.onError
+            } else {
+                MaterialTheme.colorScheme.onPrimary
+            }
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .clickable(onClick = onOpenVersion),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                shape = RoundedCornerShape(20.dp),
+                color = containerColor,
+                contentColor = contentColor,
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = if (updateState.mandatory) {
-                            "发现重要更新 v${updateState.release.versionName}，点击查看更新"
-                        } else {
-                            "发现新版本 v${updateState.release.versionName}，点击查看更新"
-                        },
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
+                    Column(
                         modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (updateState.cachedApkReady) "安装 →" else "详情 →",
-                        fontSize = 12.sp,
-                    )
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = if (updateState.mandatory) {
+                                "发现重要更新 v${rel.versionName}"
+                            } else {
+                                "发现新版本 v${rel.versionName}"
+                            },
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        val sizeSuffix = if (rel.size > 0L) {
+                            " · ${AppUpdatePolicy.formatBytes(rel.size)}"
+                        } else {
+                            ""
+                        }
+                        val subtitle = if (rel.releaseNotes.isNotBlank()) {
+                            rel.releaseNotes
+                        } else {
+                            "当前 v${BuildConfig.VERSION_NAME} → 最新 v${rel.versionName}$sizeSuffix"
+                        }
+                        Text(
+                            text = subtitle,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = contentColor.copy(alpha = 0.8f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { onStartDownload(rel) },
+                        shape = CircleShape,
+                        color = ctaContainer,
+                        contentColor = ctaContent,
+                    ) {
+                        Text(
+                            text = if (updateState.cachedApkReady) "立即安装" else "立即更新",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
         }
 
         is UpdateState.Downloading -> {
+            val rel = updateState.release
             val fraction = AppUpdatePolicy.computeProgressFraction(
                 updateState.downloadedBytes,
                 updateState.totalBytes,
             )
+            val pctText = fraction?.let { " ${(it * 100).toInt()}%" }.orEmpty()
+            val speedText = AppUpdatePolicy.formatSpeed(updateState.speedBytesPerSec)
+                .takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .clickable(onClick = onOpenVersion),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer,
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = "正在下载 v${updateState.release.versionName}…",
+                        text = "正在下载 v${rel.versionName}$pctText$speedText",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                     )
@@ -167,29 +226,60 @@ internal fun CompactUpdateBanner(
             }
         }
 
-        is UpdateState.ReadyToInstall -> {
+        is UpdateState.Verifying -> {
+            val rel = updateState.release
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .clickable(onClick = onOpenVersion),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "正在校验 v${rel.versionName} 安装包…",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+
+        is UpdateState.ReadyToInstall -> {
+            val rel = updateState.release
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable(onClick = onOpenVersion),
+                shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer,
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "v${updateState.release.versionName} 安装包已就绪",
+                        text = if (updateState.needsPermission) {
+                            "v${rel.versionName} 已就绪，需授权安装"
+                        } else {
+                            "v${rel.versionName} 安装包已就绪"
+                        },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f),
                     )
+                    Spacer(Modifier.width(8.dp))
                     Surface(
                         modifier = Modifier
                             .clip(CircleShape)
@@ -199,11 +289,60 @@ internal fun CompactUpdateBanner(
                         contentColor = MaterialTheme.colorScheme.onPrimary,
                     ) {
                         Text(
-                            text = "立即安装",
+                            text = if (updateState.needsPermission) "去授权" else "立即安装",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
+                    }
+                }
+            }
+        }
+
+        is UpdateState.Error -> {
+            val rel = updateState.release
+            if (rel != null) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable(onClick = onOpenVersion),
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = updateState.message,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (updateState.canRetryDownload) {
+                            Surface(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { onStartDownload(rel) },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ) {
+                                Text(
+                                    text = "重试",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }

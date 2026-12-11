@@ -86,6 +86,7 @@ import com.niocast.signaling.EdgeSignalingClient
 import com.niocast.signaling.PairedCarInfo
 import com.niocast.signaling.PairingStore
 import com.niocast.signaling.SignalingListener
+import com.niocast.update.AppReleaseInfo
 import com.niocast.update.AppUpdateManager
 import com.niocast.update.InstallLaunchResult
 import com.niocast.update.UpdateState
@@ -393,7 +394,7 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
 
     LaunchedEffect(Unit) {
         updateManager.cleanupObsoleteApksAsync()
-        updateManager.autoCheckIfNeeded(serverUrl, isCasting = serviceState.casting)
+        updateManager.autoCheckIfNeeded(serverUrl, isCasting = serviceState.casting, isColdLaunch = true)
         val initialPairing = pairingStore.loadPairing()
         persistedPairing = initialPairing
         if (initialPairing != null) {
@@ -404,6 +405,12 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                val currentServerUrl = pairingStore.getServerUrl(BuildConfig.DEFAULT_SERVER_URL)
+                updateManager.autoCheckIfNeeded(
+                    serverUrl = currentServerUrl,
+                    isCasting = NioCastSessionService.state.value.casting,
+                    isColdLaunch = false,
+                )
                 scope.launch {
                     val probed = withContext(Dispatchers.IO) { privilege.probeActivation() }
                     val wifi = withContext(Dispatchers.IO) { networkGuard.refresh() }
@@ -549,6 +556,10 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
                     statusTip = statusTip,
                     onOpenVersion = { navigateTo(NavRoute.Version) },
                     onOpenActivationGuide = { navigateTo(NavRoute.ActivationGuide) },
+                    onStartUpdateDownload = { release ->
+                        updateManager.dismissDialog()
+                        updateManager.startDownload(serverUrl, release)
+                    },
                     onInstallNow = { triggerInstallOrRequestPermission() },
                     onOneTapActivate = {
                         wirelessBusy = true
@@ -770,6 +781,7 @@ private fun HomeCockpitScreen(
     statusTip: String,
     onOpenVersion: () -> Unit,
     onOpenActivationGuide: () -> Unit,
+    onStartUpdateDownload: (AppReleaseInfo) -> Unit,
     onInstallNow: () -> Unit,
     onOneTapActivate: () -> Unit,
     onScanQr: () -> Unit,
@@ -801,6 +813,7 @@ private fun HomeCockpitScreen(
         CompactUpdateBanner(
             updateState = updateState,
             onOpenVersion = onOpenVersion,
+            onStartDownload = onStartUpdateDownload,
             onInstallNow = onInstallNow,
         )
 

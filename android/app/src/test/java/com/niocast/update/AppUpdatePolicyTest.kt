@@ -76,6 +76,7 @@ class AppUpdatePolicyTest {
         val base = "https://nio-cast.wnli.cc"
         val now = 10_000_000L
 
+        assertEquals(2 * 60 * 1000L, AppUpdatePolicy.AUTO_CHECK_COOLDOWN_MS)
         assertFalse(AppUpdatePolicy.shouldAutoCheck(false, base, 0L, now))
         assertFalse(AppUpdatePolicy.shouldAutoCheck(true, "", 0L, now))
         assertTrue(AppUpdatePolicy.shouldAutoCheck(true, base, 0L, now))
@@ -85,6 +86,33 @@ class AppUpdatePolicyTest {
                 serverBaseUrl = base,
                 lastCheckedAtMs = now - AppUpdatePolicy.AUTO_CHECK_COOLDOWN_MS + 1_000L,
                 nowMs = now,
+            ),
+        )
+        assertTrue(
+            AppUpdatePolicy.shouldAutoCheck(
+                autoCheckEnabled = true,
+                serverBaseUrl = base,
+                lastCheckedAtMs = now - AppUpdatePolicy.AUTO_CHECK_COOLDOWN_MS + 1_000L,
+                nowMs = now,
+                bypassCooldown = true,
+            ),
+        )
+        assertFalse(
+            AppUpdatePolicy.shouldAutoCheck(
+                autoCheckEnabled = false,
+                serverBaseUrl = base,
+                lastCheckedAtMs = now - 1_000L,
+                nowMs = now,
+                bypassCooldown = true,
+            ),
+        )
+        assertFalse(
+            AppUpdatePolicy.shouldAutoCheck(
+                autoCheckEnabled = true,
+                serverBaseUrl = "",
+                lastCheckedAtMs = now - 1_000L,
+                nowMs = now,
+                bypassCooldown = true,
             ),
         )
         assertTrue(

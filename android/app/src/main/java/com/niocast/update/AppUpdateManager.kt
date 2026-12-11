@@ -103,7 +103,7 @@ class AppUpdateManager private constructor(context: Context) {
     private var activeCall: Call? = null
 
     @Volatile
-    private var autoCheckedThisProcess: Boolean = false
+    private var hasCompletedAutoCheckThisProcess: Boolean = false
 
     @Volatile
     private var lastServerUrl: String = BuildConfig.DEFAULT_SERVER_URL
@@ -170,19 +170,24 @@ class AppUpdateManager private constructor(context: Context) {
     }
 
     /**
-     * Performs a silent startup update check once per process if enabled and past the cooldown window.
+     * Performs a silent startup/resume update check if enabled and past the cooldown window
+     * (or bypassing cooldown on cold launch / before the first successful check completes).
      */
-    fun autoCheckIfNeeded(serverUrl: String, isCasting: Boolean) {
-        if (autoCheckedThisProcess) return
+    fun autoCheckIfNeeded(
+        serverUrl: String,
+        isCasting: Boolean,
+        isColdLaunch: Boolean = false,
+    ) {
         val effectiveUrl = serverUrl.ifBlank { BuildConfig.DEFAULT_SERVER_URL }
+        val bypassCooldown = isColdLaunch || !hasCompletedAutoCheckThisProcess
         val shouldRun = AppUpdatePolicy.shouldAutoCheck(
             autoCheckEnabled = _autoCheckEnabled.value,
             serverBaseUrl = effectiveUrl,
             lastCheckedAtMs = prefs.getLong(KEY_LAST_CHECK_MS, 0L),
             nowMs = System.currentTimeMillis(),
+            bypassCooldown = bypassCooldown,
         )
         if (!shouldRun) return
-        autoCheckedThisProcess = true
         checkForUpdates(effectiveUrl, manual = false, isCasting = isCasting)
     }
 
@@ -194,9 +199,12 @@ class AppUpdateManager private constructor(context: Context) {
         if (current is UpdateState.Downloading || current is UpdateState.Verifying) {
             return
         }
+        if (!manual && (current is UpdateState.Checking || current is UpdateState.ReadyToInstall)) {
+            return
+        }
 
         val effectiveUrl = serverUrl.trim().ifBlank { BuildConfig.DEFAULT_SERVER_URL }
-        val apiUrl = AppUpdatePolicy.resolveApiLatestUrl(effectiveUrl, forceFresh = manual)
+        val apiUrl = AppUpdatePolicy.resolveApiLatestUrl(effectiveUrl, forceFresh = true)
         if (apiUrl == null) {
             if (manual) {
                 _state.value = UpdateState.Error("请先在上方填写有效的 Cloudflare Worker 服务地址（https://...）")
@@ -204,17 +212,18 @@ class AppUpdateManager private constructor(context: Context) {
             return
         }
 
+        val priorState = current
         lastServerUrl = effectiveUrl
         checkJob?.cancel()
         checkJob = scope.launch {
-            _state.value = UpdateState.Checking(manual = manual)
+            if (manual || priorState !is UpdateState.UpdateAvailable) {
+                _state.value = UpdateState.Checking(manual = manual)
+            }
             try {
                 val reqBuilder = Request.Builder()
                     .url(apiUrl)
                     .header("Accept", "application/json")
-                if (manual) {
-                    reqBuilder.cacheControl(CacheControl.FORCE_NETWORK)
-                }
+                    .cacheControl(CacheControl.FORCE_NETWORK)
 
                 val release = http.newCall(reqBuilder.build()).execute().use { resp ->
                     if (!resp.isSuccessful) {
@@ -226,6 +235,7 @@ class AppUpdateManager private constructor(context: Context) {
 
                 val nowMs = System.currentTimeMillis()
                 prefs.edit().putLong(KEY_LAST_CHECK_MS, nowMs).apply()
+                hasCompletedAutoCheckThisProcess = true
 
                 if (release == null) {
                     _state.value = if (manual) {
@@ -262,7 +272,13 @@ class AppUpdateManager private constructor(context: Context) {
 
                     is UpdateAvailability.Available -> {
                         val cachedFile = findVerifiedCachedApk(evaluation.release)
-                        val showDialog = manual || (!evaluation.skipped && !isCasting)
+                        val sameExistingVersion = priorState is UpdateState.UpdateAvailable &&
+                            priorState.release.versionCode == evaluation.release.versionCode
+                        val showDialog = when {
+                            manual -> true
+                            sameExistingVersion -> priorState.showDialog
+                            else -> !evaluation.skipped && !isCasting
+                        }
                         _state.value = UpdateState.UpdateAvailable(
                             release = evaluation.release,
                             mandatory = evaluation.mandatory,
@@ -275,10 +291,10 @@ class AppUpdateManager private constructor(context: Context) {
                 throw e
             } catch (t: Throwable) {
                 Log.w(TAG, "Update check failed (manual=$manual): ${t.message}")
-                _state.value = if (manual) {
-                    UpdateState.Error("检查更新失败：${readableError(t)}")
-                } else {
-                    UpdateState.Idle
+                _state.value = when {
+                    manual -> UpdateState.Error("检查更新失败：${readableError(t)}")
+                    priorState is UpdateState.UpdateAvailable -> priorState
+                    else -> UpdateState.Idle
                 }
             }
         }

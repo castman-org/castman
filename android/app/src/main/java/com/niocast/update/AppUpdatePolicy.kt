@@ -13,7 +13,7 @@ import java.util.Locale
  */
 object AppUpdatePolicy {
 
-    const val AUTO_CHECK_COOLDOWN_MS = 30 * 60 * 1000L
+    const val AUTO_CHECK_COOLDOWN_MS = 2 * 60 * 1000L
 
     private val CONTENT_RANGE_RE = Regex(
         "^bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)$",
@@ -72,9 +72,11 @@ object AppUpdatePolicy {
         lastCheckedAtMs: Long,
         nowMs: Long,
         cooldownMs: Long = AUTO_CHECK_COOLDOWN_MS,
+        bypassCooldown: Boolean = false,
     ): Boolean {
         if (!autoCheckEnabled) return false
         if (normalizeBaseUrl(serverBaseUrl) == null) return false
+        if (bypassCooldown) return true
         if (lastCheckedAtMs <= 0L) return true
         if (nowMs < lastCheckedAtMs) return true
         return (nowMs - lastCheckedAtMs) >= cooldownMs
