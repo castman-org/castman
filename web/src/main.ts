@@ -2047,7 +2047,7 @@ function updatePhoneStatusCard(): void {
     btnStartCast.disabled = false;
   } else {
     phoneStatusDesc.textContent =
-      `手机尚未激活权限（请在手机 App 内点击「无线调试配对」纯本地激活，或打开右上角控制中心使用 WebUSB / 手册）。${wifiHint}${updateHint}`;
+      `手机尚未激活权限（请在手机 App 首页点击「立即自动激活（图文向导）」纯本地激活，或打开本页「激活指引 / 使用手册」使用 WebUSB 激活）。${wifiHint}${updateHint}`;
     btnStartCast.disabled = false;
   }
   setConnectionIndicator("online", `${model} 在线`);
@@ -3082,6 +3082,9 @@ function switchManualTab(tabKey: string): void {
   document.querySelectorAll<HTMLElement>(".manual-panel").forEach((panel) => {
     panel.classList.toggle("active", panel.dataset.manualPanel === tabKey);
   });
+  document
+    .querySelector<HTMLElement>("#manual-modal .manual-body")
+    ?.scrollTo({ top: 0 });
 }
 
 function openManualModal(tabKey = "quickstart"): void {
@@ -3368,7 +3371,7 @@ function bindUI(): void {
   });
 
   $<HTMLButtonElement>("btn-hero-manual").addEventListener("click", () => {
-    openManualModal("wireless");
+    openManualModal("quickstart");
   });
 
   $<HTMLButtonElement>("btn-download-to-manual").addEventListener("click", () => {

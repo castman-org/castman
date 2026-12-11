@@ -96,14 +96,14 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-test("manual modal preserves all 5 tab/panel pairs, button IDs, and valid jump targets", () => {
+test("manual modal preserves all 6 tab/panel pairs, button IDs, and valid jump targets", () => {
   const manualHtml = extractManualModalSlice(indexHtml);
 
   const tabMatches = [...manualHtml.matchAll(/data-manual-tab="([^"]+)"/g)].map((m) => m[1]);
   const panelMatches = [...manualHtml.matchAll(/data-manual-panel="([^"]+)"/g)].map((m) => m[1]);
 
-  assert.deepEqual(tabMatches, ["quickstart", "wireless", "webusb", "brands", "faq"]);
-  assert.deepEqual(panelMatches, ["quickstart", "wireless", "webusb", "brands", "faq"]);
+  assert.deepEqual(tabMatches, ["quickstart", "cockpit", "wireless", "webusb", "brands", "faq"]);
+  assert.deepEqual(panelMatches, ["quickstart", "cockpit", "wireless", "webusb", "brands", "faq"]);
 
   for (const preservedId of [
     "btn-manual-open-download",
@@ -118,7 +118,8 @@ test("manual modal preserves all 5 tab/panel pairs, button IDs, and valid jump t
 
   const validTabs = new Set(tabMatches);
   const jumpTargets = [...indexHtml.matchAll(/data-jump-manual="([^"]+)"/g)].map((m) => m[1]);
-  assert.ok(jumpTargets.length >= 2, "Expected cross-tab jump links including brands");
+  assert.ok(jumpTargets.length >= 3, "Expected cross-tab jump links including cockpit and brands");
+  assert.ok(jumpTargets.includes("cockpit"), "Expected jump link to cockpit tab");
   assert.ok(jumpTargets.includes("brands"), "Expected quickstart jump link to brands tab");
   for (const target of jumpTargets) {
     assert.ok(validTabs.has(target), `Invalid data-jump-manual target: ${target}`);
@@ -378,6 +379,41 @@ test("all user-facing modals and README strictly match implemented activation fl
         `${surfaceName} must not reference unimplemented activation mechanism: ${name}`,
       );
     }
+  }
+});
+
+test("manual modal documents current cockpit & MD3 UI flows and drops retired legacy paths", () => {
+  const manualHtml = extractManualModalSlice(indexHtml);
+
+  const requiredCurrentPhrases = [
+    "控制中心",
+    "App Launcher",
+    "沉浸全屏",
+    "手机通知中心",
+    "驾驶免打扰",
+    "立即自动激活（图文向导）",
+    "扫码配对车机",
+    "一键重新激活",
+    "接管到当前屏幕",
+  ];
+  for (const phrase of requiredCurrentPhrases) {
+    assert.ok(manualHtml.includes(phrase), `#manual-modal missing current UI term: ${phrase}`);
+  }
+
+  const retiredLegacyPhrases = [
+    "左侧「激活」",
+    "左侧「网络",
+    "🔊 输出: 车机网页",
+    "📱 输出: 手机/蓝牙",
+    "1. 虚拟屏与反控权限状态",
+    "固定房间号书签",
+  ];
+  for (const legacyPhrase of retiredLegacyPhrases) {
+    assert.equal(
+      manualHtml.includes(legacyPhrase),
+      false,
+      `#manual-modal should not retain retired legacy UI phrase: ${legacyPhrase}`,
+    );
   }
 });
 

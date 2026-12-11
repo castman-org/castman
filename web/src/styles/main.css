@@ -3365,7 +3365,7 @@ input[type="password"]:focus {
   background: var(--skin-surface-subtle);
   color: var(--skin-text-muted);
   border-radius: 999px;
-  padding: 6px 14px;
+  padding: 6px 12px;
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
@@ -3500,7 +3500,8 @@ input[type="password"]:focus {
 .manual-callout code,
 .faq-item code,
 .brand-card code,
-.compat-table code {
+.compat-table code,
+.cockpit-guide-card code {
   background: var(--skin-accent-subtle);
   color: var(--skin-accent);
   padding: 1px 6px;
@@ -3583,6 +3584,47 @@ input[type="password"]:focus {
   font-size: 12.5px;
   color: var(--skin-text-muted);
   line-height: 1.6;
+}
+
+.cockpit-guide-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 640px) {
+  .cockpit-guide-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cockpit-guide-card {
+  padding: 13px 14px;
+  border-radius: 14px;
+  background: var(--skin-surface-subtle);
+  border: 1px solid var(--skin-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cockpit-guide-card h3 {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--skin-accent);
+}
+
+.cockpit-guide-card ul {
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cockpit-guide-card li {
+  font-size: 12.5px;
+  color: var(--skin-text-muted);
+  line-height: 1.55;
 }
 
 /* Mainstream Android Device Support Matrix & Badges (Dual-Theme WCAG AA) */
