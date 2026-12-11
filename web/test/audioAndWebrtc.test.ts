@@ -12,6 +12,7 @@ import {
   filterHotspotSdp,
   isAllowedHotspotHostCandidate,
   isMdnsLocalAddress,
+  isNioTargetUdpPort,
   rankLocalHostCandidate,
   WebRtcManager,
   isIpv4,
@@ -186,5 +187,16 @@ test("rankLocalHostCandidate prioritizes cached local IP, same-subnet UDP, other
       "udp:abcdef12-3456.local",
       "tcp:172.20.41.14",
     ],
+  );
+
+  // NIO allowed UDP port range (60000-60050) always takes absolute top priority
+  assert.equal(isNioTargetUdpPort(60033), true);
+  assert.equal(isNioTargetUdpPort(60035), true);
+  assert.equal(isNioTargetUdpPort(59999), false);
+  assert.equal(isNioTargetUdpPort(60267), false);
+  const nioHit = "candidate:9 1 udp 2122260223 172.20.11.14 60035 typ host";
+  assert.ok(
+    rankLocalHostCandidate(nioHit, "192.168.205.116", "192.168.205.58", 24) <
+      rankLocalHostCandidate(candidates[2], "192.168.205.116", "192.168.205.58", 24),
   );
 });

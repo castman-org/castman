@@ -49,6 +49,22 @@ const LAST_CONNECTED_LOCAL_IP_KEY = "niocast.lastLocalIp";
 export const TCP_CANDIDATE_FALLBACK_DELAY_MS = 1_500;
 export const FAST_ICE_REROLL_MS = 2_800;
 export const MAX_FAST_ICE_REROLLS = 10;
+export const NIO_TARGET_UDP_PORT_MIN = 60_000;
+export const NIO_TARGET_UDP_PORT_MAX = 60_050;
+const NIO_PREROLL_BATCH_SIZE = 6;
+const NIO_PREROLL_MAX_BATCHES = 20;
+const NIO_PREROLL_PROBE_TIMEOUT_MS = 150;
+
+export function isNioCarBrowser(): boolean {
+  return (
+    typeof navigator !== "undefined" &&
+    /NioBrowser/i.test(navigator.userAgent || "")
+  );
+}
+
+export function isNioTargetUdpPort(port: number): boolean {
+  return port >= NIO_TARGET_UDP_PORT_MIN && port <= NIO_TARGET_UDP_PORT_MAX;
+}
 
 function readLastConnectedLocalIp(): string | null {
   try {
@@ -84,6 +100,9 @@ export function rankLocalHostCandidate(
   const parsed = parseIceCandidateLine(candidateStr);
   if (!parsed || parsed.type !== "host") return 99;
   const protoPenalty = parsed.protocol === "tcp" ? 10 : 0;
+  if (parsed.protocol === "udp" && isIpv4(parsed.address) && isNioTargetUdpPort(parsed.port)) {
+    return -1;
+  }
   if (preferredLocalIp && parsed.address === preferredLocalIp) {
     return protoPenalty + 0;
   }
@@ -1010,13 +1029,40 @@ export class WebRtcManager {
     this.lastEffectiveState = "connecting";
 
     // Zero-TURN / Zero-STUN pure hotspot LAN PeerConnection
-    const pc = new RTCPeerConnection({
-      iceServers: [],
-      bundlePolicy: "max-bundle",
-      rtcpMuxPolicy: "require",
-      iceTransportPolicy: "all",
-      iceCandidatePoolSize: 4,
-    });
+    let pc: RTCPeerConnection;
+    let preRolled = false;
+    let preRolledCandidates: RTCIceCandidate[] = [];
+
+    if (isNioCarBrowser()) {
+      const hunted = await this.preRollNioPeerConnection(remoteSdp, attempt);
+      if (this.isClosing || this.negotiation !== attempt) {
+        if (hunted) {
+          try { hunted.pc.close(); } catch { /* ignore */ }
+        }
+        return;
+      }
+      if (hunted) {
+        pc = hunted.pc;
+        preRolled = true;
+        preRolledCandidates = hunted.localCandidates;
+      } else {
+        pc = new RTCPeerConnection({
+          iceServers: [],
+          bundlePolicy: "max-bundle",
+          rtcpMuxPolicy: "require",
+          iceTransportPolicy: "all",
+          iceCandidatePoolSize: 4,
+        });
+      }
+    } else {
+      pc = new RTCPeerConnection({
+        iceServers: [],
+        bundlePolicy: "max-bundle",
+        rtcpMuxPolicy: "require",
+        iceTransportPolicy: "all",
+        iceCandidatePoolSize: 4,
+      });
+    }
     this.pc = pc;
     this.answerSent = false;
     this.channelsReadyEmitted = false;
@@ -1080,7 +1126,169 @@ export class WebRtcManager {
       webDiagLog.info("ICE", "gathering state", { state: pc.iceGatheringState });
     };
 
-    await this.answerOffer(pc, remoteSdp);
+    if (preRolled) {
+      await this.finalizePreRolledAnswer(pc, preRolledCandidates);
+    } else {
+      await this.answerOffer(pc, remoteSdp);
+    }
+  }
+
+  /**
+   * NIO car head units enforce an inbound UDP firewall allowlist around ports 60000-60050.
+   * Pre-roll small local RTCPeerConnection batches (~40ms each, zero signaling traffic) until
+   * a socket lands inside the allowed UDP port range, then discard all non-matching PCs.
+   */
+  private async preRollNioPeerConnection(
+    remoteSdp: string,
+    attempt: { id: string; offerReceived: boolean; numbered: boolean },
+  ): Promise<{ pc: RTCPeerConnection; localCandidates: RTCIceCandidate[] } | null> {
+    const startedAt = Date.now();
+    let fallback: { pc: RTCPeerConnection; localCandidates: RTCIceCandidate[] } | null = null;
+
+    const probeOne = async (): Promise<{
+      pc: RTCPeerConnection;
+      localCandidates: RTCIceCandidate[];
+      hit: { addr: string; port: number } | null;
+    } | null> => {
+      const pc = new RTCPeerConnection({
+        iceServers: [],
+        bundlePolicy: "max-bundle",
+        rtcpMuxPolicy: "require",
+        iceTransportPolicy: "all",
+        iceCandidatePoolSize: 0,
+      });
+      const localCandidates: RTCIceCandidate[] = [];
+      let hit: { addr: string; port: number } | null = null;
+
+      try {
+        await pc.setRemoteDescription({ type: "offer", sdp: remoteSdp });
+        const answer = await pc.createAnswer();
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve();
+          };
+          const timer = window.setTimeout(finish, NIO_PREROLL_PROBE_TIMEOUT_MS);
+          pc.onicecandidate = (ev) => {
+            if (!ev.candidate) {
+              finish();
+              return;
+            }
+            if (!isAllowedHotspotHostCandidate(ev.candidate.candidate)) return;
+            localCandidates.push(ev.candidate);
+            const parsed = parseIceCandidateLine(ev.candidate.candidate);
+            if (
+              parsed &&
+              parsed.protocol === "udp" &&
+              isIpv4(parsed.address) &&
+              isNioTargetUdpPort(parsed.port)
+            ) {
+              hit = { addr: parsed.address, port: parsed.port };
+              finish();
+            }
+          };
+          pc.onicegatheringstatechange = () => {
+            if (pc.iceGatheringState === "complete") finish();
+          };
+          void pc.setLocalDescription(answer).catch(() => finish());
+        });
+        return { pc, localCandidates, hit };
+      } catch {
+        try { pc.close(); } catch { /* ignore */ }
+        return null;
+      }
+    };
+
+    for (let batch = 1; batch <= NIO_PREROLL_MAX_BATCHES; batch++) {
+      if (this.isClosing || this.negotiation !== attempt) {
+        if (fallback) {
+          try { fallback.pc.close(); } catch { /* ignore */ }
+        }
+        return null;
+      }
+      const results = await Promise.all(
+        Array.from({ length: NIO_PREROLL_BATCH_SIZE }, () => probeOne()),
+      );
+      const winner = results.find((r) => r?.hit !== null) ?? null;
+      for (const r of results) {
+        if (!r || r === winner) continue;
+        if (!winner && batch === NIO_PREROLL_MAX_BATCHES && !fallback) {
+          fallback = { pc: r.pc, localCandidates: r.localCandidates };
+        } else {
+          try { r.pc.close(); } catch { /* ignore */ }
+        }
+      }
+      if (winner) {
+        if (fallback) {
+          try { fallback.pc.close(); } catch { /* ignore */ }
+        }
+        webDiagLog.info("ICE", "NIO pre-roll hit target UDP port", {
+          batch,
+          elapsedMs: Date.now() - startedAt,
+          addr: winner.hit!.addr,
+          port: winner.hit!.port,
+        });
+        return { pc: winner.pc, localCandidates: winner.localCandidates };
+      }
+    }
+
+    webDiagLog.warn("ICE", "NIO pre-roll missed target range, using fallback PC", {
+      batches: NIO_PREROLL_MAX_BATCHES,
+      elapsedMs: Date.now() - startedAt,
+    });
+    return fallback;
+  }
+
+  private async finalizePreRolledAnswer(
+    pc: RTCPeerConnection,
+    preRolledCandidates: RTCIceCandidate[],
+  ): Promise<void> {
+    const attempt = this.negotiation!;
+    const isCurrent = () => this.pc === pc && this.negotiation === attempt;
+    this.remoteDescriptionSet = true;
+
+    while (isCurrent() && this.pendingRemoteCandidates.length > 0) {
+      const cand = this.pendingRemoteCandidates.shift()!;
+      await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+    }
+
+    if (!isCurrent()) return;
+    if (!pc.localDescription?.sdp || !this.signaling.send({
+      type: "answer",
+      negotiationId: attempt.id,
+      sdp: filterHotspotSdp(pc.localDescription.sdp),
+    })) {
+      this.triggerFatalDisconnect("连接应答发送失败，请等待信令重连后重试");
+      return;
+    }
+    this.answerSent = true;
+    this.checkChannelsReady();
+
+    const allLocal = [...preRolledCandidates, ...this.pendingLocalCandidates];
+    this.pendingLocalCandidates = [];
+    if (allLocal.length > 1) {
+      allLocal.sort(
+        (a, b) =>
+          rankLocalHostCandidate(
+            a.candidate,
+            this.lastConnectedLocalIp,
+            this.phoneWifiIp,
+            this.phoneWifiPrefixLength,
+          ) -
+          rankLocalHostCandidate(
+            b.candidate,
+            this.lastConnectedLocalIp,
+            this.phoneWifiIp,
+            this.phoneWifiPrefixLength,
+          ),
+      );
+    }
+    for (const cand of allLocal) {
+      this.emitCandidate(cand);
+    }
   }
 
   private async answerOffer(pc: RTCPeerConnection, remoteSdp: string): Promise<void> {
