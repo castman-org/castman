@@ -2,6 +2,7 @@ package com.niocast.apps
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.util.Base64
@@ -10,6 +11,15 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 
 class AppCatalogManager(private val context: Context) {
+
+    companion object {
+        internal fun isExplicitLandscapeOrientation(screenOrientation: Int): Boolean {
+            return screenOrientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE ||
+                screenOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE ||
+                screenOrientation == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE ||
+                screenOrientation == ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
+        }
+    }
 
     fun listLaunchableApps(): JSONArray {
         val pm = context.packageManager
@@ -21,13 +31,15 @@ class AppCatalogManager(private val context: Context) {
         val result = JSONArray()
 
         for (ri in activities) {
-            val pkg = ri.activityInfo?.packageName ?: continue
+            val ai = ri.activityInfo ?: continue
+            val pkg = ai.packageName ?: continue
             if (pkg == context.packageName || !seen.add(pkg)) continue
             val label = ri.loadLabel(pm)?.toString() ?: pkg
             result.put(
                 JSONObject().apply {
                     put("name", label)
                     put("packageName", pkg)
+                    put("defaultLandscape", isExplicitLandscapeOrientation(ai.screenOrientation))
                 },
             )
         }

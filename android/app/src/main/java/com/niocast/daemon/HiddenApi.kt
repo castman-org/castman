@@ -939,6 +939,71 @@ object HiddenApi {
     fun getShellContext(packageName: String = "com.android.shell"): android.content.Context? =
         getSystemContext(packageName)
 
+    /**
+     * Best-effort UID 2000 grant for `CastNotificationListenerService` so users do not have to
+     * manually hunt through Restricted Settings / Special App Access after Wireless ADB activation.
+     */
+    fun allowNotificationListener(componentFlatName: String): Boolean {
+        return runCatching {
+            val proc = Runtime.getRuntime().exec(
+                arrayOf("cmd", "notification", "allow_listener", componentFlatName),
+            )
+            val code = proc.waitFor()
+            Log.i(TAG, "cmd notification allow_listener $componentFlatName -> exit=$code")
+            code == 0
+        }.getOrElse { t ->
+            Log.w(TAG, "allowNotificationListener failed: ${t.message}")
+            false
+        }
+    }
+
+    /**
+     * Queries the requested screen orientation of the foreground activity on [displayId] (> 0).
+     * Returns `true` for explicit landscape, `false` for explicit portrait, or `null` if unspecified.
+     */
+    fun queryTopActivityRequestedLandscape(displayId: Int): Boolean? {
+        if (displayId <= 0) return null
+        return runCatching {
+            val proc = Runtime.getRuntime().exec(arrayOf("dumpsys", "window", "displays"))
+            val out = proc.inputStream.bufferedReader().readText()
+            proc.waitFor()
+            parseRequestedLandscapeFromDumpsys(out, displayId)
+        }.getOrNull()
+    }
+
+    internal fun parseRequestedLandscapeFromDumpsys(dumpsysOutput: String, displayId: Int): Boolean? {
+        if (displayId <= 0 || dumpsysOutput.isBlank()) return null
+        val markers = listOf("Display: mDisplayId=$displayId", "Display #$displayId", "displayId=$displayId")
+        val startIdx = markers.mapNotNull { m ->
+            val idx = dumpsysOutput.indexOf(m)
+            if (idx >= 0) idx else null
+        }.minOrNull() ?: return null
+
+        val rest = dumpsysOutput.substring(startIdx)
+        val nextDisplayIdx = Regex("\\n\\s*Display(?:\\s*#|: mDisplayId=)\\d+")
+            .find(rest, startIndex = 1)?.range?.first ?: rest.length
+        val section = rest.substring(0, nextDisplayIdx)
+
+        val oriLine = section.lineSequence().firstOrNull { line ->
+            val trimmed = line.trim()
+            trimmed.contains("mLastOrientation=") ||
+                trimmed.contains("mOrientation=") ||
+                trimmed.contains("requestedOrientation=")
+        } ?: return null
+
+        return when {
+            oriLine.contains("SCREEN_ORIENTATION_LANDSCAPE") ||
+                oriLine.contains("SCREEN_ORIENTATION_SENSOR_LANDSCAPE") ||
+                oriLine.contains("SCREEN_ORIENTATION_REVERSE_LANDSCAPE") ||
+                oriLine.contains("SCREEN_ORIENTATION_USER_LANDSCAPE") -> true
+            oriLine.contains("SCREEN_ORIENTATION_PORTRAIT") ||
+                oriLine.contains("SCREEN_ORIENTATION_SENSOR_PORTRAIT") ||
+                oriLine.contains("SCREEN_ORIENTATION_REVERSE_PORTRAIT") ||
+                oriLine.contains("SCREEN_ORIENTATION_USER_PORTRAIT") -> false
+            else -> null
+        }
+    }
+
     private fun getSystemContext(packageName: String = "com.android.shell"): android.content.Context? {
         return try {
             val atClass = Class.forName("android.app.ActivityThread")

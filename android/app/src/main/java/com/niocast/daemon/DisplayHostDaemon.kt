@@ -290,6 +290,35 @@ internal class DaemonOutboundScheduler(
     }
 }
 
+internal class OrientationTransitionTracker {
+    private val lastObservedLandscape = ConcurrentHashMap<String, Boolean>()
+
+    fun recordAndDetectChange(
+        stageId: String,
+        requestedLandscape: Boolean?,
+        currentDisplayLandscape: Boolean,
+    ): Boolean? {
+        if (requestedLandscape == null) return null
+        val prev = lastObservedLandscape[stageId]
+        lastObservedLandscape[stageId] = requestedLandscape
+        if (prev == requestedLandscape) return null
+        if (requestedLandscape == currentDisplayLandscape) return null
+        return requestedLandscape
+    }
+
+    fun syncCurrentOrientation(stageId: String, landscape: Boolean) {
+        lastObservedLandscape[stageId] = landscape
+    }
+
+    fun clear(stageId: String) {
+        lastObservedLandscape.remove(stageId)
+    }
+
+    fun clearAll() {
+        lastObservedLandscape.clear()
+    }
+}
+
 /**
  * Privileged display host daemon executed under UID 2000 (shell) via:
  *   CLASSPATH=<apk> app_process / com.niocast.daemon.DisplayHostDaemon
@@ -299,6 +328,8 @@ object DisplayHostDaemon {
     private const val TAG = "DisplayHostDaemon"
     const val DAEMON_PORT = 39481
     private const val APP_PACKAGE_NAME = "com.niocast.cloud"
+    private const val NOTIFICATION_LISTENER_COMPONENT =
+        "$APP_PACKAGE_NAME/com.niocast.service.CastNotificationListenerService"
     private const val DEFAULT_BITRATE_BPS = 5_000_000
     private const val DEFAULT_MAX_FPS = 60
     private const val DISPLAY_ZERO_SIZE_CACHE_TTL_MS = 2_000L
@@ -311,6 +342,7 @@ object DisplayHostDaemon {
     )
 
     private val sessions = ConcurrentHashMap<String, VirtualDisplaySession>()
+    private val orientationTracker = OrientationTransitionTracker()
     private val touchDownTimes = ConcurrentHashMap<String, Long>()
     private val displaySizeCache = ConcurrentHashMap<Int, CachedDisplaySize>()
 
@@ -347,9 +379,10 @@ object DisplayHostDaemon {
         Looper.prepareMainLooper()
         Log.i(TAG, "Starting DisplayHostDaemon on 127.0.0.1:$DAEMON_PORT")
 
-        // Best-effort UID-2000 Doze whitelist for the companion app & shell daemon
+        // Best-effort UID-2000 Doze whitelist & notification listener auto-grant for the companion app
         runCatching { HiddenApi.addPowerSaveWhitelistApp(APP_PACKAGE_NAME) }
         runCatching { HiddenApi.addPowerSaveWhitelistApp("com.android.shell") }
+        runCatching { HiddenApi.allowNotificationListener(NOTIFICATION_LISTENER_COMPONENT) }
 
         val server = ServerSocket().apply {
             reuseAddress = true
@@ -380,6 +413,7 @@ object DisplayHostDaemon {
         Log.i(TAG, "Session service connected via loopback TCP")
         runCatching { HiddenApi.addPowerSaveWhitelistApp(APP_PACKAGE_NAME) }
         runCatching { HiddenApi.addPowerSaveWhitelistApp("com.android.shell") }
+        runCatching { HiddenApi.allowNotificationListener(NOTIFICATION_LISTENER_COMPONENT) }
         val shellWakeLock = runCatching {
             HiddenApi.acquireShellPartialWakeLock("niocast:daemon_wakelock")
         }.getOrNull()
@@ -443,6 +477,7 @@ object DisplayHostDaemon {
         // explicitly requested via NcCmd.AUDIO_OUTPUT { route: "car" }.
 
         val lastTelemetryMs = AtomicLong(SystemClock.elapsedRealtime())
+        val orientationCheckTick = AtomicLong(0L)
         val telemetryTask: ScheduledFuture<*> = telemetryExecutor.scheduleAtFixedRate({
             if (!clientAlive.get()) return@scheduleAtFixedRate
             try {
@@ -453,6 +488,10 @@ object DisplayHostDaemon {
                     LoopbackStreamType.DAEMON_TELEMETRY,
                     payload.toString().toByteArray(Charsets.UTF_8),
                 )
+                val tick = orientationCheckTick.incrementAndGet()
+                if (tick % 2L == 0L) {
+                    checkVirtualDisplayOrientations(scheduler)
+                }
             } catch (t: Throwable) {
                 Log.w(TAG, "telemetry emit failed: ${t.message}")
             }
@@ -486,6 +525,7 @@ object DisplayHostDaemon {
             cancelActiveGesture()
             sessions.values.forEach { it.stop() }
             sessions.clear()
+            orientationTracker.clearAll()
             displaySizeCache.clear()
             touchDownTimes.clear()
             HiddenApi.setPhysicalScreenPower(true)
@@ -567,6 +607,7 @@ object DisplayHostDaemon {
             NcCmd.SURFACE_CLOSE -> {
                 val stageId = cmd.optString("stageId")
                 val removed = sessions.remove(stageId)
+                orientationTracker.clear(stageId)
                 if (removed != null) {
                     invalidateDisplaySizeCache(removed.displayId)
                     scheduler.resetSlotState(removed.slotIndex)
@@ -628,6 +669,7 @@ object DisplayHostDaemon {
                 val stageId = cmd.optString("stageId", "stage-0")
                 val existing = sessions[stageId] ?: return
                 val landscape = cmd.optBoolean("landscape", false)
+                orientationTracker.syncCurrentOrientation(stageId, landscape)
                 val (curW, curH) = existing.getResolution()
                 val needSwap = (landscape && curW < curH) || (!landscape && curW > curH)
                 if (needSwap) {
@@ -764,6 +806,7 @@ object DisplayHostDaemon {
         scheduler: DaemonOutboundScheduler,
     ) {
         val slotIndex = NioCastProtocol.stageIdToSlotIndex(stageId)
+        orientationTracker.syncCurrentOrientation(stageId, width > height)
         val old = sessions.remove(stageId)
         if (old != null) {
             invalidateDisplaySizeCache(old.displayId)
@@ -787,6 +830,34 @@ object DisplayHostDaemon {
         sessions[stageId] = session
         session.start()
         invalidateDisplaySizeCache(session.displayId)
+    }
+
+    private fun checkVirtualDisplayOrientations(scheduler: DaemonOutboundScheduler) {
+        if (sessions.isEmpty()) return
+        for ((stageId, session) in sessions) {
+            if (session.packageName == NioCastProtocol.HOME_SCREEN_TARGET) continue
+            val dId = session.displayId
+            if (dId <= 0) continue
+            val requestedLandscape = HiddenApi.queryTopActivityRequestedLandscape(dId) ?: continue
+            val (w, h) = session.getResolution()
+            val changedTo = orientationTracker.recordAndDetectChange(
+                stageId = stageId,
+                requestedLandscape = requestedLandscape,
+                currentDisplayLandscape = w > h,
+            ) ?: continue
+            val event = JSONObject().apply {
+                put("cmd", NcCmd.SURFACE_ORIENTATION_CHANGED)
+                put("stageId", stageId)
+                put("packageName", session.packageName)
+                put("landscape", changedTo)
+                put("source", "app")
+            }
+            scheduler.enqueueControlOrTelemetry(
+                LoopbackStreamType.CONTROL_JSON,
+                event.toString().toByteArray(Charsets.UTF_8),
+            )
+            Log.i(TAG, "Emitted surface.orientationChanged [$stageId] pkg=${session.packageName} landscape=$changedTo")
+        }
     }
 
     private fun invalidateDisplaySizeCache(displayId: Int) {

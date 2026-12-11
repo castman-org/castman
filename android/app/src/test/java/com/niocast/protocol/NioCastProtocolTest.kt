@@ -195,5 +195,10 @@ class NioCastProtocolTest {
         assertEquals("stage-2", NioCastProtocol.slotIndexToStageId(2))
         assertTrue(NcCmd.STREAM_TELEMETRY == "stream.telemetry")
         assertTrue(NcCmd.DEVICE_SCREEN_POWER_ACK == "device.screenPowerAck")
+        assertEquals("surface.orientationChanged", NcCmd.SURFACE_ORIENTATION_CHANGED)
+        assertEquals("notification.post", NcCmd.NOTIFICATION_POST)
+        assertEquals("notification.remove", NcCmd.NOTIFICATION_REMOVE)
+        assertEquals("notification.list.req", NcCmd.NOTIFICATION_LIST_REQ)
+        assertEquals("notification.list.res", NcCmd.NOTIFICATION_LIST_RES)
     }
 }

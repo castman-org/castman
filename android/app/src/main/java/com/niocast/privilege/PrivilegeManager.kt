@@ -33,13 +33,20 @@ data class ActivationSnapshot(
     /**
      * Serializes to the frozen `DeviceReadinessPayload` schema in `shared/src/protocol.ts`.
      */
-    fun toDeviceReadinessJson(wifi: HotspotWifiSnapshot): JSONObject = JSONObject().apply {
+    fun toDeviceReadinessJson(
+        wifi: HotspotWifiSnapshot,
+        notificationAccessGranted: Boolean? = null,
+    ): JSONObject = JSONObject().apply {
         put("readyState", activeStatus)
         put("activationMode", method.wireValue)
         put("brand", brand)
         put("model", model)
         put("appVersionName", appVersionName)
         put("appVersionCode", appVersionCode)
+        put("wirelessPaired", wirelessPaired)
+        if (notificationAccessGranted != null) {
+            put("notificationAccessGranted", notificationAccessGranted)
+        }
         if (miuiInputAllowed != null) {
             put("miuiInputAllowed", miuiInputAllowed)
         }

@@ -15,10 +15,19 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
+data class PairingApprovalResult(
+    val roomId: String,
+    val pairEpoch: Int,
+    val browserId: String,
+    val browserLabel: String,
+)
+
 interface SignalingListener {
     fun onSignalingConnected(roomId: String)
     fun onSignalingDisconnected(reason: String)
-    fun onSessionJoined(roomId: String, peerId: String) {}
+    fun onSessionJoined(roomId: String, peerId: String, webOnline: Boolean, pairing: JSONObject?) {}
+    fun onPairingState(pairing: JSONObject) {}
+    fun onPairingUnpaired(pairEpoch: Int, reason: String, by: String) {}
     fun onPeerOnline(role: String, name: String)
     fun onPeerOffline(role: String, name: String)
     fun onHostOccupied(activeName: String) {}
@@ -30,18 +39,18 @@ interface SignalingListener {
 
 /**
  * Connects to the Cloudflare Worker Durable Object SignalingRoom over WSS for
- * hotspot-LAN WebRTC handshake & device readiness coordination (zero TURN / zero STUN).
+ * pairing state sync, idle online standby, and hotspot-LAN WebRTC handshake.
  */
 class EdgeSignalingClient(private val listener: SignalingListener) {
 
-    // Dedicated WebSocket client: RFC 6455 ping every 15s detects half-open cellular links quickly.
+    // Dedicated WebSocket client: RFC 6455 ping every 15s detects half-open links quickly.
     private val wsHttp = OkHttpClient.Builder()
         .pingInterval(15, TimeUnit.SECONDS)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
-    // Dedicated bounded-timeout REST client for pairing approval.
+    // Dedicated bounded-timeout REST client for pairing approval & unpair.
     private val restHttp = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
@@ -62,6 +71,12 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
     private var currentRoomId: String = ""
 
     @Volatile
+    private var currentPhoneId: String = ""
+
+    @Volatile
+    private var currentPairEpoch: Int = 0
+
+    @Volatile
     private var shouldReconnect: Boolean = false
 
     @Volatile
@@ -77,16 +92,24 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
 
     fun isConnected(): Boolean = connected
 
+    fun getCurrentRoomId(): String = currentRoomId
+
+    fun getCurrentPairEpoch(): Int = currentPairEpoch
+
     fun approvePairingCode(
         baseUrl: String,
         code: String,
         passcode: String = "",
-    ): String? {
+        phoneId: String = "",
+    ): PairingApprovalResult? {
         val cleanBase = baseUrl.trimEnd('/')
         val body = JSONObject().apply {
             put("code", code.trim().uppercase())
             put("deviceName", "${Build.BRAND} ${Build.MODEL}")
             put("deviceModel", Build.MODEL)
+            if (phoneId.isNotBlank()) {
+                put("phoneId", phoneId.trim())
+            }
         }.toString().toRequestBody("application/json".toMediaType())
 
         val req = Request.Builder()
@@ -98,15 +121,65 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         restHttp.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return null
             val json = JSONObject(resp.body?.string() ?: return null)
-            return if (json.optBoolean("ok")) json.optString("roomId") else null
+            if (!json.optBoolean("ok")) return null
+            val roomId = json.optString("roomId").trim()
+            if (roomId.isEmpty()) return null
+            return PairingApprovalResult(
+                roomId = roomId,
+                pairEpoch = json.optInt("pairEpoch", 1),
+                browserId = json.optString("browserId"),
+                browserLabel = json.optString("browserLabel", "蔚来车机").ifBlank { "蔚来车机" },
+            )
         }
     }
 
-    fun connect(baseUrl: String, roomId: String, passcode: String = "") {
+    fun unpairRoom(
+        baseUrl: String,
+        roomId: String,
+        pairEpoch: Int,
+        passcode: String = "",
+        reason: String = "phone_unpaired",
+    ): Boolean {
+        val cleanBase = baseUrl.trimEnd('/')
+        val cleanRoom = roomId.trim()
+        if (cleanBase.isEmpty() || cleanRoom.isEmpty()) return false
+        val body = JSONObject().apply {
+            put("by", "phone")
+            if (pairEpoch > 0) {
+                put("pairEpoch", pairEpoch)
+            }
+            put("reason", reason)
+        }.toString().toRequestBody("application/json".toMediaType())
+
+        val encodedRoom = URLEncoder.encode(cleanRoom, "UTF-8")
+        val req = Request.Builder()
+            .url("$cleanBase/api/room/$encodedRoom/unpair")
+            .apply { if (passcode.isNotBlank()) header("X-Access-Passcode", passcode) }
+            .post(body)
+            .build()
+
+        return try {
+            restHttp.newCall(req).execute().use { resp ->
+                resp.isSuccessful
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun connect(
+        baseUrl: String,
+        roomId: String,
+        passcode: String = "",
+        phoneId: String = "",
+        pairEpoch: Int = 0,
+    ) {
         disconnect()
         this.serverBaseUrl = baseUrl.trimEnd('/')
         this.currentRoomId = roomId.trim()
         this.passcode = passcode.trim()
+        this.currentPhoneId = phoneId.trim()
+        this.currentPairEpoch = pairEpoch.coerceAtLeast(0)
         this.shouldReconnect = true
         this.reconnectAttempt = 0
         openWebSocket()
@@ -121,7 +194,17 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         } else {
             ""
         }
-        val wsUrl = "$wsScheme$hostPart/ws/room/${URLEncoder.encode(currentRoomId, "UTF-8")}?role=phone&name=$name$passQuery"
+        val phoneIdQuery = if (this.currentPhoneId.isNotBlank()) {
+            "&phoneId=${URLEncoder.encode(this.currentPhoneId, "UTF-8")}"
+        } else {
+            ""
+        }
+        val epochQuery = if (this.currentPairEpoch > 0) {
+            "&pairEpoch=${this.currentPairEpoch}"
+        } else {
+            ""
+        }
+        val wsUrl = "$wsScheme$hostPart/ws/room/${URLEncoder.encode(currentRoomId, "UTF-8")}?role=phone&name=$name$passQuery$phoneIdQuery$epochQuery"
 
         val gen = wsGen.incrementAndGet()
         connected = false
@@ -139,9 +222,31 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
                 try {
                     val msg = JSONObject(text)
                     when (val type = msg.optString("type")) {
-                        "session.joined" -> listener.onSessionJoined(
-                            msg.optString("roomId", currentRoomId),
-                            msg.optString("peerId"),
+                        "session.joined" -> {
+                            val peers = msg.optJSONArray("peers")
+                            var webOnline = false
+                            if (peers != null) {
+                                for (i in 0 until peers.length()) {
+                                    if (peers.optJSONObject(i)?.optString("role") == "web") {
+                                        webOnline = true
+                                        break
+                                    }
+                                }
+                            }
+                            listener.onSessionJoined(
+                                msg.optString("roomId", currentRoomId),
+                                msg.optString("peerId"),
+                                webOnline,
+                                msg.optJSONObject("pairing"),
+                            )
+                        }
+                        "pairing.state" -> msg.optJSONObject("pairing")?.let {
+                            listener.onPairingState(it)
+                        }
+                        "pairing.unpaired" -> listener.onPairingUnpaired(
+                            msg.optInt("pairEpoch", 0),
+                            msg.optString("reason"),
+                            msg.optString("by"),
                         )
                         "peer.online" -> listener.onPeerOnline(
                             msg.optString("role"),
@@ -182,9 +287,17 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
                 if (wsGen.get() != gen) return
                 connected = false
                 webSocket = null
-                val terminalClose = code == 1000 || code == 4002 || code == 4003 || code == 4004
+                val pairingRevoked = code == 4005
+                val terminalClose = code == 1000 || code == 4002 || code == 4003 || code == 4004 || pairingRevoked
                 if (terminalClose) {
                     shouldReconnect = false
+                }
+                if (pairingRevoked) {
+                    listener.onPairingUnpaired(
+                        pairEpoch = 0,
+                        reason = reason.ifBlank { "pairing_revoked" },
+                        by = "web",
+                    )
                 }
                 listener.onSignalingDisconnected(reason.ifBlank { "closed($code)" })
                 if (shouldReconnect && !terminalClose) {

@@ -1,24 +1,25 @@
 package com.niocast.ui
 
-import android.Manifest
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.content.SharedPreferences
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -27,67 +28,119 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.niocast.BuildConfig
-import com.niocast.network.DiagnosticLogStore
 import com.niocast.network.HotspotNetworkGuard
 import com.niocast.network.HotspotWifiSnapshot
 import com.niocast.privilege.ActivationMethod
 import com.niocast.privilege.ActivationSnapshot
 import com.niocast.privilege.PrivilegeManager
-import com.niocast.privilege.WirelessAdbPairingClient
+import com.niocast.service.CastNotificationListenerService
+import com.niocast.service.CastServiceState
 import com.niocast.service.NioCastSessionService
 import com.niocast.service.WirelessPairingService
 import com.niocast.signaling.EdgeSignalingClient
+import com.niocast.signaling.PairedCarInfo
+import com.niocast.signaling.PairingStore
 import com.niocast.signaling.SignalingListener
-import com.niocast.update.AppReleaseInfo
 import com.niocast.update.AppUpdateManager
-import com.niocast.update.AppUpdatePolicy
 import com.niocast.update.InstallLaunchResult
 import com.niocast.update.UpdateState
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.util.Locale
+
+private val FallbackDarkColors = darkColorScheme(
+    primary = Color(0xFF7CD4E3),
+    onPrimary = Color(0xFF00363D),
+    primaryContainer = Color(0xFF004F58),
+    onPrimaryContainer = Color(0xFFA2EEFC),
+    secondary = Color(0xFFB1CBD0),
+    onSecondary = Color(0xFF1C3438),
+    secondaryContainer = Color(0xFF334B4F),
+    onSecondaryContainer = Color(0xFFCDE7EC),
+    error = Color(0xFFFFB4AB),
+    errorContainer = Color(0xFF93000A),
+    onErrorContainer = Color(0xFFFFDAD6),
+)
+
+private val FallbackLightColors = lightColorScheme(
+    primary = Color(0xFF006874),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFF97F0FF),
+    onPrimaryContainer = Color(0xFF001F24),
+    secondary = Color(0xFF4A6267),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFCDE7EC),
+    onSecondaryContainer = Color(0xFF051F23),
+)
+
+private sealed interface NavRoute {
+    data object Home : NavRoute
+    data object ActivationGuide : NavRoute
+    data object Diagnostics : NavRoute
+    data object Settings : NavRoute
+}
 
 class MainActivity : ComponentActivity() {
     private var taskWatcherBound = false
@@ -97,6 +150,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         // Bind to NioCastSessionService so onTaskRemoved() fires and kills DisplayHostDaemon
         // even when the user swipes the app away from Recents without actively casting.
@@ -108,9 +162,9 @@ class MainActivity : ComponentActivity() {
             )
         }.getOrDefault(false)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            NioCastTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    CastHomeScreen()
+                    CastCockpitApp(lifecycleOwner = this@MainActivity)
                 }
             }
         }
@@ -125,33 +179,25 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private const val NIOCAST_PREFS_NAME = "niocast_prefs"
-private const val LEGACY_PREFS_NAME = "cast_prefs"
-private const val KEY_MIGRATED_V2 = "migrated_from_legacy_prefs"
-
-private fun openNioCastPrefs(context: Context): SharedPreferences {
-    val prefs = context.getSharedPreferences(NIOCAST_PREFS_NAME, Context.MODE_PRIVATE)
-    if (!prefs.getBoolean(KEY_MIGRATED_V2, false)) {
-        val legacy = context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
-        val editor = prefs.edit()
-        for (key in listOf("server_url", "passcode", "last_room")) {
-            if (!prefs.contains(key)) {
-                val oldVal = legacy.getString(key, null)
-                if (!oldVal.isNullOrBlank()) {
-                    editor.putString(key, oldVal)
-                }
-            }
+@Composable
+private fun NioCastTheme(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val darkTheme = isSystemInDarkTheme()
+    val colorScheme = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        editor.putBoolean(KEY_MIGRATED_V2, true).apply()
+        darkTheme -> FallbackDarkColors
+        else -> FallbackLightColors
     }
-    return prefs
+    MaterialTheme(colorScheme = colorScheme, content = content)
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CastHomeScreen() {
+private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
     val context = LocalContext.current
-    val prefs = remember { openNioCastPrefs(context) }
+    val pairingStore = remember { PairingStore(context) }
     val privilege = remember { PrivilegeManager(context) }
     val networkGuard = remember { HotspotNetworkGuard(context) }
     val updateManager = remember { AppUpdateManager.getInstance(context) }
@@ -162,35 +208,85 @@ private fun CastHomeScreen() {
     val updateState by updateManager.state.collectAsState()
     val autoCheckEnabled by updateManager.autoCheckEnabled.collectAsState()
 
-    var serverUrl by remember {
-        mutableStateOf(
-            prefs.getString("server_url", null)?.takeIf { it.isNotBlank() }
-                ?: BuildConfig.DEFAULT_SERVER_URL,
-        )
-    }
-    var passcode by remember { mutableStateOf(prefs.getString("passcode", "") ?: "") }
-    var pairCodeOrRoom by remember { mutableStateOf(prefs.getString("last_room", "") ?: "") }
+    var currentRoute by remember { mutableStateOf<NavRoute>(NavRoute.Home) }
+    var serverUrl by remember { mutableStateOf(pairingStore.getServerUrl(BuildConfig.DEFAULT_SERVER_URL)) }
+    var passcode by remember { mutableStateOf(pairingStore.getPasscode()) }
+    var persistedPairing by remember { mutableStateOf(pairingStore.loadPairing()) }
+
     var activation by remember { mutableStateOf<ActivationSnapshot?>(null) }
     var localWifi by remember { mutableStateOf(HotspotWifiSnapshot()) }
+    var notifGranted by remember {
+        mutableStateOf(CastNotificationListenerService.isNotificationAccessGranted(context))
+    }
     var statusTip by remember { mutableStateOf("") }
     var wirelessTip by remember { mutableStateOf("") }
     var wirelessBusy by remember { mutableStateOf(false) }
+    var showUnpairDialog by remember { mutableStateOf(false) }
+    var showManualPairDialog by remember { mutableStateOf(false) }
+    var lastSilentResumeMs by remember { mutableLongStateOf(0L) }
 
-    // Manual fallback wireless debugging inputs
-    var showManualWireless by remember { mutableStateOf(false) }
-    var manualPairPort by remember { mutableStateOf("") }
-    var manualPairCode by remember { mutableStateOf("") }
-    var manualConnectPort by remember { mutableStateOf("") }
+    BackHandler(enabled = currentRoute != NavRoute.Home) {
+        currentRoute = NavRoute.Home
+    }
 
-    fun refreshActivation() {
-        scope.launch {
-            activation = withContext(Dispatchers.IO) { privilege.probeActivation() }
+    fun startServiceAction(actionName: String, configure: (Intent.() -> Unit)? = null) {
+        val intent = Intent(context, NioCastSessionService::class.java).apply {
+            action = actionName
+            configure?.invoke(this)
+        }
+        val useForeground = actionName == NioCastSessionService.ACTION_CONNECT ||
+            actionName == NioCastSessionService.ACTION_REQUEST_START_CAST
+        if (useForeground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent)
+        } else {
+            context.startService(intent)
         }
     }
 
-    fun refreshWifi() {
+    fun connectStandbyForPairing(info: PairedCarInfo) {
+        if (info.roomId.isBlank() || info.serverUrl.isBlank()) return
+        startServiceAction(NioCastSessionService.ACTION_CONNECT) {
+            putExtra(NioCastSessionService.EXTRA_SERVER_URL, info.serverUrl)
+            putExtra(NioCastSessionService.EXTRA_ROOM_ID, info.roomId)
+            putExtra(NioCastSessionService.EXTRA_PASSCODE, info.passcode)
+            putExtra(NioCastSessionService.EXTRA_PAIR_EPOCH, info.pairEpoch)
+            putExtra(NioCastSessionService.EXTRA_BROWSER_LABEL, info.browserLabel)
+        }
+    }
+
+    fun refreshAllState() {
         scope.launch {
-            localWifi = withContext(Dispatchers.IO) { networkGuard.refresh() }
+            val act = withContext(Dispatchers.IO) { privilege.probeActivation() }
+            val wifi = withContext(Dispatchers.IO) { networkGuard.refresh() }
+            activation = act
+            localWifi = wifi
+            notifGranted = CastNotificationListenerService.isNotificationAccessGranted(context)
+            persistedPairing = pairingStore.loadPairing()
+        }
+    }
+
+    fun runSilentResumeRecoveryIfNeeded(probed: ActivationSnapshot) {
+        val now = System.currentTimeMillis()
+        if (now - lastSilentResumeMs < 3_000L) return
+        if (!probed.wirelessPaired) return
+        if (probed.activeStatus == 3 && !probed.daemonNeedsRestart) return
+        if (serviceState.casting || wirelessBusy) return
+
+        lastSilentResumeMs = now
+        scope.launch {
+            wirelessBusy = true
+            wirelessTip = if (probed.daemonNeedsRestart) {
+                "检测到 App 已更新，正在自动重启后台服务…"
+            } else {
+                "正在自动恢复无线调试激活…"
+            }
+            val (ok, msg) = withContext(Dispatchers.IO) { privilege.activateViaWirelessAdb() }
+            wirelessBusy = false
+            wirelessTip = if (ok) "✓ $msg" else ""
+            if (!ok) {
+                statusTip = ""
+            }
+            refreshAllState()
         }
     }
 
@@ -207,9 +303,7 @@ private fun CastHomeScreen() {
 
     fun triggerInstallOrRequestPermission() {
         when (val res = updateManager.launchInstaller(context)) {
-            InstallLaunchResult.Launched -> {
-                statusTip = "已拉起系统安装器，请按提示完成更新"
-            }
+            InstallLaunchResult.Launched -> statusTip = "已拉起系统安装器，请按提示完成更新"
             InstallLaunchResult.NeedUnknownSourcesPermission -> {
                 statusTip = "请开启「允许来自此来源的应用」，返回后将自动拉起安装器"
                 val permIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
@@ -227,41 +321,7 @@ private fun CastHomeScreen() {
                     }
                 }
             }
-            is InstallLaunchResult.Failed -> {
-                statusTip = res.message
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        val probed = withContext(Dispatchers.IO) { privilege.probeActivation() }
-        activation = probed
-        refreshWifi()
-        updateManager.cleanupObsoleteApksAsync()
-        updateManager.autoCheckIfNeeded(serverUrl, isCasting = serviceState.running)
-        if (probed.daemonNeedsRestart && probed.wirelessPaired && !serviceState.running) {
-            wirelessBusy = true
-            wirelessTip = "检测到 App 已更新，正在尝试自动重启后台服务…"
-            val (ok, _) = withContext(Dispatchers.IO) { privilege.activateViaWirelessAdb() }
-            wirelessBusy = false
-            wirelessTip = if (ok) {
-                "✅ 已自动重启后台服务至最新版本（Build ${BuildConfig.VERSION_CODE}）"
-            } else {
-                "App 已更新但后台服务仍为旧版本：请打开「无线调试」后点「一键无线激活」以更新后台服务"
-            }
-            refreshActivation()
-        }
-    }
-    LaunchedEffect(pairingState.succeeded) {
-        if (pairingState.succeeded) {
-            refreshActivation()
-        }
-    }
-    LaunchedEffect(updateState) {
-        val ready = updateState as? UpdateState.ReadyToInstall
-        if (ready != null && ready.autoTriggerInstall) {
-            updateManager.consumeAutoTriggerInstall()
-            triggerInstallOrRequestPermission()
+            is InstallLaunchResult.Failed -> statusTip = res.message
         }
     }
 
@@ -274,34 +334,73 @@ private fun CastHomeScreen() {
         } else {
             context.startService(scanIntent)
         }
-        wirelessTip = "已开启后台配对监听，请在开发者选项中打开「无线调试 → 使用配对码配对设备」，收到通知后直接回复 6 位配对码即可"
+        wirelessTip = "已开启后台配对监听，请在开发者选项中打开「无线调试 → 使用配对码配对设备」，收到通知后回复 6 位配对码即可"
         runCatching {
             context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
         }
     }
 
-    val notifPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { _ ->
-        launchWirelessPairingFlow()
-    }
+    suspend fun approveAndPair(targetServer: String, code: String?, explicitRoom: String?) {
+        val cleanServer = targetServer.trim().trimEnd('/').ifBlank { serverUrl }
+        val previous = pairingStore.loadPairing()
+        val phoneId = pairingStore.getOrCreatePhoneId()
+        val helper = EdgeSignalingClient(NoopSignalingListener)
 
-    fun startServiceForRoom(url: String, roomId: String, pass: String) {
-        prefs.edit()
-            .putString("server_url", url)
-            .putString("passcode", pass)
-            .putString("last_room", roomId)
-            .apply()
-        val intent = Intent(context, NioCastSessionService::class.java).apply {
-            action = NioCastSessionService.ACTION_CONNECT
-            putExtra(NioCastSessionService.EXTRA_SERVER_URL, url)
-            putExtra(NioCastSessionService.EXTRA_ROOM_ID, roomId)
-            putExtra(NioCastSessionService.EXTRA_PASSCODE, pass)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent)
-        } else {
-            context.startService(intent)
+        if (!code.isNullOrBlank()) {
+            val res = withContext(Dispatchers.IO) {
+                helper.approvePairingCode(cleanServer, code, passcode, phoneId)
+            }
+            if (res == null) {
+                statusTip = "配对码无效或已过期，请刷新车机二维码重试"
+                return
+            }
+            if (previous != null && previous.roomId != res.roomId && previous.serverUrl.isNotBlank()) {
+                withContext(Dispatchers.IO) {
+                    helper.unpairRoom(
+                        previous.serverUrl,
+                        previous.roomId,
+                        previous.pairEpoch,
+                        previous.passcode,
+                        "repaired_new_car",
+                    )
+                }
+            }
+            val saved = pairingStore.savePairing(
+                roomId = res.roomId,
+                pairEpoch = res.pairEpoch,
+                browserId = res.browserId,
+                browserLabel = res.browserLabel,
+                serverUrl = cleanServer,
+                passcode = passcode,
+            )
+            serverUrl = saved.serverUrl
+            persistedPairing = saved
+            connectStandbyForPairing(saved)
+            statusTip = "✓ 已成功配对「${saved.browserLabel}」"
+        } else if (!explicitRoom.isNullOrBlank()) {
+            if (previous != null && previous.roomId != explicitRoom && previous.serverUrl.isNotBlank()) {
+                withContext(Dispatchers.IO) {
+                    helper.unpairRoom(
+                        previous.serverUrl,
+                        previous.roomId,
+                        previous.pairEpoch,
+                        previous.passcode,
+                        "repaired_new_car",
+                    )
+                }
+            }
+            val saved = pairingStore.savePairing(
+                roomId = explicitRoom,
+                pairEpoch = 0,
+                browserId = "",
+                browserLabel = "蔚来车机",
+                serverUrl = cleanServer,
+                passcode = passcode,
+            )
+            serverUrl = saved.serverUrl
+            persistedPairing = saved
+            connectStandbyForPairing(saved)
+            statusTip = "✓ 已连接房间 $explicitRoom"
         }
     }
 
@@ -313,438 +412,311 @@ private fun CastHomeScreen() {
                 val scannedServer = obj.optString("server", serverUrl)
                 val scannedCode = obj.optString("code", "")
                 val scannedRoom = obj.optString("roomId", "")
-                serverUrl = scannedServer
-                if (scannedCode.isNotBlank()) {
-                    val helper = EdgeSignalingClient(NoopSignalingListener)
-                    val approvedRoom = withContext(Dispatchers.IO) {
-                        helper.approvePairingCode(scannedServer, scannedCode, passcode)
-                    } ?: scannedRoom
-                    if (approvedRoom.isNotBlank()) {
-                        pairCodeOrRoom = approvedRoom
-                        startServiceForRoom(scannedServer, approvedRoom, passcode)
-                        statusTip = "扫码配对成功，已连接房间 $approvedRoom"
-                    }
-                } else if (scannedRoom.isNotBlank()) {
-                    pairCodeOrRoom = scannedRoom
-                    startServiceForRoom(scannedServer, scannedRoom, passcode)
-                }
+                approveAndPair(scannedServer, scannedCode, scannedRoom)
             } catch (t: Throwable) {
                 statusTip = "二维码解析失败: ${t.message}"
             }
         }
     }
 
+    fun openPortraitQrScanner() {
+        val opts = ScanOptions().apply {
+            setCaptureActivity(PortraitCaptureActivity::class.java)
+            setOrientationLocked(true)
+            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            setPrompt("扫描车机屏幕 NIO Cast 二维码")
+            setBeepEnabled(false)
+        }
+        qrLauncher.launch(opts)
+    }
+
+    LaunchedEffect(Unit) {
+        updateManager.cleanupObsoleteApksAsync()
+        updateManager.autoCheckIfNeeded(serverUrl, isCasting = serviceState.casting)
+        val initialPairing = pairingStore.loadPairing()
+        persistedPairing = initialPairing
+        if (initialPairing != null) {
+            connectStandbyForPairing(initialPairing)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch {
+                    val probed = withContext(Dispatchers.IO) { privilege.probeActivation() }
+                    val wifi = withContext(Dispatchers.IO) { networkGuard.refresh() }
+                    activation = probed
+                    localWifi = wifi
+                    notifGranted = CastNotificationListenerService.isNotificationAccessGranted(context)
+                    persistedPairing = pairingStore.loadPairing()
+                    runSilentResumeRecoveryIfNeeded(probed)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(pairingState.succeeded) {
+        if (pairingState.succeeded) {
+            refreshAllState()
+        }
+    }
+
+    LaunchedEffect(serviceState.paired) {
+        if (!serviceState.paired) {
+            persistedPairing = pairingStore.loadPairing()
+        }
+    }
+
+    LaunchedEffect(updateState) {
+        val ready = updateState as? UpdateState.ReadyToInstall
+        if (ready != null && ready.autoTriggerInstall) {
+            updateManager.consumeAutoTriggerInstall()
+            triggerInstallOrRequestPermission()
+        }
+    }
+
     val activeWifi = if (serviceState.running) serviceState.wifi else localWifi
+    val activeActivation = activation ?: serviceState.activation
+    val hasAttentionBadge = updateState is UpdateState.UpdateAvailable ||
+        updateState is UpdateState.ReadyToInstall ||
+        (activeActivation != null && (activeActivation.activeStatus < 3 || activeActivation.daemonNeedsRestart))
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Text("NIO Cast", style = MaterialTheme.typography.headlineMedium)
-        Text(
-            "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) · 车机热点直连多屏投屏（零中继 / 60fps 低延迟）",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
-        // Prominent top banner when an update is available, downloading, or ready to install
-        UpdateBannerSection(
-            updateState = updateState,
-            isCasting = serviceState.running,
-            onStartDownload = { release -> updateManager.startDownload(serverUrl, release) },
-            onCancelDownload = { updateManager.cancelDownload() },
-            onOpenDetails = { updateManager.reopenDialog() },
-            onInstallNow = { triggerInstallOrRequestPermission() },
-        )
-
-        // Hotspot Wi-Fi Pre-flight Status Card
-        HotspotWifiStatusCard(
-            wifi = activeWifi,
-            onOpenWifiSettings = {
-                runCatching { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
-            },
-            onRefreshWifi = { refreshWifi() },
-        )
-
-        // Activation Card
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("1. 虚拟屏与反控权限状态", style = MaterialTheme.typography.titleMedium)
-                val act = activation ?: serviceState.activation
-                val desc = when {
-                    act == null -> "正在检测权限…"
-                    act.activeStatus == 3 && act.daemonNeedsRestart ->
-                        "⚠️ 已激活但后台服务仍为旧版本：请打开「无线调试」后点「一键无线激活」重启后台服务"
-                    act.activeStatus == 3 && act.method == ActivationMethod.WIRELESS_ADB ->
-                        "✅ 已激活（内置无线调试，免电脑 / 支持多虚拟屏与熄屏）"
-                    act.activeStatus == 3 && act.method == ActivationMethod.ADB_TCPIP ->
-                        "✅ 已激活（本地 ADB 5555，支持多虚拟屏与熄屏）"
-                    act.wirelessPaired ->
-                        "已配对本机无线调试：请打开「无线调试」后点「一键无线激活」（无需重新配对）"
-                    else ->
-                        "未激活：点击「无线调试配对」即可纯手机本地完成激活，无需电脑"
-                }
-                Text(desc, style = MaterialTheme.typography.bodyMedium)
-
-                if (act?.miuiInputAllowed == false) {
-                    Text(
-                        "提示：检测到小米设备，请在开发者选项中同时打开「USB 调试（安全设置）」否则无法触控反控。",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-
-                val liveWirelessMsg = pairingState.message.ifBlank { wirelessTip }
-                if (liveWirelessMsg.isNotBlank()) {
-                    Text(
-                        liveWirelessMsg,
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-
-                // Primary Built-in Wireless Debugging Controls
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        enabled = !wirelessBusy && !pairingState.busy,
-                        onClick = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.POST_NOTIFICATIONS,
-                                ) != PackageManager.PERMISSION_GRANTED
-                            ) {
-                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                launchWirelessPairingFlow()
-                            }
-                        },
-                    ) {
-                        Text("无线调试配对")
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    val titleText = when (currentRoute) {
+                        NavRoute.Home -> "NIO Cast"
+                        NavRoute.ActivationGuide -> "激活与权限向导"
+                        NavRoute.Diagnostics -> "连接与网络诊断"
+                        NavRoute.Settings -> "设置与版本更新"
                     }
-                    Button(
-                        enabled = !wirelessBusy && !pairingState.busy,
-                        onClick = {
-                            wirelessBusy = true
-                            wirelessTip = "正在自动搜索本机无线调试端口并激活…"
-                            scope.launch {
-                                val (ok, msg) = withContext(Dispatchers.IO) {
-                                    privilege.activateViaWirelessAdb()
-                                }
-                                wirelessBusy = false
-                                wirelessTip = if (ok) "✅ $msg" else msg
-                                refreshActivation()
-                            }
-                        },
-                    ) {
-                        Text(if (wirelessBusy) "激活中…" else "一键无线激活")
-                    }
-                    OutlinedButton(onClick = { refreshActivation() }) {
-                        Text("刷新状态")
-                    }
-                }
-
-                TextButton(onClick = { showManualWireless = !showManualWireless }) {
-                    Text(if (showManualWireless) "收起手动输入配对码/端口 ▲" else "通知栏被折叠？点此手动输入配对码/端口 ▼")
-                }
-
-                if (showManualWireless) {
-                    HorizontalDivider()
-                    Text(
-                        "提示：可用分屏或小窗同时打开「设置 → 开发者选项 → 无线调试」查看端口与配对码",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = manualPairPort,
-                            onValueChange = { manualPairPort = it.filter(Char::isDigit) },
-                            label = { Text("配对端口") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedTextField(
-                            value = manualPairCode,
-                            onValueChange = { manualPairCode = it.filter(Char::isDigit).take(6) },
-                            label = { Text("6 位配对码") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Button(
-                        enabled = !wirelessBusy,
-                        onClick = {
-                            val port = manualPairPort.toIntOrNull() ?: 0
-                            val code = manualPairCode.trim()
-                            if (port <= 0 || code.length != 6) {
-                                wirelessTip = "请填写正确的配对端口和 6 位数字配对码"
-                                return@Button
-                            }
-                            wirelessBusy = true
-                            wirelessTip = "正在配对端口 $port…"
-                            scope.launch {
-                                val resultMsg = withContext(Dispatchers.IO) {
-                                    val pairRes = WirelessAdbPairingClient(privilege.localAdb)
-                                        .pair("127.0.0.1", port, code)
-                                    when (pairRes) {
-                                        is WirelessAdbPairingClient.PairResult.Failure -> pairRes.reason
-                                        is WirelessAdbPairingClient.PairResult.Success -> {
-                                            privilege.markWirelessPaired(true)
-                                            Thread.sleep(450)
-                                            val (ok, msg) = privilege.activateViaWirelessAdb(
-                                                manualConnectPort.toIntOrNull() ?: 0,
-                                            )
-                                            if (ok) "✅ 配对并激活成功：$msg" else "配对成功，请点击「一键无线激活」：$msg"
-                                        }
-                                    }
-                                }
-                                wirelessBusy = false
-                                wirelessTip = resultMsg
-                                refreshActivation()
-                            }
-                        },
-                    ) {
-                        Text("手动配对并激活")
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = manualConnectPort,
-                            onValueChange = { manualConnectPort = it.filter(Char::isDigit) },
-                            label = { Text("无线调试连接端口（IP:端口的后半段）") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    OutlinedButton(
-                        enabled = !wirelessBusy,
-                        onClick = {
-                            val port = manualConnectPort.toIntOrNull() ?: 0
-                            if (port <= 0) {
-                                wirelessTip = "请填写无线调试界面显示的端口号"
-                                return@OutlinedButton
-                            }
-                            wirelessBusy = true
-                            wirelessTip = "正在连接端口 $port 并激活…"
-                            scope.launch {
-                                val (ok, msg) = withContext(Dispatchers.IO) {
-                                    privilege.activateViaWirelessAdb(port)
-                                }
-                                wirelessBusy = false
-                                wirelessTip = if (ok) "✅ $msg" else msg
-                                refreshActivation()
-                            }
-                        },
-                    ) {
-                        Text("用指定端口激活")
-                    }
-                }
-
-                HorizontalDivider()
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(onClick = {
-                        runCatching {
-                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-                        }
-                    }) {
-                        Text("开发者选项")
-                    }
-                    OutlinedButton(onClick = {
-                        runCatching {
-                            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                data = Uri.parse("package:${context.packageName}")
-                            }
-                            context.startActivity(intent)
-                        }.onFailure {
-                            runCatching {
-                                val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                    data = Uri.parse("package:${context.packageName}")
-                                }
-                                context.startActivity(fallback)
-                            }
-                        }
-                    }) {
-                        Text("省电策略「无限制」")
-                    }
-                }
-            }
-        }
-
-        // Signaling & Pairing Card
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("2. 连接车机 / 浏览器配对", style = MaterialTheme.typography.titleMedium)
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = { Text("Cloudflare 信令服务地址") },
-                    placeholder = {
-                        if (BuildConfig.DEFAULT_SERVER_URL.isNotBlank()) {
-                            Text(BuildConfig.DEFAULT_SERVER_URL)
-                        }
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (BuildConfig.DEFAULT_SERVER_URL.isNotBlank() &&
-                    serverUrl.trim().trimEnd('/') != BuildConfig.DEFAULT_SERVER_URL
-                ) {
-                    TextButton(
-                        onClick = {
-                            serverUrl = BuildConfig.DEFAULT_SERVER_URL
-                            prefs.edit().putString("server_url", BuildConfig.DEFAULT_SERVER_URL).apply()
-                        },
-                    ) {
-                        Text("切换回默认域名：${BuildConfig.DEFAULT_SERVER_URL}")
-                    }
-                }
-                OutlinedTextField(
-                    value = passcode,
-                    onValueChange = { passcode = it },
-                    label = { Text("访问口令（可选）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = pairCodeOrRoom,
-                    onValueChange = { pairCodeOrRoom = it },
-                    label = { Text("6 位配对码 或 固定房间号") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = {
-                        val opts = ScanOptions().apply {
-                            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                            setPrompt("扫描车机浏览器上的 NIO Cast 二维码")
-                            setBeepEnabled(false)
-                        }
-                        qrLauncher.launch(opts)
-                    }) {
-                        Text("扫码连接")
-                    }
-                    Button(onClick = {
-                        val input = pairCodeOrRoom.trim()
-                        if (input.length < 4) {
-                            statusTip = "请输入 6 位配对码或房间号"
-                            return@Button
-                        }
-                        scope.launch {
-                            val resolvedRoom = if (input.length == 6 && input.all { it.isLetterOrDigit() }) {
-                                val helper = EdgeSignalingClient(NoopSignalingListener)
-                                withContext(Dispatchers.IO) {
-                                    helper.approvePairingCode(serverUrl, input, passcode)
-                                } ?: input
-                            } else {
-                                input
-                            }
-                            startServiceForRoom(serverUrl, resolvedRoom, passcode)
-                        }
-                    }) {
-                        Text("加入房间")
-                    }
-                }
-            }
-        }
-
-        // Live Session Status Card
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("3. 热点直连状态", style = MaterialTheme.typography.titleMedium)
-                Text("信令：${serviceState.signalingStatus}")
-                val pathSuffix = when (serviceState.transportPath) {
-                    "lan-udp" -> "（热点 LAN UDP 直连）"
-                    "lan-tcp" -> "（热点 LAN TCP 直连）"
-                    "lan-prflx" -> "（热点 LAN 直连）"
-                    else -> ""
-                }
-                Text("直连通道：${serviceState.webrtcState}$pathSuffix")
-                if (serviceState.thermalStatus >= 2) {
-                    Text(
-                        "温控状态：设备温度偏高 (level=${serviceState.thermalStatus})，已平稳控流",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                val mismatch = serviceState.networkMismatch
-                if (mismatch != null) {
-                    Text(
-                        "热点诊断 (${mismatch.reason})：${mismatch.detail}",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                } else if (!serviceState.lastError.isNullOrBlank()) {
-                    Text("错误：${serviceState.lastError}", color = MaterialTheme.colorScheme.error)
-                }
-                if (statusTip.isNotBlank()) {
-                    Text(statusTip, color = MaterialTheme.colorScheme.primary)
-                }
-                Spacer(Modifier.height(4.dp))
-                if (serviceState.running) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(onClick = {
-                            val toggleIntent = Intent(context, NioCastSessionService::class.java).apply {
-                                action = NioCastSessionService.ACTION_TOGGLE_AUDIO_ROUTE
-                            }
-                            context.startService(toggleIntent)
-                        }) {
-                            Text(
-                                if (serviceState.audioToCar) "声音：车机网页（切手机）"
-                                else "声音：手机/蓝牙（切车机）",
+                    Text(titleText)
+                },
+                navigationIcon = {
+                    if (currentRoute != NavRoute.Home) {
+                        IconButton(onClick = { currentRoute = NavRoute.Home }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "返回",
                             )
                         }
-                        OutlinedButton(onClick = {
-                            val stopIntent = Intent(context, NioCastSessionService::class.java).apply {
-                                action = NioCastSessionService.ACTION_STOP
+                    }
+                },
+                actions = {
+                    if (currentRoute == NavRoute.Home) {
+                        IconButton(onClick = { currentRoute = NavRoute.Diagnostics }) {
+                            Icon(
+                                imageVector = Icons.Default.Info,
+                                contentDescription = "连接与网络诊断",
+                            )
+                        }
+                        IconButton(onClick = { currentRoute = NavRoute.Settings }) {
+                            BadgedBox(
+                                badge = {
+                                    if (hasAttentionBadge) {
+                                        Badge()
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = "设置与版本更新",
+                                )
                             }
-                            context.startService(stopIntent)
-                        }) {
-                            Text("停止投屏")
                         }
                     }
-                }
+                },
+            )
+        },
+    ) { innerPadding ->
+        when (currentRoute) {
+            NavRoute.Home -> {
+                HomeCockpitScreen(
+                    modifier = Modifier.padding(innerPadding),
+                    serviceState = serviceState,
+                    persistedPairing = persistedPairing,
+                    activation = activeActivation,
+                    wifi = activeWifi,
+                    notificationAccessGranted = notifGranted || serviceState.notificationAccessGranted,
+                    updateState = updateState,
+                    wirelessBusy = wirelessBusy || pairingState.busy,
+                    wirelessTip = pairingState.message.ifBlank { wirelessTip },
+                    statusTip = statusTip,
+                    onOpenSettings = { currentRoute = NavRoute.Settings },
+                    onOpenActivationGuide = { currentRoute = NavRoute.ActivationGuide },
+                    onOpenDiagnostics = { currentRoute = NavRoute.Diagnostics },
+                    onInstallNow = { triggerInstallOrRequestPermission() },
+                    onOneTapActivate = {
+                        wirelessBusy = true
+                        wirelessTip = "正在搜索无线调试端口并激活…"
+                        scope.launch {
+                            val (ok, msg) = withContext(Dispatchers.IO) {
+                                privilege.activateViaWirelessAdb()
+                            }
+                            wirelessBusy = false
+                            wirelessTip = if (ok) "✓ $msg" else msg
+                            refreshAllState()
+                        }
+                    },
+                    onStartAutoActivation = { launchWirelessPairingFlow() },
+                    onScanQr = { openPortraitQrScanner() },
+                    onOpenManualPair = { showManualPairDialog = true },
+                    onStartCast = { startServiceAction(NioCastSessionService.ACTION_REQUEST_START_CAST) },
+                    onStopCast = { startServiceAction(NioCastSessionService.ACTION_STOP_CAST) },
+                    onToggleAudioRoute = { startServiceAction(NioCastSessionService.ACTION_TOGGLE_AUDIO_ROUTE) },
+                    onRequestUnpair = { showUnpairDialog = true },
+                    onOpenWifiSettings = {
+                        runCatching { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+                    },
+                    onRefreshState = { refreshAllState() },
+                    onOpenNotificationAccess = {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                        }
+                    },
+                )
+            }
+            NavRoute.ActivationGuide -> {
+                ActivationGuideScreen(
+                    modifier = Modifier.padding(innerPadding),
+                    activation = activeActivation,
+                    wifi = activeWifi,
+                    notificationAccessGranted = notifGranted || serviceState.notificationAccessGranted,
+                    wirelessBusy = wirelessBusy,
+                    wirelessTip = wirelessTip,
+                    pairingState = pairingState,
+                    privilege = privilege,
+                    onSetWirelessBusy = { wirelessBusy = it },
+                    onSetWirelessTip = { wirelessTip = it },
+                    onRefreshAll = { refreshAllState() },
+                    onLaunchWirelessPairing = { launchWirelessPairingFlow() },
+                )
+            }
+            NavRoute.Diagnostics -> {
+                DiagnosticsScreen(
+                    modifier = Modifier.padding(innerPadding),
+                    serverUrl = serverUrl,
+                    serviceState = serviceState,
+                    wifi = activeWifi,
+                    onRefreshWifi = { refreshAllState() },
+                )
+            }
+            NavRoute.Settings -> {
+                SettingsAndUpdatesScreen(
+                    modifier = Modifier.padding(innerPadding),
+                    serverUrl = serverUrl,
+                    passcode = passcode,
+                    paired = persistedPairing != null || serviceState.paired,
+                    isCasting = serviceState.casting,
+                    updateState = updateState,
+                    autoCheckEnabled = autoCheckEnabled,
+                    onSaveServerConfig = { newUrl, newPass ->
+                        val cleanUrl = newUrl.trim().trimEnd('/')
+                        val cleanPass = newPass.trim()
+                        pairingStore.saveServerConfig(cleanUrl, cleanPass)
+                        serverUrl = cleanUrl
+                        passcode = cleanPass
+                        val existing = pairingStore.loadPairing()
+                        if (existing != null) {
+                            val updated = pairingStore.savePairing(
+                                roomId = existing.roomId,
+                                pairEpoch = existing.pairEpoch,
+                                browserId = existing.browserId,
+                                browserLabel = existing.browserLabel,
+                                serverUrl = cleanUrl,
+                                passcode = cleanPass,
+                            )
+                            persistedPairing = updated
+                            connectStandbyForPairing(updated)
+                        }
+                    },
+                    onToggleAutoCheck = { updateManager.setAutoCheckEnabled(it) },
+                    onCheckNow = {
+                        updateManager.checkForUpdates(serverUrl, manual = true, isCasting = serviceState.casting)
+                    },
+                    onStartDownload = { release -> updateManager.startDownload(serverUrl, release) },
+                    onCancelDownload = { updateManager.cancelDownload() },
+                    onOpenDetails = { updateManager.reopenDialog() },
+                    onInstallNow = { triggerInstallOrRequestPermission() },
+                )
             }
         }
+    }
 
-        // 4. Live Connection Diagnostics & Cloudflare Log Upload Card
-        DiagnosticLogCard(
-            serverUrl = serverUrl,
-            roomId = serviceState.roomId.ifBlank { pairCodeOrRoom.trim() },
-            signalingStatus = serviceState.signalingStatus,
-            webrtcState = serviceState.webrtcState,
-            transportPath = serviceState.transportPath,
-            wifi = if (serviceState.running) serviceState.wifi else localWifi,
-        )
-
-        // App Version & Auto-Update Card
-        AppUpdateCard(
-            updateState = updateState,
-            autoCheckEnabled = autoCheckEnabled,
-            isCasting = serviceState.running,
-            onToggleAutoCheck = { updateManager.setAutoCheckEnabled(it) },
-            onCheckNow = {
-                prefs.edit().putString("server_url", serverUrl.trim()).apply()
-                updateManager.checkForUpdates(serverUrl, manual = true, isCasting = serviceState.running)
+    if (showUnpairDialog) {
+        val label = serviceState.browserLabel.ifBlank { persistedPairing?.browserLabel ?: "当前车机" }
+        AlertDialog(
+            onDismissRequest = { showUnpairDialog = false },
+            title = { Text("确认解除配对？") },
+            text = { Text("解除与「$label」的绑定后，车机页面将重新生成配对二维码；下次投屏前需重新扫码。") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        showUnpairDialog = false
+                        startServiceAction(NioCastSessionService.ACTION_UNPAIR)
+                        persistedPairing = null
+                        statusTip = "已解除与车机的配对"
+                    },
+                ) {
+                    Text("解除配对")
+                }
             },
-            onStartDownload = { release -> updateManager.startDownload(serverUrl, release) },
-            onCancelDownload = { updateManager.cancelDownload() },
-            onOpenDetails = { updateManager.reopenDialog() },
-            onInstallNow = { triggerInstallOrRequestPermission() },
+            dismissButton = {
+                TextButton(onClick = { showUnpairDialog = false }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+
+    if (showManualPairDialog) {
+        var input by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showManualPairDialog = false },
+            title = { Text("手动配对车机") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "请输入 6 位一次性配对码或固定房间号：",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it.trim() },
+                        label = { Text("配对码 / 房间号") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = input.length >= 4,
+                    onClick = {
+                        val trimmed = input.trim()
+                        showManualPairDialog = false
+                        scope.launch {
+                            if (trimmed.length == 6 && trimmed.all { it.isLetterOrDigit() }) {
+                                approveAndPair(serverUrl, trimmed, null)
+                            } else {
+                                approveAndPair(serverUrl, null, trimmed)
+                            }
+                        }
+                    },
+                ) {
+                    Text("确认配对")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showManualPairDialog = false }) {
+                    Text("取消")
+                }
+            },
         )
     }
 
@@ -752,7 +724,7 @@ private fun CastHomeScreen() {
     if (dialogState != null && dialogState.showDialog) {
         UpdatePromptDialog(
             state = dialogState,
-            isCasting = serviceState.running,
+            isCasting = serviceState.casting,
             onUpdateNow = {
                 updateManager.dismissDialog()
                 updateManager.startDownload(serverUrl, dialogState.release)
@@ -765,675 +737,490 @@ private fun CastHomeScreen() {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DiagnosticLogCard(
-    serverUrl: String,
-    roomId: String,
-    signalingStatus: String,
-    webrtcState: String,
-    transportPath: String,
+private fun HomeCockpitScreen(
+    serviceState: CastServiceState,
+    persistedPairing: PairedCarInfo?,
+    activation: ActivationSnapshot?,
     wifi: HotspotWifiSnapshot,
+    notificationAccessGranted: Boolean,
+    updateState: UpdateState,
+    wirelessBusy: Boolean,
+    wirelessTip: String,
+    statusTip: String,
+    onOpenSettings: () -> Unit,
+    onOpenActivationGuide: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    onInstallNow: () -> Unit,
+    onOneTapActivate: () -> Unit,
+    onStartAutoActivation: () -> Unit,
+    onScanQr: () -> Unit,
+    onOpenManualPair: () -> Unit,
+    onStartCast: () -> Unit,
+    onStopCast: () -> Unit,
+    onToggleAudioRoute: () -> Unit,
+    onRequestUnpair: () -> Unit,
+    onOpenWifiSettings: () -> Unit,
+    onRefreshState: () -> Unit,
+    onOpenNotificationAccess: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val entries by DiagnosticLogStore.entries.collectAsState()
-    var uploading by remember { mutableStateOf(false) }
-    var uploadedId by remember { mutableStateOf<String?>(null) }
-    var uploadError by remember { mutableStateOf<String?>(null) }
-    var copyTip by remember { mutableStateOf("") }
+    val isPaired = serviceState.paired || persistedPairing != null
+    val carLabel = serviceState.browserLabel
+        .ifBlank { persistedPairing?.browserLabel ?: "蔚来车机" }
 
-    val linksText = remember(wifi) {
-        if (wifi.links.isEmpty()) "无"
-        else wifi.links.joinToString(", ") { "${it.address.hostAddress}/${it.prefix}" }
-    }
-    val logScroll = rememberScrollState()
-    val recentText = remember(entries) {
-        if (entries.isEmpty()) "等待连接与 ICE 诊断事件…"
-        else entries.takeLast(80).joinToString("\n") { it.formatShort() }
-    }
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        CompactUpdateBanner(
+            updateState = updateState,
+            onOpenSettings = onOpenSettings,
+            onInstallNow = onInstallNow,
+        )
 
-    LaunchedEffect(entries.size) {
-        logScroll.scrollTo(logScroll.maxValue)
-    }
+        ActivationStatusStrip(
+            activation = activation,
+            notificationAccessGranted = notificationAccessGranted,
+            wirelessBusy = wirelessBusy,
+            wirelessTip = wirelessTip,
+            onOneTapActivate = onOneTapActivate,
+            onStartAutoActivation = onStartAutoActivation,
+            onOpenActivationGuide = onOpenActivationGuide,
+            onOpenNotificationAccess = onOpenNotificationAccess,
+        )
 
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                "4. 实时连接诊断与日志上传 (${entries.size} 条)",
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Text(
-                "接口：${wifi.interfaceName ?: "-"} · IP：${wifi.wifiIp ?: "-"}/${wifi.prefixLength} · 链路：$linksText",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                "状态：信令=$signalingStatus | WebRTC=$webrtcState | 路径=$transportPath",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (wifi.vpnActive) {
-                Text(
-                    if (wifi.vpnBlocksWifiBind) {
-                        "⚠️ 检测到 VPN 已开启且禁止绕过：请在 VPN（如 Clash）中开启「允许应用绕过 VPN」或将 NIO Cast 加入绕过名单"
-                    } else {
-                        "ℹ️ 检测到 VPN 已开启（已允许绕过物理 Wi-Fi）"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (wifi.vpnBlocksWifiBind) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
-                )
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                when {
+                    !isPaired -> {
+                        Text("连接并配对车机", style = MaterialTheme.typography.headlineSmall)
+                        Text(
+                            "在车机浏览器打开 NIO Cast 页面，扫码即可完成长期配对并实时同步在线状态。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (statusTip.isNotBlank()) {
+                            Text(statusTip, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                        } else if (!serviceState.lastError.isNullOrBlank()) {
+                            Text(serviceState.lastError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Button(
+                            onClick = onScanQr,
+                            modifier = Modifier.fillMaxWidth().height(52.dp),
+                            shape = RoundedCornerShape(16.dp),
+                        ) {
+                            Text("扫码配对车机", style = MaterialTheme.typography.titleMedium)
+                        }
+                        TextButton(
+                            onClick = onOpenManualPair,
+                            modifier = Modifier.align(Alignment.CenterHorizontally),
+                        ) {
+                            Text("手动输入配对码或房间号")
+                        }
+                    }
+
+                    serviceState.casting -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("正在投屏", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                Text(carLabel, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                            }
+                            val pathLabel = when (serviceState.transportPath) {
+                                "lan-udp" -> "LAN UDP 直连"
+                                "lan-tcp" -> "LAN TCP 直连"
+                                "lan-prflx" -> "LAN 直连"
+                                else -> serviceState.webrtcState
+                            }
+                            AssistChip(onClick = onOpenDiagnostics, label = { Text(pathLabel) })
+                        }
+
+                        // 2x2 Bento live telemetry cards
+                        val metrics = serviceState.liveMetrics
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            BentoMetricCard(
+                                label = "往返延迟",
+                                value = metrics.rttMs?.let { "${it} ms" } ?: "--",
+                                modifier = Modifier.weight(1f),
+                            )
+                            BentoMetricCard(
+                                label = "实时帧率",
+                                value = if (metrics.encodeFps > 0.1) String.format(Locale.US, "%.0f fps", metrics.encodeFps) else "--",
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            BentoMetricCard(
+                                label = "编码码率",
+                                value = if (metrics.bitrateMbps > 0.01) String.format(Locale.US, "%.1f Mbps", metrics.bitrateMbps) else "--",
+                                modifier = Modifier.weight(1f),
+                            )
+                            BentoMetricCard(
+                                label = "虚拟屏 / 温控",
+                                value = "${metrics.activeSlots} 屏 · L${serviceState.thermalStatus}",
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+
+                        if (!serviceState.lastError.isNullOrBlank()) {
+                            Text(
+                                serviceState.lastError,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            FilledTonalButton(
+                                onClick = onToggleAudioRoute,
+                                modifier = Modifier.weight(1f).height(48.dp),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Text(if (serviceState.audioToCar) "声音：车机网页" else "声音：手机·蓝牙")
+                            }
+                            Button(
+                                onClick = onStopCast,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                ),
+                                modifier = Modifier.weight(1f).height(48.dp),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Text("停止投屏")
+                            }
+                        }
+                    }
+
+                    else -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("已配对车机", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(carLabel, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                            }
+                            AssistChip(
+                                onClick = onRefreshState,
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (serviceState.webOnline) Color(0xFF34C759)
+                                                else MaterialTheme.colorScheme.outline,
+                                            ),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        when {
+                                            serviceState.webOnline -> "车机在线"
+                                            serviceState.running -> "车机离线"
+                                            else -> "正在重连"
+                                        },
+                                    )
+                                },
+                            )
+                        }
+
+                        // Compact Hotspot Wi-Fi summary
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onOpenWifiSettings),
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (wifi.wifiConnected) {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val band = when (wifi.wifiBand) {
+                                    "5g" -> "5 GHz"
+                                    "6g" -> "6 GHz"
+                                    "2.4g" -> "2.4 GHz（建议切 5 GHz）"
+                                    else -> "未知频段"
+                                }
+                                Text(
+                                    if (wifi.wifiConnected) "Wi-Fi 就绪 · $band · ${wifi.wifiIp ?: "-"}"
+                                    else "未连车机 Wi-Fi 热点 · 点此去连接",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    "Wi-Fi",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+
+                        if (statusTip.isNotBlank()) {
+                            Text(statusTip, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (!serviceState.lastError.isNullOrBlank()) {
+                            Text(serviceState.lastError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        } else if (serviceState.signalingStatus.contains("发起投屏")) {
+                            Text(serviceState.signalingStatus, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                        }
+
+                        Button(
+                            onClick = onStartCast,
+                            modifier = Modifier.fillMaxWidth().height(52.dp),
+                            shape = RoundedCornerShape(16.dp),
+                        ) {
+                            Text(
+                                if (serviceState.webOnline) "开始投屏" else "等待车机上线后开始投屏",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilledTonalButton(onClick = onScanQr) {
+                                Text("重新扫码配对")
+                            }
+                            OutlinedButton(onClick = onRequestUnpair) {
+                                Text("解除配对")
+                            }
+                        }
+                    }
+                }
             }
+        }
 
+        // Secondary navigation shortcuts
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            FilledTonalButton(
+                onClick = onOpenActivationGuide,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Text("激活与权限向导")
+            }
+            OutlinedButton(
+                onClick = onOpenDiagnostics,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Text("诊断与日志")
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActivationStatusStrip(
+    activation: ActivationSnapshot?,
+    notificationAccessGranted: Boolean,
+    wirelessBusy: Boolean,
+    wirelessTip: String,
+    onOneTapActivate: () -> Unit,
+    onStartAutoActivation: () -> Unit,
+    onOpenActivationGuide: () -> Unit,
+    onOpenNotificationAccess: () -> Unit,
+) {
+    when {
+        activation == null -> {
             Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 110.dp, max = 220.dp),
-                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
             ) {
                 Text(
-                    text = recentText,
+                    "正在检测虚拟屏与系统权限…",
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+
+        activation.activeStatus == 3 && !activation.daemonNeedsRestart -> {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Surface(
                     modifier = Modifier
-                        .padding(10.dp)
-                        .verticalScroll(logScroll),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                )
-            }
-
-            if (uploadedId != null) {
-                Text(
-                    "✅ 手机诊断日志已上传，日志 ID：$uploadedId（请把此 ID 发给开发者）",
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            } else if (uploadError != null) {
-                Text(
-                    "上传失败：$uploadError",
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            if (copyTip.isNotBlank()) {
-                Text(copyTip, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Button(
-                    enabled = !uploading,
-                    onClick = {
-                        uploading = true
-                        uploadedId = null
-                        uploadError = null
-                        copyTip = ""
-                        scope.launch {
-                            NioCastSessionService.captureIceStatsForUpload()
-                            delay(250)
-                            val summary = mapOf(
-                                "signalingStatus" to signalingStatus,
-                                "webrtcState" to webrtcState,
-                                "transportPath" to transportPath,
-                                "wifiConnected" to wifi.wifiConnected,
-                                "wifiIp" to (wifi.wifiIp ?: "-"),
-                                "wifiPrefix" to wifi.prefixLength,
-                                "wifiInterface" to (wifi.interfaceName ?: "-"),
-                                "wifiBand" to wifi.wifiBand,
-                                "wifiFreqMhz" to wifi.wifiFreqMhz,
-                                "wifiRssiDbm" to wifi.wifiRssiDbm,
-                                "wifiLinkMbps" to wifi.wifiLinkMbps,
-                                "wifiHasInternet" to wifi.hasInternet,
-                                "vpnActive" to wifi.vpnActive,
-                                "vpnBlocksWifiBind" to wifi.vpnBlocksWifiBind,
-                                "wifiLinks" to linksText,
-                            )
-                            val res = withContext(Dispatchers.IO) {
-                                DiagnosticLogStore.uploadToCloudflare(
-                                    serverUrl = serverUrl,
-                                    roomId = roomId,
-                                    appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                                    summary = summary,
-                                )
-                            }
-                            uploading = false
-                            if (res.ok && res.id != null) {
-                                uploadedId = res.id
-                            } else {
-                                uploadError = res.error ?: "未知错误"
-                            }
-                        }
-                    },
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenActivationGuide),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
                 ) {
-                    Text(if (uploading) "上传中…" else "上传手机诊断日志")
-                }
-                if (uploadedId != null) {
-                    OutlinedButton(onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("NIO Cast Log ID", uploadedId))
-                        copyTip = "已复制日志 ID：$uploadedId"
-                    }) {
-                        Text("复制 ID")
-                    }
-                }
-                OutlinedButton(onClick = {
-                    DiagnosticLogStore.clear()
-                    uploadedId = null
-                    uploadError = null
-                    copyTip = ""
-                }) {
-                    Text("清空日志")
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun HotspotWifiStatusCard(
-    wifi: HotspotWifiSnapshot,
-    onOpenWifiSettings: () -> Unit,
-    onRefreshWifi: () -> Unit,
-) {
-    val containerColor = if (wifi.wifiConnected) {
-        MaterialTheme.colorScheme.surfaceVariant
-    } else {
-        MaterialTheme.colorScheme.errorContainer
-    }
-    val contentColor = if (wifi.wifiConnected) {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    } else {
-        MaterialTheme.colorScheme.onErrorContainer
-    }
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = containerColor,
-            contentColor = contentColor,
-        ),
-    ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                if (wifi.wifiConnected) "车机 Wi-Fi 热点已就绪" else "请先连接车机 Wi-Fi 热点",
-                style = MaterialTheme.typography.titleMedium,
-            )
-            if (wifi.wifiConnected) {
-                val bandLabel = when (wifi.wifiBand) {
-                    "5g" -> "5 GHz"
-                    "6g" -> "6 GHz"
-                    "2.4g" -> "2.4 GHz"
-                    else -> "未知频段"
-                }
-                val ipLabel = wifi.wifiIp ?: "正在获取 IP"
-                val radioParts = buildList {
-                    add("IP: $ipLabel")
-                    add("频段: $bandLabel")
-                    wifi.wifiRssiDbm?.let { add("${it} dBm") }
-                    wifi.wifiLinkMbps?.let { add("${it} Mbps") }
-                }.joinToString(" · ")
-                Text(radioParts, style = MaterialTheme.typography.bodySmall)
-                if (wifi.wifiBand == "2.4g") {
-                    Text(
-                        "提示：当前连接 2.4 GHz 热点，可能与蓝牙产生共存抖动；建议在车机热点设置切换至 5 GHz。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            } else {
-                Text(
-                    "NIO Cast 采用纯车机热点局域网直连（零公网中继）。请将手机连接至车机 Wi-Fi 热点，再进行扫码或加入房间。",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (!wifi.wifiConnected) {
-                    Button(onClick = onOpenWifiSettings) {
-                        Text("去连接车机热点")
-                    }
-                } else {
-                    OutlinedButton(onClick = onOpenWifiSettings) {
-                        Text("Wi-Fi 设置")
-                    }
-                }
-                OutlinedButton(onClick = onRefreshWifi) {
-                    Text("刷新热点状态")
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun UpdateBannerSection(
-    updateState: UpdateState,
-    isCasting: Boolean,
-    onStartDownload: (AppReleaseInfo) -> Unit,
-    onCancelDownload: () -> Unit,
-    onOpenDetails: () -> Unit,
-    onInstallNow: () -> Unit,
-) {
-    when (updateState) {
-        is UpdateState.UpdateAvailable -> {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                ),
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val tag = if (updateState.mandatory) "重要更新" else "发现新版本"
-                    val sizePart = if (updateState.release.size > 0L) {
-                        " · ${AppUpdatePolicy.formatBytes(updateState.release.size)}"
-                    } else {
-                        ""
-                    }
-                    Text(
-                        "$tag：v${updateState.release.versionName} (Build ${updateState.release.versionCode})$sizePart",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    if (updateState.release.releaseNotes.isNotBlank()) {
-                        Text(
-                            updateState.release.releaseNotes,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    if (isCasting) {
-                        Text(
-                            "当前正在投屏，安装更新将暂时中断连接",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Button(onClick = { onStartDownload(updateState.release) }) {
-                            Text(if (updateState.cachedApkReady) "立即安装" else "立即更新")
-                        }
-                        OutlinedButton(onClick = onOpenDetails) {
-                            Text("查看详情")
-                        }
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        val modeLabel = if (activation.method == ActivationMethod.WIRELESS_ADB) "无线调试" else "ADB 5555"
+                        Text(
+                            "已激活（$modeLabel）· 支持多虚拟屏${if (notificationAccessGranted) "与通知同步" else ""}",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                if (!notificationAccessGranted) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenNotificationAccess),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    ) {
+                        Text(
+                            "通知同步尚未开启：点此一键授权「通知使用权」，让车机显示微信/消息提醒",
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                if (activation.miuiInputAllowed == false) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenActivationGuide),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                    ) {
+                        Text(
+                            "小米设备提示：请在开发者选项同时打开「USB 调试（安全设置）」否则无法触控反控",
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
                     }
                 }
             }
         }
 
-        is UpdateState.Downloading -> {
-            val fraction = AppUpdatePolicy.computeProgressFraction(
-                updateState.downloadedBytes,
-                updateState.totalBytes,
-            )
+        activation.wirelessPaired || activation.daemonNeedsRestart -> {
             Card(
                 modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                 ),
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "正在下载新版本 v${updateState.release.versionName}…",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    if (fraction != null) {
-                        LinearProgressIndicator(
-                            progress = { fraction },
-                            modifier = Modifier.fillMaxWidth(),
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
                         )
-                    } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (activation.daemonNeedsRestart) "后台服务版本需更新" else "手机已重启，需 3 秒恢复虚拟屏权限",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
                     }
-                    val pctText = fraction?.let { " (${(it * 100).toInt()}%)" }.orEmpty()
-                    val totalText = if (updateState.totalBytes > 0L) {
-                        " / ${AppUpdatePolicy.formatBytes(updateState.totalBytes)}"
-                    } else {
-                        ""
-                    }
-                    val speedText = AppUpdatePolicy.formatSpeed(updateState.speedBytesPerSec)
-                        .takeIf { it.isNotBlank() }
-                        ?.let { " · $it" }
-                        .orEmpty()
                     Text(
-                        "${AppUpdatePolicy.formatBytes(updateState.downloadedBytes)}$totalText$pctText$speedText",
+                        if (wirelessTip.isNotBlank()) wirelessTip
+                        else "开启开发者选项中的「无线调试」开关后，点击「一键无线激活」即可恢复（无需重新配对）。",
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    OutlinedButton(onClick = onCancelDownload) {
-                        Text("取消下载")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(enabled = !wirelessBusy, onClick = onOneTapActivate) {
+                            Text(if (wirelessBusy) "激活中…" else "一键无线激活")
+                        }
+                        TextButton(onClick = onOpenActivationGuide) {
+                            Text("查看指引")
+                        }
                     }
                 }
             }
         }
 
-        is UpdateState.Verifying -> {
+        else -> {
             Card(
                 modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
                 ),
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("需先激活虚拟屏与触控反控权限", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "正在校验 v${updateState.release.versionName} 安装包 SHA-256 与签名…",
-                        style = MaterialTheme.typography.titleSmall,
+                        if (wirelessTip.isNotBlank()) wirelessTip
+                        else "纯手机端内置无线调试激活（免电脑），约 15 秒即可完成一次永久配置。",
+                        style = MaterialTheme.typography.bodySmall,
                     )
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-            }
-        }
-
-        is UpdateState.ReadyToInstall -> {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                ),
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        if (updateState.needsPermission) {
-                            "v${updateState.release.versionName} 已就绪，需授予「安装未知应用」权限"
-                        } else {
-                            "✅ v${updateState.release.versionName} 安装包已校验就绪"
-                        },
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Button(onClick = onInstallNow) {
-                        Text(if (updateState.needsPermission) "去授权并安装" else "立即安装")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(enabled = !wirelessBusy, onClick = onStartAutoActivation) {
+                            Text("一键开始自动激活")
+                        }
+                        TextButton(onClick = onOpenActivationGuide) {
+                            Text("查看图文指南")
+                        }
                     }
                 }
             }
         }
-
-        else -> Unit
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AppUpdateCard(
-    updateState: UpdateState,
-    autoCheckEnabled: Boolean,
-    isCasting: Boolean,
-    onToggleAutoCheck: (Boolean) -> Unit,
-    onCheckNow: () -> Unit,
-    onStartDownload: (AppReleaseInfo) -> Unit,
-    onCancelDownload: () -> Unit,
-    onOpenDetails: () -> Unit,
-    onInstallNow: () -> Unit,
+private fun BentoMetricCard(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("4. 应用版本与自动更新", style = MaterialTheme.typography.titleMedium)
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Text(
-                "当前版本：v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
-                style = MaterialTheme.typography.bodyMedium,
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    "启动时自动检查更新",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Switch(
-                    checked = autoCheckEnabled,
-                    onCheckedChange = onToggleAutoCheck,
-                )
-            }
-
-            when (updateState) {
-                UpdateState.Idle -> {
-                    Text(
-                        "将通过 Cloudflare 边缘节点自动检测新版本并校验 SHA-256",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                is UpdateState.Checking -> {
-                    Text("正在检查最新版本…", style = MaterialTheme.typography.bodySmall)
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-
-                is UpdateState.UpToDate -> {
-                    Text(
-                        if (updateState.serverHasRelease) {
-                            "✅ 当前已是最新版本（v${updateState.currentVersionName}）"
-                        } else {
-                            "服务端暂未发布新版 APK（请等待 GitHub Actions 构建发布）"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-
-                is UpdateState.UpdateAvailable -> {
-                    val sizeText = if (updateState.release.size > 0L) {
-                        " · ${AppUpdatePolicy.formatBytes(updateState.release.size)}"
-                    } else {
-                        ""
-                    }
-                    Text(
-                        "发现新版本：v${updateState.release.versionName} (Build ${updateState.release.versionCode})$sizeText",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    if (updateState.release.releaseNotes.isNotBlank()) {
-                        Text(
-                            "更新说明：${updateState.release.releaseNotes}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (isCasting) {
-                        Text(
-                            "提示：当前正在投屏，安装更新将暂时中断投屏连接",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-
-                is UpdateState.Downloading -> {
-                    val fraction = AppUpdatePolicy.computeProgressFraction(
-                        updateState.downloadedBytes,
-                        updateState.totalBytes,
-                    )
-                    val pctText = fraction?.let { " (${(it * 100).toInt()}%)" }.orEmpty()
-                    val speedText = AppUpdatePolicy.formatSpeed(updateState.speedBytesPerSec)
-                        .takeIf { it.isNotBlank() }
-                        ?.let { " · $it" }
-                        .orEmpty()
-                    Text(
-                        "正在下载 v${updateState.release.versionName}：${AppUpdatePolicy.formatBytes(updateState.downloadedBytes)}$pctText$speedText",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    if (fraction != null) {
-                        LinearProgressIndicator(
-                            progress = { fraction },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-                }
-
-                is UpdateState.Verifying -> {
-                    Text(
-                        "正在校验 v${updateState.release.versionName} SHA-256 与签名一致性…",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-
-                is UpdateState.ReadyToInstall -> {
-                    Text(
-                        if (updateState.needsPermission) {
-                            "v${updateState.release.versionName} 安装包已就绪，请先授予「安装未知应用」权限"
-                        } else {
-                            "✅ v${updateState.release.versionName} 安装包已通过校验，可随时安装"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-
-                is UpdateState.Error -> {
-                    Text(
-                        updateState.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val busy = updateState is UpdateState.Checking ||
-                    updateState is UpdateState.Downloading ||
-                    updateState is UpdateState.Verifying
-
-                OutlinedButton(
-                    enabled = !busy,
-                    onClick = onCheckNow,
-                ) {
-                    Text(if (updateState is UpdateState.Checking) "检查中…" else "检查更新")
-                }
-
-                when (updateState) {
-                    is UpdateState.UpdateAvailable -> {
-                        Button(onClick = { onStartDownload(updateState.release) }) {
-                            Text(if (updateState.cachedApkReady) "立即安装" else "下载并更新")
-                        }
-                        TextButton(onClick = onOpenDetails) {
-                            Text("更新说明")
-                        }
-                    }
-
-                    is UpdateState.Downloading -> {
-                        OutlinedButton(onClick = onCancelDownload) {
-                            Text("取消下载")
-                        }
-                    }
-
-                    is UpdateState.ReadyToInstall -> {
-                        Button(onClick = onInstallNow) {
-                            Text(if (updateState.needsPermission) "去授权并安装" else "立即安装")
-                        }
-                    }
-
-                    is UpdateState.Error -> {
-                        val rel = updateState.release
-                        if (updateState.canRetryDownload && rel != null) {
-                            Button(onClick = { onStartDownload(rel) }) {
-                                Text("重试下载")
-                            }
-                        }
-                    }
-
-                    else -> Unit
-                }
-            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                value,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
-}
-
-@Composable
-private fun UpdatePromptDialog(
-    state: UpdateState.UpdateAvailable,
-    isCasting: Boolean,
-    onUpdateNow: () -> Unit,
-    onSkipVersion: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val rel = state.release
-    val title = if (state.mandatory) {
-        "重要版本更新 v${rel.versionName}"
-    } else {
-        "发现新版本 v${rel.versionName}"
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 320.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    "当前版本：v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})\n" +
-                        "最新版本：v${rel.versionName} (Build ${rel.versionCode})",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                if (rel.size > 0L || rel.abi.isNotBlank()) {
-                    val sizeStr = if (rel.size > 0L) AppUpdatePolicy.formatBytes(rel.size) else "未知大小"
-                    val abiStr = if (rel.abi.isNotBlank()) " · ${rel.abi}" else ""
-                    Text(
-                        "安装包：$sizeStr$abiStr",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (rel.releaseNotes.isNotBlank()) {
-                    HorizontalDivider()
-                    Text("更新内容：", style = MaterialTheme.typography.labelLarge)
-                    Text(rel.releaseNotes, style = MaterialTheme.typography.bodySmall)
-                }
-                HorizontalDivider()
-                Text(
-                    "下载支持断点续传，安装前将自动核验 SHA-256 与应用签名。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (isCasting) {
-                    Text(
-                        "提示：当前正在投屏，安装更新将暂时中断投屏连接。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(onClick = onUpdateNow) {
-                Text(if (state.cachedApkReady) "立即安装" else "立即更新")
-            }
-        },
-        dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (!state.mandatory && rel.versionCode > 0) {
-                    TextButton(onClick = onSkipVersion) {
-                        Text("跳过此版本")
-                    }
-                }
-                TextButton(onClick = onDismiss) {
-                    Text(if (state.mandatory) "暂不" else "稍后")
-                }
-            }
-        },
-    )
 }
 
 private object NoopSignalingListener : SignalingListener {
