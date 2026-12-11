@@ -8,12 +8,13 @@ const offer = { type: "offer", sdp: "v=0\r\no=- 123 1 IN IP4 127.0.0.1" } as con
 const candidate = "candidate:1 1 udp 1 192.168.1.10 5000 typ host";
 
 function setup(t: TestContext) {
-  const timers = new Map<number, () => void>();
+  const timers = new Map<number, { delay: number; callback: () => void }>();
   const sent: SignalingMessage[] = [];
   const failures: string[] = [];
   let id = 0;
   let channelsReady = 0;
   let failAnswer = false;
+  let mockStats: Map<string, Record<string, unknown>> = new Map();
   const peers: Peer[] = [];
 
   class Peer {
@@ -32,13 +33,13 @@ function setup(t: TestContext) {
       this.localDescription = answer;
     }
     async addIceCandidate(ice: unknown) { this.candidates.push(ice); }
-    async getStats() { return new Map(); }
+    async getStats() { return mockStats; }
     close() {}
   }
 
   const globals = {
     window: {
-      setTimeout: (callback: () => void) => (timers.set(++id, callback), id),
+      setTimeout: (callback: () => void, delay = 0) => (timers.set(++id, { delay, callback }), id),
       setInterval: () => 0,
     },
     RTCPeerConnection: Peer,
@@ -61,6 +62,7 @@ function setup(t: TestContext) {
   } as SignalingClient, {
     onConnectionStateChange() {},
     onFatalDisconnect: (reason) => failures.push(reason),
+    canRenegotiateViaSignaling: () => true,
     onChannelsReady: () => { channelsReady++; },
     getActiveSlotSnapshots: () => [],
   } as Partial<WebRtcCallbacks> as WebRtcCallbacks);
@@ -74,6 +76,7 @@ function setup(t: TestContext) {
     failures,
     ready: () => channelsReady,
     failAnswer: () => { failAnswer = true; },
+    setMockStats: (stats: Map<string, Record<string, unknown>>) => { mockStats = stats; },
     start() {
       assert.equal(manager.requestNegotiation(false), true);
       const message = sent.at(-1);
@@ -149,12 +152,46 @@ test("local TCP host candidates are deferred behind UDP and flushed only if UDP 
   assert.equal(sentCandidates().length, 1);
   assert.match(sentCandidates()[0].candidate ?? "", /\budp\b/);
 
-  // Watchdog + TCP fallback timer are both armed
-  assert.equal(h.timers.size, 2);
-  const tcpFallbackTimerId = [...h.timers.keys()][1];
-  h.timers.get(tcpFallbackTimerId)?.();
-  h.timers.delete(tcpFallbackTimerId);
+  // Watchdog + fast ICE re-roll + TCP fallback timers are armed
+  const tcpEntry = [...h.timers.entries()].find(([, entry]) => entry.delay === 1500);
+  assert.ok(tcpEntry);
+  tcpEntry[1].callback();
+  h.timers.delete(tcpEntry[0]);
 
   assert.equal(sentCandidates().length, 2);
   assert.match(sentCandidates()[1].candidate ?? "", /\btcp\b/);
+});
+
+test("fast ICE re-roll creates a fresh negotiation when outbound STUN gets 0 responses", async (t) => {
+  const h = setup(t);
+  const negotiationId = h.start();
+  await h.manager.handleSignal({ ...offer, negotiationId });
+  const peer = h.peers[0];
+
+  h.setMockStats(new Map([
+    ["pair-1", { type: "candidate-pair", requestsSent: 5, responsesReceived: 0, requestsReceived: 0 }],
+  ]));
+
+  peer.onicecandidate?.({
+    candidate: {
+      candidate: "candidate:1 1 udp 2122260223 192.168.205.116 41960 typ host",
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+    } as RTCIceCandidate,
+  });
+
+  const rerollEntry = [...h.timers.entries()].find(([, entry]) => entry.delay === 2800);
+  assert.ok(rerollEntry);
+  rerollEntry[1].callback();
+  h.timers.delete(rerollEntry[0]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  const negotiateMsgs = h.sent.filter(
+    (m) => m.type === "command" && m.cmdType === "session.negotiate",
+  );
+  assert.equal(negotiateMsgs.length, 2);
+  assert.equal(
+    (negotiateMsgs[1] as Extract<SignalingMessage, { type: "command" }>).payload?.iceRestart,
+    false,
+  );
 });

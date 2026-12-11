@@ -47,6 +47,8 @@ export interface ParsedIceCandidate {
 const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const LAST_CONNECTED_LOCAL_IP_KEY = "niocast.lastLocalIp";
 export const TCP_CANDIDATE_FALLBACK_DELAY_MS = 1_500;
+export const FAST_ICE_REROLL_MS = 2_800;
+export const MAX_FAST_ICE_REROLLS = 10;
 
 function readLastConnectedLocalIp(): string | null {
   try {
@@ -275,6 +277,8 @@ export class WebRtcManager {
   private rebuildTimeoutTimer: number | null = null;
   private connectWatchdogTimer: number | null = null;
   private firstFrameTimer: number | null = null;
+  private fastRerollTimer: number | null = null;
+  private fastRerollAttempts = 0;
 
   // Transport & recovery state
   private activeTransportPath: TransportPath = "unknown";
@@ -365,8 +369,17 @@ export class WebRtcManager {
   }
 
   requestNegotiation(iceRestart: boolean, recovering = false): boolean {
-    // A restart can reuse an already negotiated peer. Replace a peer whose SDP exchange is pending.
-    const reuse = iceRestart && this.pc !== null && this.answerSent && this.pc.signalingState === "stable";
+    if (!recovering) {
+      this.fastRerollAttempts = 0;
+    }
+    // Only reuse an already connected PeerConnection; never ICE-restart a PC that failed to connect
+    // (NIO Browser Chrome 128 emits 0 local candidates on ICE restart of an unconnected PC).
+    const reuse =
+      iceRestart &&
+      this.hasEverConnected &&
+      this.pc !== null &&
+      this.answerSent &&
+      this.pc.signalingState === "stable";
     if (!reuse) this.close(!recovering);
     this.pendingRemoteCandidates = [];
     this.pendingLocalCandidates = [];
@@ -626,6 +639,7 @@ export class WebRtcManager {
       this.statsTimer = null;
     }
     this.clearConnectWatchdog();
+    this.clearFastIceReroll();
     this.onVideoFrameRendered();
     this.clearRecoveryTimers(resetRecovery);
     this.audioPlayer.release();
@@ -680,6 +694,7 @@ export class WebRtcManager {
       this.lastEffectiveState = "idle";
       this.hasEverConnected = false;
       this.rebuildAttempts = 0;
+      this.fastRerollAttempts = 0;
       this.pendingRebuildOnSignaling = false;
       this.currentIssueSeverity = null;
       this.disconnectedSince = null;
@@ -1118,6 +1133,74 @@ export class WebRtcManager {
     }
   }
 
+  private clearFastIceReroll(): void {
+    if (this.fastRerollTimer !== null) {
+      clearTimeout(this.fastRerollTimer);
+      this.fastRerollTimer = null;
+    }
+  }
+
+  private scheduleFastIceReroll(): void {
+    if (
+      this.fastRerollTimer !== null ||
+      this.hasEverConnected ||
+      this.fastRerollAttempts >= MAX_FAST_ICE_REROLLS
+    ) {
+      return;
+    }
+    const targetPc = this.pc;
+    const targetNeg = this.negotiation;
+    this.fastRerollTimer = window.setTimeout(() => {
+      this.fastRerollTimer = null;
+      if (
+        this.isClosing ||
+        this.pc !== targetPc ||
+        this.negotiation !== targetNeg ||
+        this.hasEverConnected ||
+        this.isTransportHealthy() ||
+        !targetPc ||
+        !this.callbacks.canRenegotiateViaSignaling()
+      ) {
+        return;
+      }
+      void (async () => {
+        try {
+          const stats = await targetPc.getStats();
+          if (
+            this.isClosing ||
+            this.pc !== targetPc ||
+            this.negotiation !== targetNeg ||
+            this.hasEverConnected ||
+            this.isTransportHealthy()
+          ) {
+            return;
+          }
+          let totalReqSent = 0;
+          let totalRespRecv = 0;
+          let totalReqRecv = 0;
+          stats.forEach((report) => {
+            if (report.type !== "candidate-pair") return;
+            const rec = report as unknown as Record<string, unknown>;
+            totalReqSent += Number(rec["requestsSent"] ?? 0);
+            totalRespRecv += Number(rec["responsesReceived"] ?? 0);
+            totalReqRecv += Number(rec["requestsReceived"] ?? 0);
+          });
+          if (totalReqSent > 0 && totalRespRecv === 0 && totalReqRecv === 0) {
+            this.fastRerollAttempts++;
+            webDiagLog.warn("RTC", "fast ICE re-roll (0 inbound UDP responses)", {
+              attempt: this.fastRerollAttempts,
+              max: MAX_FAST_ICE_REROLLS,
+              totalReqSent,
+            });
+            this.requestNegotiation(false, true);
+          }
+        } catch {
+          // ignore stats error
+        }
+      })();
+    }, FAST_ICE_REROLL_MS);
+  }
+
   private clearDeferredTcpCandidates(): void {
     if (this.tcpFallbackTimer !== null) {
       clearTimeout(this.tcpFallbackTimer);
@@ -1204,6 +1287,7 @@ export class WebRtcManager {
       port: parsed.port,
     });
     this.sendLocalCandidate(candidate);
+    this.scheduleFastIceReroll();
   }
 
   private attachDataChannel(channel: RTCDataChannel): void {
@@ -1284,11 +1368,13 @@ export class WebRtcManager {
     void this.captureIceStatsSnapshot("connected");
     this.hasEverConnected = true;
     this.rebuildAttempts = 0;
+    this.fastRerollAttempts = 0;
     this.pendingRebuildOnSignaling = false;
     this.currentIssueSeverity = null;
     this.disconnectedSince = null;
     this.lastEffectiveState = "connected";
     this.clearConnectWatchdog();
+    this.clearFastIceReroll();
     this.clearDeferredTcpCandidates();
     this.clearRecoveryTimers(true);
     this.callbacks.onConnectionStateChange("connected");

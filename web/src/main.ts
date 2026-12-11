@@ -2075,7 +2075,7 @@ function bindUI(): void {
 
   $<HTMLButtonElement>("btn-ice-restart").addEventListener("click", () => {
     diagMismatchAlert.style.display = "none";
-    if (webrtc.requestNegotiation(true)) {
+    if (webrtc.requestNegotiation(false)) {
       showToast("已触发热点 LAN 重新协商", "info");
     }
   });
