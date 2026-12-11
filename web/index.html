@@ -123,10 +123,10 @@
 
               <div class="passcode-row" id="passcode-row" style="display:none;">
                 <label for="passcode-input">访问口令</label>
-                <div class="passcode-input-wrap">
+                <form class="passcode-input-wrap" id="passcode-form" autocomplete="off">
                   <input id="passcode-input" type="password" placeholder="输入部署时配置的 ACCESS_PASSCODE" />
-                  <button class="cedar-btn-primary" id="btn-passcode-submit" type="button">确认</button>
-                </div>
+                  <button class="cedar-btn-primary" id="btn-passcode-submit" type="submit">确认</button>
+                </form>
               </div>
 
               <div class="pairing-cta-row">
@@ -264,7 +264,7 @@
   <!-- Immersive Exit Top Hover Handle -->
   <div class="immersive-exit-zone" id="immersive-exit-zone" style="display:none;" role="button" tabindex="0" title="点击退出沉浸全屏 (Esc)">
     <div class="immersive-exit-handle" aria-hidden="true"></div>
-    <button class="immersive-exit-pill" id="immersive-exit-pill" type="button">退出沉浸全屏 (Esc)</button>
+    <span class="immersive-exit-pill" id="immersive-exit-pill">退出沉浸全屏 (Esc)</span>
   </div>
 
   <!-- Floating Phone Notification Banner -->
@@ -298,7 +298,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
         </button>
       </div>
-      <div class="cc-body">
+      <div class="cc-body thin-scroll">
         <div class="cc-tile-grid">
           <button class="cc-tile" id="btn-audio-route" type="button" title="在手机扬声器/蓝牙与车机网页之间切换音频输出">
             <div class="cc-tile-head">
@@ -453,7 +453,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
         </button>
       </div>
-      <div class="diag-body" id="diag-body">
+      <div class="diag-body thin-scroll" id="diag-body">
         <div class="diag-alert" id="diag-mismatch-alert" style="display:none;"></div>
         <div class="diag-row"><span>信令房间</span><strong id="diag-room">--</strong></div>
         <div class="diag-row"><span>实时连接状态</span><strong id="diag-live-state">--</strong></div>
@@ -476,7 +476,7 @@
             <span>实时连接诊断日志</span>
             <span class="diag-log-count" id="diag-log-count">0 条</span>
           </div>
-          <pre class="diag-log-box" id="diag-live-log">等待诊断事件…</pre>
+          <pre class="diag-log-box thin-scroll" id="diag-live-log">等待诊断事件…</pre>
         </div>
       </div>
       <div class="modal-footer">
@@ -498,7 +498,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
         </button>
       </div>
-      <div class="activate-body">
+      <div class="activate-body thin-scroll">
         <div class="activate-option">
           <h3>方式一：手机内置无线调试激活（推荐，Android 11+ 免电脑）</h3>
           <p>无需数据线和电脑！在手机打开「开发者选项 → 无线调试」，进入 NIO Cast App 点击「无线调试配对」即可纯手机本地完成激活。重启后点「一键无线激活」3 秒恢复。</p>
@@ -531,7 +531,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
         </button>
       </div>
-      <div class="download-body">
+      <div class="download-body thin-scroll">
         <div class="download-grid">
           <div class="download-qr-col">
             <div class="apk-qr-box" id="apk-qr-box">
@@ -591,7 +591,7 @@
         <button class="manual-tab" data-manual-tab="brands" type="button">机型支持与品牌设置</button>
         <button class="manual-tab" data-manual-tab="faq" type="button">车机连接与排查</button>
       </div>
-      <div class="manual-body">
+      <div class="manual-body thin-scroll">
         <!-- Tab 1: Quickstart -->
         <div class="manual-panel active" data-manual-panel="quickstart">
           <div class="manual-callout success">
@@ -627,7 +627,7 @@
               <div class="step-num">3</div>
               <div class="step-content">
                 <h3>连接车机热点与大屏开始投屏</h3>
-                <p>请先将手机连接至车机 Wi-Fi 热点（推荐 5 GHz 频段以避开蓝牙干扰），在车机浏览器打开本网页，使用手机 App 点击 <strong>「扫码连接」</strong> 或输入 6 位配对码（也支持收藏固定房间号链接如 <code>?room=mycar2026</code>），手机上线后点击网页上的 <strong>「开始投屏」</strong> 即可同时开启最多 3 个独立虚拟屏。</p>
+                <p>请先将手机连接至车机 Wi-Fi 热点（推荐 5 GHz 频段以避开蓝牙干扰），在车机浏览器打开本网页，使用手机 App 点击 <strong>「扫码连接」</strong> 扫描页面二维码完成永久绑定；房间已在本车机浏览器固定，下次上车手机连入热点后直接点击 <strong>「开始 NIO Cast 投屏」</strong> 即可同时开启最多 3 个独立虚拟屏。</p>
               </div>
             </div>
           </div>

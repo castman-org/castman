@@ -186,7 +186,7 @@ class WirelessPairingService : Service() {
                         scanning = false,
                         busy = false,
                         succeeded = ok,
-                        message = if (ok) "✅ $detail" else "已配对成功，但自动激活未完成：$detail（可回 App 点「一键无线激活」）",
+                        message = if (ok) detail else "已配对成功，但自动激活未完成：$detail（可回 App 点「一键无线激活」）",
                     )
                     postResultNotification(
                         title = if (ok) "NIO Cast 无线调试激活成功" else "配对成功，请点击一键激活",

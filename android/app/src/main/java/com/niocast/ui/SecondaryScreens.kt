@@ -58,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -70,6 +71,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -367,8 +369,12 @@ internal fun ActivationGuideScreen(
                     )
                 }
 
-                val liveMsg = pairingState.message.ifBlank { wirelessTip }
+                val rawLiveMsg = pairingState.message.ifBlank { wirelessTip }
+                val liveMsg = rawLiveMsg.trimStart('✅', '✓', ' ')
                 if (liveMsg.isNotBlank()) {
+                    val isSuccessBanner = rawLiveMsg.startsWith("✅") ||
+                        rawLiveMsg.startsWith("✓") ||
+                        pairingState.succeeded
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -376,13 +382,29 @@ internal fun ActivationGuideScreen(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
                     ) {
-                        Text(
-                            text = liveMsg,
+                        Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (isSuccessBanner) {
+                                PhoneIconCheck(
+                                    size = 14.dp,
+                                    tint = semantic.successText,
+                                )
+                            }
+                            Text(
+                                text = liveMsg,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = if (isSuccessBanner) {
+                                    semantic.successText
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }
@@ -562,7 +584,7 @@ internal fun ActivationGuideScreen(
                                 shape = CircleShape,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = semantic.successText,
+                                    containerColor = semantic.successAction,
                                     contentColor = Color.White,
                                 ),
                             ) {
@@ -645,17 +667,30 @@ internal fun ActivationGuideScreen(
                     }
                 }
 
-                Text(
-                    text = if (showManualWireless) {
-                        "收起手动端口/配对码兜底 ▲"
-                    } else {
-                        "通知栏被折叠？展开手动输入端口/配对码 ▼"
-                    },
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.clickable { showManualWireless = !showManualWireless },
-                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showManualWireless = !showManualWireless }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = if (showManualWireless) {
+                            "收起手动端口/配对码兜底"
+                        } else {
+                            "通知栏被折叠？展开手动输入端口/配对码"
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    PhoneIconChevronRight(
+                        size = 14.dp,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.rotate(if (showManualWireless) -90f else 90f),
+                    )
+                }
 
                 if (showManualWireless) {
                     HorizontalDivider(color = semantic.outlineHairline)
@@ -1164,6 +1199,18 @@ internal fun DiagnosticsScreen(
         if (wifi.links.isEmpty()) "无"
         else wifi.links.joinToString(", ") { "${it.address.hostAddress}/${it.prefix}" }
     }
+    val linksSummaryText = remember(wifi) {
+        val ipv4Links = wifi.links.filter { it.address is java.net.Inet4Address }
+        val ipv6Count = wifi.links.count { it.address is java.net.Inet6Address }
+        when {
+            ipv4Links.isNotEmpty() -> {
+                val ipv4Str = ipv4Links.joinToString(", ") { "${it.address.hostAddress}/${it.prefix}" }
+                if (ipv6Count > 0) "$ipv4Str (+$ipv6Count IPv6)" else ipv4Str
+            }
+            ipv6Count > 0 -> "$ipv6Count 个 IPv6 地址"
+            else -> "无"
+        }
+    }
     val logScroll = rememberScrollState()
     val recentText = remember(entries) {
         if (entries.isEmpty()) "等待连接与 ICE 诊断事件…"
@@ -1216,7 +1263,7 @@ internal fun DiagnosticsScreen(
                     "实时 RTT",
                     serviceState.liveMetrics.rttMs?.let { "$it ms" } ?: "--",
                 )
-                DiagnosticKvRow("网卡接口", "${wifi.interfaceName ?: "-"} · $linksText")
+                DiagnosticKvRow("网卡接口", "${wifi.interfaceName ?: "-"} · $linksSummaryText")
 
                 if (wifi.vpnActive) {
                     Text(
@@ -1298,17 +1345,30 @@ internal fun DiagnosticsScreen(
                         },
                     )
                 }
-                Text(
-                    text = recentText,
+                Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 120.dp, max = 260.dp)
-                        .verticalScroll(logScroll),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                        .heightIn(min = 110.dp, max = 200.dp)
+                        .clip(RoundedCornerShape(12.dp)),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(logScroll)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = recentText,
+                            modifier = Modifier.fillMaxWidth(),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
 
@@ -1426,7 +1486,7 @@ private fun DiagnosticKvRow(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = Alignment.Top,
     ) {
         Text(
             text = label,
@@ -1439,6 +1499,8 @@ private fun DiagnosticKvRow(label: String, value: String) {
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f),
         )
     }
 }
@@ -1662,18 +1724,19 @@ internal fun VersionAndUpdateScreen(
 
                     else -> {
                         val busy = updateState is UpdateState.Checking || updateState is UpdateState.Verifying
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 enabled = !busy,
                                 onClick = onCheckNow,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(46.dp),
                                 shape = CircleShape,
                             ) {
                                 Text(
                                     text = if (updateState is UpdateState.Checking) "检查中…" else "检查更新",
-                                    fontSize = 12.sp,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
                             }
                             if (updateState is UpdateState.Error &&
@@ -1682,6 +1745,9 @@ internal fun VersionAndUpdateScreen(
                             ) {
                                 OutlinedButton(
                                     onClick = { onStartDownload(updateState.release) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(42.dp),
                                     shape = CircleShape,
                                 ) {
                                     Text("重试下载", fontSize = 12.sp)

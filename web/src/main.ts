@@ -93,7 +93,7 @@ const browserLabelText = $<HTMLElement>("browser-label-text");
 const btnImmersive = $<HTMLButtonElement>("btn-immersive");
 const btnTheme = $<HTMLButtonElement>("btn-theme");
 const immersiveExitZone = $<HTMLElement>("immersive-exit-zone");
-const immersiveExitPill = $<HTMLButtonElement>("immersive-exit-pill");
+const immersiveExitPill = $<HTMLElement>("immersive-exit-pill");
 const btnNotifCenter = $<HTMLButtonElement>("btn-notif-center");
 const notifUnreadBadge = $<HTMLElement>("notif-unread-badge");
 const btnControlCenter = $<HTMLButtonElement>("btn-control-center");
@@ -125,6 +125,7 @@ const btnStandbyDownload = $<HTMLButtonElement>("btn-standby-download");
 
 const qrBox = $<HTMLElement>("qr-box");
 const passcodeRow = $<HTMLElement>("passcode-row");
+const passcodeForm = document.getElementById("passcode-form") as HTMLFormElement | null;
 const passcodeInput = $<HTMLInputElement>("passcode-input");
 const btnPasscodeSubmit = $<HTMLButtonElement>("btn-passcode-submit");
 const phoneStatusBox = $<HTMLElement>("phone-status-box");
@@ -206,7 +207,7 @@ const PINNED_STORAGE_KEY = "niocast_pinned_apps";
 const RECENT_STORAGE_KEY = "niocast_recent_apps";
 const ORIENTATION_PREFS_STORAGE_KEY = "niocast_app_orientation_prefs";
 const DRIVING_DND_STORAGE_KEY = "niocast_driving_dnd";
-const MAX_RECENT_APPS = 5;
+const MAX_RECENT_APPS = 3;
 const DEFAULT_PINNED_APPS = [
   "com.autonavi.minimap",
   "com.netease.cloudmusic",
@@ -1570,7 +1571,34 @@ function formatNotifClock(ts: number): string {
   });
 }
 
+function applyNotificationIcon(
+  el: HTMLElement,
+  item: PhoneNotificationItem,
+  fallbackInitial: string,
+): void {
+  if (item.icon) {
+    el.innerHTML = `<img src="${item.icon}" alt="" />`;
+    return;
+  }
+  const appIcon = item.packageName
+    ? allApps.find((a) => a.packageName === item.packageName)?.icon
+    : undefined;
+  if (appIcon) {
+    el.innerHTML = `<img src="${appIcon}" alt="" />`;
+    return;
+  }
+  el.textContent = fallbackInitial;
+  if (item.packageName) {
+    void iconCache.get(item.packageName).then((cached) => {
+      if (cached && el.isConnected) {
+        el.innerHTML = `<img src="${cached}" alt="" />`;
+      }
+    });
+  }
+}
+
 function renderNotificationCenterList(): void {
+  btnNotifClear.disabled = phoneNotifications.length === 0;
   if (phoneNotifications.length === 0) {
     notifCenterList.innerHTML = `<div class="notif-empty">暂无手机通知（需在手机端授予「通知读取权限」）</div>`;
     return;
@@ -1593,11 +1621,7 @@ function renderNotificationCenterList(): void {
       </div>
     `;
     const iconEl = row.querySelector<HTMLElement>(".notif-item-icon")!;
-    if (item.icon) {
-      iconEl.innerHTML = `<img src="${item.icon}" alt="" />`;
-    } else {
-      iconEl.textContent = initial;
-    }
+    applyNotificationIcon(iconEl, item, initial);
     row.querySelector(".notif-item-top strong")!.textContent = appLabel;
     const summary = [item.title, item.text].filter(Boolean).join(" · ");
     row.querySelector(".notif-item-text")!.textContent = summary || "点击打开应用";
@@ -1628,11 +1652,11 @@ function pushPhoneNotification(item: PhoneNotificationItem): void {
   notifBannerApp.textContent = appLabel;
   notifBannerTitle.textContent = item.title || "";
   notifBannerText.textContent = item.text || "点击打开对应应用";
-  if (item.icon) {
-    notifBannerIcon.innerHTML = `<img src="${item.icon}" alt="" />`;
-  } else {
-    notifBannerIcon.textContent = (appLabel || "通").slice(0, 1).toUpperCase();
-  }
+  applyNotificationIcon(
+    notifBannerIcon,
+    item,
+    (appLabel || "通").slice(0, 1).toUpperCase(),
+  );
   notifBannerWrap.style.display = "block";
   if (notifBannerTimer !== null) clearTimeout(notifBannerTimer);
   notifBannerTimer = window.setTimeout(() => {
@@ -3085,6 +3109,7 @@ function bindUI(): void {
       : "驾驶免打扰: 关";
   };
   syncDrivingDndUI();
+  btnNotifClear.disabled = phoneNotifications.length === 0;
 
   // Dock launcher toggle: Launcher Pad <-> Multi-Display Stage
   btnLauncherToggle.addEventListener("click", () => {
@@ -3170,7 +3195,15 @@ function bindUI(): void {
     setImmersiveMode(false);
   });
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && immersiveMode) {
+    if (e.key !== "Escape") return;
+    const openOverlays = Array.from(
+      document.querySelectorAll<HTMLElement>(".modal-overlay"),
+    ).filter((el) => el.style.display !== "none" && getComputedStyle(el).display !== "none");
+    if (openOverlays.length > 0) {
+      openOverlays[openOverlays.length - 1].style.display = "none";
+      return;
+    }
+    if (immersiveMode) {
       setImmersiveMode(false);
     }
   });
@@ -3403,13 +3436,20 @@ function bindUI(): void {
       void createAndConnectNewRoom({ reason: "initial" });
     }
   };
-  btnPasscodeSubmit.addEventListener("click", submitPasscode);
-  passcodeInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
+  if (passcodeForm) {
+    passcodeForm.addEventListener("submit", (e) => {
       e.preventDefault();
       submitPasscode();
-    }
-  });
+    });
+  } else {
+    btnPasscodeSubmit.addEventListener("click", submitPasscode);
+    passcodeInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitPasscode();
+      }
+    });
+  }
 
   const reinitRoomChannel = () => {
     $<HTMLElement>("diag-modal").style.display = "none";
