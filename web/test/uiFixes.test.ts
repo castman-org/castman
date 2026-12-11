@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import {
   computeContainedContentRect,
@@ -250,6 +250,28 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
   assert.match(indexHtml, /id="btn-reset-connection"[^>]*>重置连接<\/button>/);
   assert.match(manifest, /"name":\s*"NIO Cast[^"]*"/);
   assert.equal(manifest.includes("公网"), false);
+
+  assert.match(indexHtml, /<link rel="icon" href="\/favicon\.ico" sizes="32x32" \/>/);
+  assert.match(indexHtml, /<link rel="icon" type="image\/svg\+xml" href="\/favicon\.svg" \/>/);
+  assert.match(indexHtml, /<link rel="apple-touch-icon" sizes="180x180" href="\/apple-touch-icon\.png" \/>/);
+  assert.match(indexHtml, /class="topbar-brand-icon" src="\/favicon\.svg"/);
+  assert.match(indexHtml, /class="apk-brand-icon" src="\/favicon\.svg"/);
+
+  const parsedManifest = JSON.parse(manifest) as {
+    icons?: Array<{ src: string; sizes?: string; type?: string; purpose?: string }>;
+  };
+  assert.ok(Array.isArray(parsedManifest.icons) && parsedManifest.icons.length >= 4);
+  const purposes = new Set(parsedManifest.icons.map((icon) => icon.purpose));
+  assert.ok(purposes.has("any"), "manifest must declare standard any-purpose icons");
+  assert.ok(purposes.has("maskable"), "manifest must declare maskable icons");
+  for (const iconPath of [
+    "../public/favicon.ico",
+    "../public/favicon.svg",
+    "../public/apple-touch-icon.png",
+    ...parsedManifest.icons.map((icon) => `../public${icon.src}`),
+  ]) {
+    assert.equal(existsSync(new URL(iconPath, import.meta.url)), true, `missing web icon asset: ${iconPath}`);
+  }
 
   const mainTs = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
   assert.match(mainTs, /let audioRouteTarget:\s*AudioOutputRoute\s*=\s*"device";/);

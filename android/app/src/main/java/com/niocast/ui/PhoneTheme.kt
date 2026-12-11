@@ -3,6 +3,7 @@ package com.niocast.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -11,9 +12,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -160,6 +164,120 @@ internal fun NioCastTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             content = content,
+        )
+    }
+}
+
+@Composable
+internal fun PhoneBrandIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 28.dp,
+) {
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(size * 0.22f)),
+    ) {
+        val w = this.size.width
+        val h = this.size.height
+        fun tx(x: Float): Float = (x - 16f) / 76f * w
+        fun ty(y: Float): Float = (y - 16f) / 76f * h
+        fun ts(s: Float): Float = s / 76f * w
+
+        drawRect(color = Color(0xFF0B0D12))
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0xD91A2433), Color(0xD9090B0F)),
+                center = Offset(tx(54f), ty(42f)),
+                radius = ts(56f),
+            ),
+        )
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0x2E4AC4D4), Color(0x004AC4D4)),
+                center = Offset(tx(54f), ty(25f)),
+                radius = ts(42f),
+            ),
+        )
+
+        val framePath = Path().apply {
+            moveTo(tx(28.5f), ty(48.2f))
+            lineTo(tx(28.5f), ty(40.7f))
+            arcTo(
+                rect = Rect(tx(28.5f), ty(34.5f), tx(40.9f), ty(46.9f)),
+                startAngleDegrees = 180f,
+                sweepAngleDegrees = 90f,
+                forceMoveTo = false,
+            )
+            lineTo(tx(73.3f), ty(34.5f))
+            arcTo(
+                rect = Rect(tx(67.1f), ty(34.5f), tx(79.5f), ty(46.9f)),
+                startAngleDegrees = 270f,
+                sweepAngleDegrees = 90f,
+                forceMoveTo = false,
+            )
+            lineTo(tx(79.5f), ty(67.3f))
+            arcTo(
+                rect = Rect(tx(67.1f), ty(61.1f), tx(79.5f), ty(73.5f)),
+                startAngleDegrees = 0f,
+                sweepAngleDegrees = 90f,
+                forceMoveTo = false,
+            )
+            lineTo(tx(53.0f), ty(73.5f))
+        }
+        drawPath(
+            path = framePath,
+            color = Color(0xFFF3F4F6),
+            style = Stroke(width = ts(4.6f), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+
+        drawCircle(
+            color = Color(0xFF5CD6E5),
+            radius = ts(3.0f),
+            center = Offset(tx(29.5f), ty(72.5f)),
+        )
+        drawArc(
+            color = Color(0xFF4AC4D4),
+            startAngle = -90f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(tx(20.3f), ty(63.3f)),
+            size = Size(ts(18.4f), ts(18.4f)),
+            style = Stroke(width = ts(4.2f), cap = StrokeCap.Round),
+        )
+        drawArc(
+            color = Color(0xFF4AC4D4),
+            startAngle = -90f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(tx(13.1f), ty(56.1f)),
+            size = Size(ts(32.8f), ts(32.8f)),
+            style = Stroke(width = ts(4.2f), cap = StrokeCap.Round),
+        )
+
+        drawRoundRect(
+            color = Color(0x6B4AC4D4),
+            topLeft = Offset(tx(50.5f), ty(42.5f)),
+            size = Size(ts(9.3f), ts(20.0f)),
+            cornerRadius = CornerRadius(ts(2.4f), ts(2.4f)),
+        )
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(Color(0xFF6CE0EE), Color(0xFF29A3B5)),
+                startY = ty(42.5f),
+                endY = ty(65.5f),
+            ),
+            topLeft = Offset(tx(62.6f), ty(42.5f)),
+            size = Size(ts(9.8f), ts(23.0f)),
+            cornerRadius = CornerRadius(ts(2.4f), ts(2.4f)),
+        )
+
+        drawRoundRect(
+            color = Color(0x1CFFFFFF),
+            topLeft = Offset(w * 0.008f, h * 0.008f),
+            size = Size(w * 0.984f, h * 0.984f),
+            cornerRadius = CornerRadius(w * 0.212f, h * 0.212f),
+            style = Stroke(width = w * 0.015f),
         )
     }
 }

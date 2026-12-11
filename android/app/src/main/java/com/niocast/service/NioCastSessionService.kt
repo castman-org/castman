@@ -20,6 +20,7 @@ import android.service.quicksettings.TileService
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.niocast.BuildConfig
+import com.niocast.R
 import com.niocast.apps.AppCatalogManager
 import com.niocast.network.DiagnosticLogStore
 import com.niocast.network.HotspotNetworkGuard
@@ -1471,7 +1472,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(if (_state.value.casting) "NIO Cast 热点投屏中" else "NIO Cast 车机已连接待机")
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(R.drawable.ic_stat_niocast)
             .setOngoing(true)
         if (contentPi != null) {
             builder.setContentIntent(contentPi)

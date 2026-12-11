@@ -340,10 +340,21 @@ select {
 }
 
 .topbar-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   font-size: 12px;
   font-weight: 300;
   letter-spacing: 0.08em;
   color: var(--skin-text-muted);
+}
+
+.topbar-brand-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  flex-shrink: 0;
+  display: block;
 }
 
 @media (max-width: 720px) {
@@ -3273,6 +3284,15 @@ input[type="password"]:focus {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.apk-brand-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  flex-shrink: 0;
+  display: block;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
 }
 
 .apk-title-row strong {

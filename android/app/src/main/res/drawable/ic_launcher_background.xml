@@ -1,0 +1,48 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Base Cedar Obsidian -->
+    <path
+        android:fillColor="#0B0D12"
+        android:pathData="M0,0h108v108h-108z" />
+
+    <!-- Upper-center slate depth glow -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="42"
+                android:gradientRadius="56"
+                android:type="radial">
+                <item
+                    android:color="#D91A2433"
+                    android:offset="0" />
+                <item
+                    android:color="#D9090B0F"
+                    android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Soft top Cedar Cyan ambient aura -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="25"
+                android:gradientRadius="42"
+                android:type="radial">
+                <item
+                    android:color="#294AC4D4"
+                    android:offset="0" />
+                <item
+                    android:color="#004AC4D4"
+                    android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

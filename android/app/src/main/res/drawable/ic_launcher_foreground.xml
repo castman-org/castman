@@ -1,0 +1,55 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer Cockpit Display Frame -->
+    <path
+        android:pathData="M28.5,48.2 L28.5,40.7 A6.2,6.2 0 0 1 34.7,34.5 L73.3,34.5 A6.2,6.2 0 0 1 79.5,40.7 L79.5,67.3 A6.2,6.2 0 0 1 73.3,73.5 L53.0,73.5"
+        android:strokeColor="#F3F4F6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4.6" />
+
+    <!-- Wireless Cast Emitter -->
+    <path
+        android:fillColor="#5CD6E5"
+        android:pathData="M26.5,72.5 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
+
+    <path
+        android:pathData="M29.5,63.3 A9.2,9.2 0 0 1 38.7,72.5"
+        android:strokeColor="#4AC4D4"
+        android:strokeLineCap="round"
+        android:strokeWidth="4.2" />
+
+    <path
+        android:pathData="M29.5,56.1 A16.4,16.4 0 0 1 45.9,72.5"
+        android:strokeColor="#4AC4D4"
+        android:strokeLineCap="round"
+        android:strokeWidth="4.2" />
+
+    <!-- Dual Virtual Display Panes -->
+    <path
+        android:fillColor="#6B4AC4D4"
+        android:pathData="M52.9,42.5 L57.4,42.5 A2.4,2.4 0 0 1 59.8,44.9 L59.8,60.1 A2.4,2.4 0 0 1 57.4,62.5 L52.9,62.5 A2.4,2.4 0 0 1 50.5,60.1 L50.5,44.9 A2.4,2.4 0 0 1 52.9,42.5 Z" />
+
+    <path android:pathData="M65.0,42.5 L70.0,42.5 A2.4,2.4 0 0 1 72.4,44.9 L72.4,63.1 A2.4,2.4 0 0 1 70.0,65.5 L65.0,65.5 A2.4,2.4 0 0 1 62.6,63.1 L62.6,44.9 A2.4,2.4 0 0 1 65.0,42.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="67.5"
+                android:endY="65.5"
+                android:startX="67.5"
+                android:startY="42.5"
+                android:type="linear">
+                <item
+                    android:color="#FF6CE0EE"
+                    android:offset="0" />
+                <item
+                    android:color="#FF29A3B5"
+                    android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>
