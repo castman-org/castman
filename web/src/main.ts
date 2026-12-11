@@ -32,6 +32,7 @@ import {
 import {
   createWebUpdateChecker,
   prepareAndReloadForUpdate,
+  stripForceReloadParam,
 } from "./core/versionCheck.ts";
 import {
   formatCastStatusText,
@@ -3932,6 +3933,10 @@ function initWebUpdateNotifier(): void {
 }
 
 async function bootstrap(): Promise<void> {
+  const cleanedUrl = stripForceReloadParam(location.href);
+  if (cleanedUrl !== null) {
+    history.replaceState(null, "", cleanedUrl);
+  }
   renderWebBuildInfo();
   initDisplaySlots();
   bindUI();

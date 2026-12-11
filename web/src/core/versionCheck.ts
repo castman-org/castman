@@ -2,6 +2,28 @@ import type { WebBuildInfo } from "./buildInfo.ts";
 
 export const SW_MSG_SHELL_UPDATED = "NIOCAST_SHELL_UPDATED";
 export const SW_MSG_PREPARE_RELOAD = "NIOCAST_PREPARE_RELOAD";
+export const FORCE_RELOAD_PARAM = "_nc_r";
+
+export function buildForceReloadUrl(
+  currentHref: string,
+  now = Date.now(),
+): string {
+  const url = new URL(currentHref, "http://localhost");
+  url.searchParams.set(FORCE_RELOAD_PARAM, String(now));
+  if (/^https?:\/\//i.test(currentHref)) {
+    return url.toString();
+  }
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
+export function stripForceReloadParam(currentHref: string): string | null {
+  const url = new URL(currentHref, "http://localhost");
+  if (!url.searchParams.has(FORCE_RELOAD_PARAM)) {
+    return null;
+  }
+  url.searchParams.delete(FORCE_RELOAD_PARAM);
+  return `${url.pathname}${url.search}${url.hash}`;
+}
 
 export function buildInfoFingerprint(info: WebBuildInfo): string {
   return [
@@ -87,57 +109,137 @@ export async function fetchRemoteBuildInfo(
   }
 }
 
-function waitForSwPrepareReload(timeoutMs = 2_500): Promise<void> {
-  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
-    return Promise.resolve();
+export function collectCurrentPageAssetUrls(
+  doc: Document | undefined = typeof document !== "undefined" ? document : undefined,
+): string[] {
+  if (!doc) return [];
+  const baseOrigin =
+    typeof location !== "undefined" ? location.origin : "http://localhost";
+  const urls = new Set<string>();
+  const elements = doc.querySelectorAll("script[src], link[href]");
+  for (const el of Array.from(elements)) {
+    const raw = el.getAttribute("src") ?? el.getAttribute("href");
+    if (!raw) continue;
+    try {
+      const parsed = new URL(raw, baseOrigin);
+      if (parsed.origin === baseOrigin && parsed.pathname.startsWith("/assets/")) {
+        urls.add(`${parsed.pathname}${parsed.search}`);
+      }
+    } catch {
+      // ignore invalid URLs
+    }
   }
+  return Array.from(urls);
+}
 
-  const tasks: Promise<unknown>[] = [];
+export async function clearCachedShellEntries(
+  cachesImpl: CacheStorage | undefined = typeof caches !== "undefined"
+    ? caches
+    : undefined,
+): Promise<void> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return;
+  }
+  if (!cachesImpl) return;
+  try {
+    const keys = await cachesImpl.keys();
+    await Promise.all(
+      keys
+        .filter((key) => key.startsWith("niocast-shell-"))
+        .map(async (key) => {
+          const cache = await cachesImpl.open(key);
+          await Promise.all([cache.delete("/"), cache.delete("/index.html")]);
+        }),
+    );
+  } catch {
+    // ignore CacheStorage access failures
+  }
+}
+
+export function waitForSwPrepareReload(timeoutMs = 8_000): Promise<boolean> {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
+    return Promise.resolve(false);
+  }
 
   const controller = navigator.serviceWorker.controller;
-  if (controller && typeof MessageChannel !== "undefined") {
-    tasks.push(
-      new Promise<void>((resolve) => {
-        const channel = new MessageChannel();
-        channel.port1.onmessage = () => resolve();
-        try {
-          controller.postMessage({ type: SW_MSG_PREPARE_RELOAD }, [
-            channel.port2,
-          ]);
-        } catch {
-          resolve();
-        }
-      }),
-    );
-  }
-
-  if (typeof navigator.serviceWorker.getRegistration === "function") {
-    tasks.push(
-      navigator.serviceWorker
+  if (!controller) {
+    if (typeof navigator.serviceWorker.getRegistration === "function") {
+      void navigator.serviceWorker
         .getRegistration("/")
         .then((reg) => reg?.update())
-        .catch(() => {}),
-    );
+        .catch(() => {});
+    }
+    return Promise.resolve(false);
   }
 
-  if (tasks.length === 0) return Promise.resolve();
+  if (typeof MessageChannel === "undefined") {
+    return Promise.resolve(false);
+  }
 
-  return new Promise<void>((resolve) => {
-    const timer = globalThis.setTimeout(resolve, timeoutMs);
-    void Promise.allSettled(tasks).finally(() => {
+  const currentAssets = collectCurrentPageAssetUrls();
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (refreshed: boolean) => {
+      if (settled) return;
+      settled = true;
       globalThis.clearTimeout(timer);
-      resolve();
-    });
+      resolve(refreshed);
+    };
+
+    const timer = globalThis.setTimeout(() => finish(false), timeoutMs);
+    const channel = new MessageChannel();
+    channel.port1.onmessage = (event: MessageEvent<{ refreshed?: unknown }>) => {
+      finish(event.data?.refreshed === true);
+    };
+
+    try {
+      controller.postMessage(
+        { type: SW_MSG_PREPARE_RELOAD, currentAssets },
+        [channel.port2],
+      );
+    } catch {
+      finish(false);
+    }
   });
+}
+
+export interface PrepareReloadOptions {
+  timeoutMs?: number;
+  prepareSw?: () => Promise<boolean>;
+  clearShellCache?: () => Promise<void>;
+  reload?: () => void;
+  navigate?: (url: string) => void;
+  getHref?: () => string;
+  now?: () => number;
 }
 
 /**
  * Ensures the App-Shell Service Worker refreshes its cached HTML/assets before
  * reloading, so a single click always lands on the newly deployed build.
  */
-export async function prepareAndReloadForUpdate(): Promise<void> {
-  await waitForSwPrepareReload(2_500);
-  window.location.reload();
+export async function prepareAndReloadForUpdate(
+  options: PrepareReloadOptions = {},
+): Promise<void> {
+  const timeoutMs = options.timeoutMs ?? 8_000;
+  const prepareSw =
+    options.prepareSw ?? (() => waitForSwPrepareReload(timeoutMs));
+  const clearShellCache =
+    options.clearShellCache ?? (() => clearCachedShellEntries());
+  const reload = options.reload ?? (() => window.location.reload());
+  const navigate =
+    options.navigate ?? ((url: string) => window.location.replace(url));
+  const getHref = options.getHref ?? (() => window.location.href);
+  const now = options.now ?? (() => Date.now());
+
+  const refreshed = await prepareSw();
+  if (refreshed) {
+    reload();
+    return;
+  }
+
+  await clearShellCache();
+  navigate(buildForceReloadUrl(getHref(), now()));
 }
 
 export interface WebUpdateCheckerOptions {

@@ -13,10 +13,10 @@
   Cache-Control: public, max-age=3600
 
 /
-  Cache-Control: public, max-age=60, stale-while-revalidate=300
+  Cache-Control: no-cache, no-store, must-revalidate
 
 /index.html
-  Cache-Control: public, max-age=60, stale-while-revalidate=300
+  Cache-Control: no-cache, no-store, must-revalidate
 
 /*
   X-Content-Type-Options: nosniff

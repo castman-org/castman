@@ -3,8 +3,9 @@
 // head-unit browsers open instantly even over slow cross-border connections,
 // while updating the shell atomically in the background.
 
-const CACHE_NAME = "niocast-shell-v2";
+const CACHE_NAME = "niocast-shell-v3";
 const SHELL_KEY = "/";
+const FORCE_RELOAD_PARAM = "_nc_r";
 
 const ASSET_REF_RE = /(?:src|href)=["'](\/assets\/[^"']+)["']/g;
 
@@ -16,6 +17,16 @@ function extractAssetUrls(html) {
     if (match[1]) urls.add(match[1]);
   }
   return Array.from(urls);
+}
+
+function haveSameAssetSet(a, b) {
+  const left = Array.from(new Set(a)).sort();
+  const right = Array.from(new Set(b)).sort();
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
 }
 
 function shouldBypass(url) {
@@ -32,7 +43,7 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => revalidateShellAndAssets(cache))
+      .then((cache) => revalidateShellAndAssets(cache, { silent: true }))
       .catch(() => {})
       .then(() => self.skipWaiting()),
   );
@@ -71,8 +82,17 @@ async function revalidateShellAndAssets(cache, options) {
   const prevCached = await cache.match(SHELL_KEY);
   const prevHtml = prevCached ? await prevCached.clone().text().catch(() => "") : "";
 
-  const resp = await fetch(new Request(SHELL_KEY, { cache: "no-cache" }));
-  if (!resp || !resp.ok) return resp;
+  const fetchUrl =
+    options && options.bustCache ? `${SHELL_KEY}?_nc_sw=${Date.now()}` : SHELL_KEY;
+  const resp = await fetch(new Request(fetchUrl, { cache: "no-store" }));
+  if (
+    !resp ||
+    !resp.ok ||
+    resp.redirected ||
+    resp.type === "opaqueredirect"
+  ) {
+    return { ok: false, updated: false, resp };
+  }
 
   const htmlClone = resp.clone();
   const htmlText = await htmlClone.text();
@@ -98,8 +118,18 @@ async function revalidateShellAndAssets(cache, options) {
       }),
     );
     if (!results.every(Boolean)) {
-      return resp;
+      return { ok: false, updated: false, resp };
     }
+  }
+
+  if (
+    options &&
+    Array.isArray(options.currentAssets) &&
+    options.currentAssets.length > 0 &&
+    assetUrls.length > 0 &&
+    haveSameAssetSet(assetUrls, options.currentAssets)
+  ) {
+    return { ok: false, updated: false, resp };
   }
 
   await cache.put(SHELL_KEY, resp.clone());
@@ -111,7 +141,7 @@ async function revalidateShellAndAssets(cache, options) {
   ) {
     void notifyClientsShellUpdated();
   }
-  return resp;
+  return { ok: true, updated: true, resp };
 }
 
 self.addEventListener("message", (event) => {
@@ -123,18 +153,33 @@ self.addEventListener("message", (event) => {
     caches
       .open(CACHE_NAME)
       .then(async (cache) => {
+        let refreshed = false;
         try {
-          const resp = await revalidateShellAndAssets(cache, { silent: true });
-          if (!resp || !resp.ok) {
+          const result = await revalidateShellAndAssets(cache, {
+            silent: true,
+            bustCache: true,
+            currentAssets: Array.isArray(data.currentAssets)
+              ? data.currentAssets
+              : undefined,
+          });
+          if (result && result.ok && result.updated) {
+            refreshed = true;
+          } else {
             await cache.delete(SHELL_KEY);
           }
         } catch {
           await cache.delete(SHELL_KEY).catch(() => {});
         }
+        return refreshed;
       })
-      .finally(() => {
+      .then((refreshed) => {
         if (replyPort) {
-          replyPort.postMessage({ ok: true });
+          replyPort.postMessage({ ok: true, refreshed: Boolean(refreshed) });
+        }
+      })
+      .catch(() => {
+        if (replyPort) {
+          replyPort.postMessage({ ok: true, refreshed: false });
         }
       }),
   );
@@ -165,12 +210,35 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Navigation / SPA shell (including /?room=xxx bookmarks): Stale-While-Revalidate
+  // Navigation / SPA shell (including /?room=xxx bookmarks):
+  // Force-reload requests use Network-First; normal loads use Stale-While-Revalidate.
   if (
     request.mode === "navigate" ||
     url.pathname === "/" ||
     url.pathname === "/index.html"
   ) {
+    if (url.searchParams.has(FORCE_RELOAD_PARAM)) {
+      event.respondWith(
+        caches.open(CACHE_NAME).then(async (cache) => {
+          const cached = await cache.match(SHELL_KEY);
+          try {
+            const result = await revalidateShellAndAssets(cache, {
+              silent: true,
+              bustCache: true,
+            });
+            if (result && result.resp && result.resp.ok) {
+              return result.resp;
+            }
+          } catch {
+            // fall back below
+          }
+          if (cached) return cached;
+          return fetch(request);
+        }),
+      );
+      return;
+    }
+
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
         const cached = await cache.match(SHELL_KEY);
@@ -180,7 +248,7 @@ self.addEventListener("fetch", (event) => {
           return cached;
         }
         const fresh = await networkUpdate;
-        if (fresh) return fresh;
+        if (fresh && fresh.resp) return fresh.resp;
         return fetch(request);
       }),
     );

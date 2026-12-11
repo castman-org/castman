@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { WebBuildInfo } from "../src/core/buildInfo.ts";
 import {
+  buildForceReloadUrl,
   buildInfoFingerprint,
   createWebUpdateChecker,
   fetchRemoteBuildInfo,
   isNewerWebBuild,
   parseRemoteBuildInfo,
+  prepareAndReloadForUpdate,
+  stripForceReloadParam,
 } from "../src/core/versionCheck.ts";
 
 const CURRENT_PROD: WebBuildInfo = {
@@ -174,4 +177,92 @@ test("createWebUpdateChecker notifies once per version and respects dismiss unti
   };
   await checker.checkNow(true);
   assert.equal(notified.length, 2);
+});
+
+test("buildForceReloadUrl preserves existing params and hash while setting _nc_r", () => {
+  assert.equal(
+    buildForceReloadUrl(
+      "https://nio-cast.wnli.cc/?room=room_abc&skin=cedar-obsidian&_nc_r=111#panel",
+      999999,
+    ),
+    "https://nio-cast.wnli.cc/?room=room_abc&skin=cedar-obsidian&_nc_r=999999#panel",
+  );
+  assert.equal(
+    buildForceReloadUrl("/?room=room_xyz#top", 12345),
+    "/?room=room_xyz&_nc_r=12345#top",
+  );
+});
+
+test("stripForceReloadParam removes only _nc_r and returns null when absent", () => {
+  assert.equal(
+    stripForceReloadParam("https://nio-cast.wnli.cc/?room=room_abc&skin=classic"),
+    null,
+  );
+  assert.equal(
+    stripForceReloadParam(
+      "https://nio-cast.wnli.cc/?room=room_abc&_nc_r=12345&skin=classic#hash",
+    ),
+    "/?room=room_abc&skin=classic#hash",
+  );
+  assert.equal(
+    stripForceReloadParam("https://nio-cast.wnli.cc/?_nc_r=12345"),
+    "/",
+  );
+});
+
+test("prepareAndReloadForUpdate reloads directly without clearing cache when SW confirms refresh", async () => {
+  let cleared = false;
+  let reloaded = false;
+  let navigatedTo = "";
+
+  await prepareAndReloadForUpdate({
+    prepareSw: async () => true,
+    clearShellCache: async () => {
+      cleared = true;
+    },
+    reload: () => {
+      reloaded = true;
+    },
+    navigate: (url) => {
+      navigatedTo = url;
+    },
+    getHref: () => "https://nio-cast.wnli.cc/?room=room_abc",
+    now: () => 1700000000000,
+  });
+
+  assert.equal(reloaded, true);
+  assert.equal(cleared, false);
+  assert.equal(navigatedTo, "");
+});
+
+test("prepareAndReloadForUpdate clears shell cache and navigates with _nc_r when SW did not refresh", async () => {
+  const events: string[] = [];
+  let reloaded = false;
+  let navigatedTo = "";
+
+  await prepareAndReloadForUpdate({
+    prepareSw: async () => {
+      events.push("prepare");
+      return false;
+    },
+    clearShellCache: async () => {
+      events.push("clear");
+    },
+    reload: () => {
+      reloaded = true;
+    },
+    navigate: (url) => {
+      events.push("navigate");
+      navigatedTo = url;
+    },
+    getHref: () => "https://nio-cast.wnli.cc/?room=room_abc&skin=cedar-obsidian#main",
+    now: () => 1700000000000,
+  });
+
+  assert.equal(reloaded, false);
+  assert.deepEqual(events, ["prepare", "clear", "navigate"]);
+  assert.equal(
+    navigatedTo,
+    "https://nio-cast.wnli.cc/?room=room_abc&skin=cedar-obsidian&_nc_r=1700000000000#main",
+  );
 });
