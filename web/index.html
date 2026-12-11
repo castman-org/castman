@@ -196,6 +196,7 @@
       <div class="diag-body" id="diag-body">
         <div class="diag-alert" id="diag-mismatch-alert" style="display:none;"></div>
         <div class="diag-row"><span>信令房间</span><strong id="diag-room">--</strong></div>
+        <div class="diag-row"><span>实时连接状态</span><strong id="diag-live-state">--</strong></div>
         <div class="diag-row"><span>直连传输路径</span><strong id="diag-ice-path">--</strong></div>
         <div class="diag-row"><span>本地 / 远端地址</span><strong id="diag-ice-addrs">--</strong></div>
         <div class="diag-row"><span>本地 Host / mDNS 状态</span><strong id="diag-local-hosts">--</strong></div>
@@ -205,8 +206,17 @@
         <div class="diag-row"><span>手机温控与发送背压</span><strong id="diag-sender">--</strong></div>
         <div class="diag-row"><span>音频接收与缓冲</span><strong id="diag-audio">--</strong></div>
         <div class="diag-row"><span>前端版本</span><strong class="mono-hash" id="diag-web-version">--</strong></div>
+        <div class="diag-alert diag-upload-box" id="diag-upload-result" style="display:none;"></div>
+        <div class="diag-log-section">
+          <div class="diag-log-header">
+            <span>实时连接诊断日志</span>
+            <span class="diag-log-count" id="diag-log-count">0 条</span>
+          </div>
+          <pre class="diag-log-box" id="diag-live-log">等待诊断事件…</pre>
+        </div>
       </div>
       <div class="modal-footer">
+        <button class="ghost-btn" id="btn-upload-diag-log">上传诊断日志</button>
         <button class="ghost-btn" id="btn-unmask-lan">授权局域网直连</button>
         <button class="ghost-btn" id="btn-force-idr">请求关键帧</button>
         <button class="primary-btn" id="btn-ice-restart">重新协商直连</button>

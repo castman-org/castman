@@ -20,6 +20,7 @@ import android.service.quicksettings.TileService
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.niocast.apps.AppCatalogManager
+import com.niocast.network.DiagnosticLogStore
 import com.niocast.network.HotspotNetworkGuard
 import com.niocast.network.HotspotWifiSnapshot
 import com.niocast.network.NetworkMismatchDiagnosis
@@ -85,6 +86,13 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
 
         private val _state = MutableStateFlow(CastServiceState())
         val state: StateFlow<CastServiceState> = _state
+
+        @Volatile
+        private var activeInstance: NioCastSessionService? = null
+
+        fun captureIceStatsForUpload() {
+            activeInstance?.webrtc?.captureIceStatsSnapshot("manual_upload")
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -115,6 +123,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         privilege = PrivilegeManager(this)
         appCatalog = AppCatalogManager(this)
         networkGuard = HotspotNetworkGuard(this)
@@ -209,6 +218,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
         unregisterThermalListener()
         stopCastingInternal(notifyRemote = !stopping)
         webrtc.shutdown()
@@ -408,6 +418,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     override fun onSignalingConnected(roomId: String) {
         Log.i(TAG, "Signaling connected: room=$roomId")
+        DiagnosticLogStore.info("SIG", "connected room=$roomId")
         signalingTerminatedStatus = null
         scope.launch {
             val act = privilege.probeActivation()
@@ -428,6 +439,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
             TAG,
             "Signaling disconnected: $reason (dataPlaneActive=${webrtc.isDataPlaneActive()}, path=${webrtc.getTransportPath()})",
         )
+        DiagnosticLogStore.warn("SIG", "disconnected: $reason")
         val terminated = signalingTerminatedStatus
         val statusText = when {
             terminated != null -> terminated
@@ -483,6 +495,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     override fun onPeerOnline(role: String, name: String) {
         Log.i(TAG, "Peer online: role=$role name=$name")
+        DiagnosticLogStore.info("SIG", "peer online role=$role name=$name")
         if (role == "web") {
             scope.launch {
                 val act = privilege.probeActivation()
@@ -499,6 +512,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     override fun onPeerOffline(role: String, name: String) {
         Log.w(TAG, "Peer offline: role=$role name=$name")
+        DiagnosticLogStore.warn("SIG", "peer offline role=$role name=$name")
         if (role == "web") {
             if (WebRtcSessionPolicy.shouldIgnoreSignalingPeerLeft(
                     hasPeerConnection = webrtc.hasPeerConnection(),
@@ -546,6 +560,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 if (stopping) return@launch
                 if (negotiationId != null && webrtc.hasNegotiation(negotiationId)) return@launch
                 val iceRestart = payload?.optBoolean("iceRestart", false) == true
+                DiagnosticLogStore.info("SIG", "recv session.negotiate", mapOf("negId" to (negotiationId?.take(8) ?: "-"), "iceRestart" to iceRestart))
                 val wifi = networkGuard.refresh()
                 if (!wifi.wifiConnected || wifi.links.isEmpty()) {
                     val diagnosis = HotspotNetworkGuard.diagnoseNetworkMismatch(wifi, emptyList(), false)

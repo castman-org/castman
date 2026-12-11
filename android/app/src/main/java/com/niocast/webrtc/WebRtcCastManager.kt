@@ -2,6 +2,7 @@ package com.niocast.webrtc
 
 import android.content.Context
 import android.util.Log
+import com.niocast.network.DiagnosticLogStore
 import com.niocast.network.HotspotNetworkGuard
 import com.niocast.network.NetworkMismatchDiagnosis
 import com.niocast.protocol.DataChannels
@@ -200,6 +201,20 @@ class WebRtcCastManager(
         ensureFactory()
         val attempt = OfferAttempt(negotiationId)
         val current = peerConnection
+        val wifiSnap = networkGuard.refresh()
+        DiagnosticLogStore.info(
+            "RTC",
+            "startOffer",
+            mapOf(
+                "iceRestart" to iceRestart,
+                "negId" to (negotiationId?.take(8) ?: "-"),
+                "wifi" to wifiSnap.wifiConnected,
+                "iface" to (wifiSnap.interfaceName ?: "-"),
+                "ip" to (wifiSnap.wifiIp ?: "-"),
+                "prefix" to wifiSnap.prefixLength,
+                "links" to wifiSnap.links.joinToString(",") { "${it.address.hostAddress}/${it.prefix}" },
+            ),
+        )
 
         if (iceRestart && current != null && current.signalingState() == PeerConnection.SignalingState.STABLE) {
             synchronized(candidateLock) {
@@ -253,11 +268,15 @@ class WebRtcCastManager(
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
                 if (sessionGen.get() != gen) return
                 Log.i(TAG, "onIceConnectionChange: $state")
+                DiagnosticLogStore.info("ICE", "iceConnectionChange=$state", mapOf("pc" to peerConnState.name))
                 if (state != null) iceConnState = state
                 handleStateTransition(gen)
             }
             override fun onIceConnectionReceivingChange(receiving: Boolean) {}
-            override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {}
+            override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {
+                if (sessionGen.get() != gen) return
+                DiagnosticLogStore.info("ICE", "iceGatheringChange=$state")
+            }
             override fun onIceCandidate(candidate: IceCandidate) {
                 if (sessionGen.get() != gen) return
                 val wifi = networkGuard.snapshot.value.let { snap ->
@@ -265,13 +284,16 @@ class WebRtcCastManager(
                 }
                 if (!wifi.wifiConnected) {
                     Log.d(TAG, "Dropped outbound candidate while Wi-Fi is disconnected: ${candidate.sdp}")
+                    DiagnosticLogStore.warn("ICE", "drop local cand (wifi=false)", mapOf("sdp" to candidate.sdp))
                     return
                 }
                 val allowed = wifi.allowsCandidate(candidate.sdp, local = true)
                 if (!allowed) {
                     Log.d(TAG, "Filtered outbound non-Wi-Fi/non-host candidate: ${candidate.sdp}")
+                    DiagnosticLogStore.info("ICE", "drop local cand (non-wifi)", mapOf("sdp" to candidate.sdp))
                     return
                 }
+                DiagnosticLogStore.info("ICE", "local cand ok", mapOf("sdp" to candidate.sdp))
                 synchronized(candidateLock) {
                     if (sessionGen.get() != gen) return
                     val active = negotiation ?: return
@@ -292,6 +314,7 @@ class WebRtcCastManager(
             override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
                 if (sessionGen.get() != gen) return
                 Log.i(TAG, "onConnectionChange: $newState")
+                DiagnosticLogStore.info("RTC", "connectionChange=$newState", mapOf("ice" to iceConnState.name))
                 if (newState != null) peerConnState = newState
                 handleStateTransition(gen)
             }
@@ -311,6 +334,7 @@ class WebRtcCastManager(
                     if (sessionGen.get() != gen) return
                     val st = dc.state()
                     Log.i(TAG, "${DataChannels.CONTROL} state=$st")
+                    DiagnosticLogStore.info("DC", "${DataChannels.CONTROL}=$st")
                     if (st == DataChannel.State.OPEN) {
                         checkChannelsReady()
                     } else if (st == DataChannel.State.CLOSED && hasEverConnected) {
@@ -374,6 +398,14 @@ class WebRtcCastManager(
             current.answerReceived = true
             current
         }
+        val filteredAnswer = WebRtcSessionPolicy.filterSdpCandidates(sdp, ::isRemoteHotspotCandidate)
+        val totalCands = sdp.lineSequence().count { it.startsWith("a=candidate:", ignoreCase = true) }
+        val keptCands = filteredAnswer.lineSequence().count { it.startsWith("a=candidate:", ignoreCase = true) }
+        DiagnosticLogStore.info(
+            "RTC",
+            "handleRemoteAnswer",
+            mapOf("negId" to (negotiationId?.take(8) ?: "-"), "totalCands" to totalCands, "keptCands" to keptCands),
+        )
         pc.setRemoteDescription(
             object : SimpleSdpObserver() {
                 override fun onSetSuccess() {
@@ -384,6 +416,7 @@ class WebRtcCastManager(
                         toFlush = pendingRemoteCandidates.toList()
                         pendingRemoteCandidates.clear()
                     }
+                    DiagnosticLogStore.info("RTC", "remoteAnswer applied", mapOf("flushRemoteCands" to toFlush.size))
                     for (cand in toFlush) {
                         pc.addIceCandidate(cand)
                     }
@@ -391,12 +424,13 @@ class WebRtcCastManager(
                 }
                 override fun onSetFailure(err: String?) {
                     Log.w(TAG, "Failed to apply Answer: $err")
+                    DiagnosticLogStore.error("RTC", "setRemoteDescription failed", mapOf("err" to (err ?: "-")))
                     failNegotiation(attempt, "手机无法应用网页的连接应答，请重试")
                 }
             },
             SessionDescription(
                 SessionDescription.Type.ANSWER,
-                WebRtcSessionPolicy.filterSdpCandidates(sdp, ::isRemoteHotspotCandidate),
+                filteredAnswer,
             ),
         )
     }
@@ -413,6 +447,7 @@ class WebRtcCastManager(
 
         if (!isRemoteHotspotCandidate(candidateSdp)) {
             Log.d(TAG, "Filtered inbound non-LAN host candidate: $candidateSdp")
+            DiagnosticLogStore.warn("ICE", "drop remote cand", mapOf("host" to hostAddr, "sdp" to candidateSdp))
             return
         }
 
@@ -422,10 +457,12 @@ class WebRtcCastManager(
             val current = peerConnection
             if (current == null || !remoteDescriptionSet) {
                 pendingRemoteCandidates.add(cand)
+                DiagnosticLogStore.info("ICE", "queue remote cand", mapOf("host" to hostAddr, "sdp" to candidateSdp))
                 return
             }
             current
         }
+        DiagnosticLogStore.info("ICE", "add remote cand", mapOf("host" to hostAddr, "sdp" to candidateSdp))
         pc.addIceCandidate(cand)
     }
 
@@ -656,6 +693,7 @@ class WebRtcCastManager(
                 }
             }
             "FAILED" -> {
+                captureIceStatsSnapshot("state_failed")
                 if (!hasEverConnected) {
                     emitNetworkMismatchOnce(gen)
                 }
@@ -686,6 +724,8 @@ class WebRtcCastManager(
         hasEverConnected = true
         cancelLanConnectWatchdog()
         cancelFailureWatchdog()
+        DiagnosticLogStore.info("RTC", "channels ready (CONNECTED)")
+        captureIceStatsSnapshot("connected")
         listener.onConnectionState("CONNECTED")
         return true
     }
@@ -696,7 +736,9 @@ class WebRtcCastManager(
             lanConnectWatchdogTask = try {
                 watchdogExecutor.schedule({
                     if (sessionGen.get() != gen || negotiation !== attempt || checkChannelsReady()) return@schedule
+                    captureIceStatsSnapshot("lan_watchdog_10s")
                     if (currentDisplayState() == "CONNECTED") {
+                        DiagnosticLogStore.error("RTC", "watchdog: ICE connected but DataChannel not open")
                         failNegotiation(attempt, "热点已连通，但手机投屏数据通道没有打开")
                     } else {
                         emitNetworkMismatchOnce(gen)
@@ -730,6 +772,16 @@ class WebRtcCastManager(
         )
         if (sessionGen.get() != gen || negotiation !== attempt) return
         Log.w(TAG, "Hotspot LAN mismatch: reason=${diagnosis.reason} phoneIp=${diagnosis.phoneWifiIp} carIp=${diagnosis.carHostIp}")
+        DiagnosticLogStore.warn(
+            "RTC",
+            "network.mismatch=${diagnosis.reason}",
+            mapOf(
+                "phoneIp" to (diagnosis.phoneWifiIp ?: "-"),
+                "carIp" to (diagnosis.carHostIp ?: "-"),
+                "remoteIps" to remoteIps.joinToString(","),
+                "mdns" to sawRemoteMdnsCandidate,
+            ),
+        )
         signaling.sendCommand(
             "network.mismatch",
             JSONObject().apply {
@@ -774,6 +826,46 @@ class WebRtcCastManager(
             failureWatchdogTask?.cancel(false)
             failureWatchdogTask = null
             failureWatchdogDeadlineMs = 0L
+        }
+    }
+
+    fun captureIceStatsSnapshot(reason: String) {
+        val pc = peerConnection ?: return
+        try {
+            pc.getStats(RTCStatsCollectorCallback { report ->
+                val statsMap = report?.statsMap ?: return@RTCStatsCollectorCallback
+                val pairSummaries = mutableListOf<String>()
+                for (stat in statsMap.values) {
+                    if (stat.type != "candidate-pair") continue
+                    val m = stat.members
+                    val local = statsMap[m["localCandidateId"]?.toString()]?.members
+                    val remote = statsMap[m["remoteCandidateId"]?.toString()]?.members
+                    fun fmt(c: Map<String, Any>?): String {
+                        if (c == null) return "?"
+                        val t = c["candidateType"] ?: "?"
+                        val p = c["protocol"] ?: "?"
+                        val ip = c["address"] ?: c["ip"] ?: "?"
+                        val port = c["port"] ?: "?"
+                        return "$t:$p $ip:$port"
+                    }
+                    val st = m["state"] ?: "?"
+                    val nom = m["nominated"] == true
+                    val reqS = m["requestsSent"] ?: 0
+                    val respR = m["responsesReceived"] ?: 0
+                    val reqR = m["requestsReceived"] ?: 0
+                    val respS = m["responsesSent"] ?: 0
+                    pairSummaries.add(
+                        "${fmt(local)} <-> ${fmt(remote)} [$st${if (nom) "*" else ""} tx=$reqS/$respR rx=$reqR/$respS]",
+                    )
+                }
+                DiagnosticLogStore.info(
+                    "ICE_STATS",
+                    "pairs($reason) count=${pairSummaries.size}",
+                    mapOf("pairs" to pairSummaries.take(25).joinToString(" ; ")),
+                )
+            })
+        } catch (t: Throwable) {
+            DiagnosticLogStore.warn("ICE_STATS", "getStats failed($reason)", mapOf("err" to (t.message ?: "-")))
         }
     }
 

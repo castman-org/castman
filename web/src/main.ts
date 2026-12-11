@@ -60,6 +60,7 @@ import {
   setupCarFullscreenBanner,
 } from "./core/themeAndEnv.ts";
 import { WebRtcManager, type TransportDiagnostics } from "./core/webrtc.ts";
+import { webDiagLog } from "./core/diagLog.ts";
 
 const $ = <T extends HTMLElement>(id: string): T =>
   document.getElementById(id) as T;
@@ -455,6 +456,32 @@ const webrtc = new WebRtcManager(signaling, {
     $<HTMLElement>("diag-local-hosts").textContent = summary;
   },
   onNetworkMismatch: (payload) => handleNetworkMismatch(payload),
+});
+
+function refreshLiveDiagPanel(): void {
+  const summary = webrtc.getDiagnosticSummary();
+  const stateEl = document.getElementById("diag-live-state");
+  if (stateEl) {
+    stateEl.textContent = `信令:${signaling.isConnected() ? "在线" : "离线"} · 手机:${
+      phoneOnline ? "在线" : "离线"
+    } · PC:${String(summary.connectionState)} · ICE:${String(summary.iceConnectionState)} · DC:${String(
+      summary.controlChannel,
+    )}/${String(summary.video0Channel)}`;
+  }
+  const logEl = document.getElementById("diag-live-log");
+  const countEl = document.getElementById("diag-log-count");
+  const events = webDiagLog.getEvents();
+  if (countEl) {
+    countEl.textContent = `${events.length} 条`;
+  }
+  if (logEl) {
+    logEl.textContent = events.length > 0 ? webDiagLog.formatRecentText(100) : "等待诊断事件…";
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+}
+
+webDiagLog.subscribe(() => {
+  refreshLiveDiagPanel();
 });
 
 const mediaKeyCtrl = new SteeringWheelMediaController(() =>
@@ -1770,10 +1797,12 @@ function bindUI(): void {
   });
 
   $<HTMLButtonElement>("btn-diagnostics").addEventListener("click", () => {
+    refreshLiveDiagPanel();
     $<HTMLElement>("diag-modal").style.display = "flex";
   });
 
   const openDiagFromVersion = () => {
+    refreshLiveDiagPanel();
     $<HTMLElement>("diag-modal").style.display = "flex";
   };
   $<HTMLButtonElement>("topbar-version-badge")?.addEventListener(
@@ -1977,6 +2006,42 @@ function bindUI(): void {
   });
 
   appsSearchInput.addEventListener("input", () => renderAppsGrid());
+
+  $<HTMLButtonElement>("btn-upload-diag-log").addEventListener("click", async () => {
+    const btn = $<HTMLButtonElement>("btn-upload-diag-log");
+    const box = $<HTMLElement>("diag-upload-result");
+    btn.disabled = true;
+    btn.textContent = "上传中…";
+    try {
+      await webrtc.captureIceStatsSnapshot("manual_upload");
+      const summary = {
+        ...webrtc.getDiagnosticSummary(),
+        signalingConnected: signaling.isConnected(),
+        phoneOnline,
+        phoneReadiness,
+      };
+      const buildInfo = getWebBuildInfo();
+      const res = await webDiagLog.upload({
+        roomId: currentRoomId,
+        appVersion: `${buildInfo.version} (${buildInfo.commit})`,
+        summary,
+      });
+      if (res.ok && res.id) {
+        box.className = "diag-alert diag-upload-box";
+        box.textContent = `✅ 网页诊断日志已上传，日志 ID：${res.id}（请把此 ID 发给开发者分析）`;
+        box.style.display = "block";
+        showToast(`网页诊断日志已上传：${res.id}`, "success");
+      } else {
+        box.className = "diag-alert error";
+        box.textContent = `日志上传失败：${res.error ?? "未知错误"}`;
+        box.style.display = "block";
+        showToast(`日志上传失败：${res.error ?? "未知错误"}`, "error");
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "上传诊断日志";
+    }
+  });
 
   $<HTMLButtonElement>("btn-unmask-lan").addEventListener("click", async () => {
     const res = await webrtc.unmaskLocalIpCandidates(true);

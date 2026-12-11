@@ -1,6 +1,8 @@
 package com.niocast.ui
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -57,12 +59,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.niocast.BuildConfig
+import com.niocast.network.DiagnosticLogStore
 import com.niocast.network.HotspotNetworkGuard
 import com.niocast.network.HotspotWifiSnapshot
 import com.niocast.privilege.ActivationMethod
@@ -79,6 +84,7 @@ import com.niocast.update.AppUpdatePolicy
 import com.niocast.update.InstallLaunchResult
 import com.niocast.update.UpdateState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -715,6 +721,16 @@ private fun CastHomeScreen() {
             }
         }
 
+        // 4. Live Connection Diagnostics & Cloudflare Log Upload Card
+        DiagnosticLogCard(
+            serverUrl = serverUrl,
+            roomId = serviceState.roomId.ifBlank { pairCodeOrRoom.trim() },
+            signalingStatus = serviceState.signalingStatus,
+            webrtcState = serviceState.webrtcState,
+            transportPath = serviceState.transportPath,
+            wifi = if (serviceState.running) serviceState.wifi else localWifi,
+        )
+
         // App Version & Auto-Update Card
         AppUpdateCard(
             updateState = updateState,
@@ -748,6 +764,160 @@ private fun CastHomeScreen() {
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DiagnosticLogCard(
+    serverUrl: String,
+    roomId: String,
+    signalingStatus: String,
+    webrtcState: String,
+    transportPath: String,
+    wifi: HotspotWifiSnapshot,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val entries by DiagnosticLogStore.entries.collectAsState()
+    var uploading by remember { mutableStateOf(false) }
+    var uploadedId by remember { mutableStateOf<String?>(null) }
+    var uploadError by remember { mutableStateOf<String?>(null) }
+    var copyTip by remember { mutableStateOf("") }
+
+    val linksText = remember(wifi) {
+        if (wifi.links.isEmpty()) "无"
+        else wifi.links.joinToString(", ") { "${it.address.hostAddress}/${it.prefix}" }
+    }
+    val logScroll = rememberScrollState()
+    val recentText = remember(entries) {
+        if (entries.isEmpty()) "等待连接与 ICE 诊断事件…"
+        else entries.takeLast(80).joinToString("\n") { it.formatShort() }
+    }
+
+    LaunchedEffect(entries.size) {
+        logScroll.scrollTo(logScroll.maxValue)
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "4. 实时连接诊断与日志上传 (${entries.size} 条)",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+                "接口：${wifi.interfaceName ?: "-"} · IP：${wifi.wifiIp ?: "-"}/${wifi.prefixLength} · 链路：$linksText",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "状态：信令=$signalingStatus | WebRTC=$webrtcState | 路径=$transportPath",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 110.dp, max = 220.dp),
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceVariant,
+            ) {
+                Text(
+                    text = recentText,
+                    modifier = Modifier
+                        .padding(10.dp)
+                        .verticalScroll(logScroll),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                )
+            }
+
+            if (uploadedId != null) {
+                Text(
+                    "✅ 手机诊断日志已上传，日志 ID：$uploadedId（请把此 ID 发给开发者）",
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            } else if (uploadError != null) {
+                Text(
+                    "上传失败：$uploadError",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (copyTip.isNotBlank()) {
+                Text(copyTip, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    enabled = !uploading,
+                    onClick = {
+                        uploading = true
+                        uploadedId = null
+                        uploadError = null
+                        copyTip = ""
+                        scope.launch {
+                            NioCastSessionService.captureIceStatsForUpload()
+                            delay(250)
+                            val summary = mapOf(
+                                "signalingStatus" to signalingStatus,
+                                "webrtcState" to webrtcState,
+                                "transportPath" to transportPath,
+                                "wifiConnected" to wifi.wifiConnected,
+                                "wifiIp" to (wifi.wifiIp ?: "-"),
+                                "wifiPrefix" to wifi.prefixLength,
+                                "wifiInterface" to (wifi.interfaceName ?: "-"),
+                                "wifiBand" to wifi.wifiBand,
+                                "wifiFreqMhz" to wifi.wifiFreqMhz,
+                                "wifiRssiDbm" to wifi.wifiRssiDbm,
+                                "wifiLinkMbps" to wifi.wifiLinkMbps,
+                                "wifiHasInternet" to wifi.hasInternet,
+                                "wifiLinks" to linksText,
+                            )
+                            val res = withContext(Dispatchers.IO) {
+                                DiagnosticLogStore.uploadToCloudflare(
+                                    serverUrl = serverUrl,
+                                    roomId = roomId,
+                                    appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                                    summary = summary,
+                                )
+                            }
+                            uploading = false
+                            if (res.ok && res.id != null) {
+                                uploadedId = res.id
+                            } else {
+                                uploadError = res.error ?: "未知错误"
+                            }
+                        }
+                    },
+                ) {
+                    Text(if (uploading) "上传中…" else "上传手机诊断日志")
+                }
+                if (uploadedId != null) {
+                    OutlinedButton(onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("NIO Cast Log ID", uploadedId))
+                        copyTip = "已复制日志 ID：$uploadedId"
+                    }) {
+                        Text("复制 ID")
+                    }
+                }
+                OutlinedButton(onClick = {
+                    DiagnosticLogStore.clear()
+                    uploadedId = null
+                    uploadError = null
+                    copyTip = ""
+                }) {
+                    Text("清空日志")
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun HotspotWifiStatusCard(
     wifi: HotspotWifiSnapshot,

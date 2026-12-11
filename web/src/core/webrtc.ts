@@ -26,6 +26,7 @@ import {
   type DataPlaneIssueSeverity,
 } from "./connectionPolicy.ts";
 import type { SignalingClient } from "./signaling.ts";
+import { webDiagLog } from "./diagLog.ts";
 import {
   HotspotAbrController,
   type PacingMode,
@@ -374,6 +375,14 @@ export class WebRtcManager {
     this.answerSent = false;
     const negotiation = { id: crypto.randomUUID(), offerReceived: false, numbered: false };
     this.negotiation = negotiation;
+    webDiagLog.info("RTC", "requestNegotiation", {
+      negId: negotiation.id.slice(0, 8),
+      iceRestart,
+      reuse,
+      recovering,
+      lastLocalIp: this.lastConnectedLocalIp,
+      phoneWifiIp: this.phoneWifiIp,
+    });
     if (!this.signaling.send({
       type: "command",
       cmdType: "session.negotiate",
@@ -407,15 +416,22 @@ export class WebRtcManager {
     this.connectWatchdogTimer = window.setTimeout(() => {
       this.connectWatchdogTimer = null;
       if (this.isClosing || (this.answerSent && this.isTransportHealthy())) return;
+      void this.captureIceStatsSnapshot("connect_watchdog_10s");
       if (!this.negotiation?.offerReceived) {
+        webDiagLog.error("RTC", "watchdog: no offer received in 10s");
         this.triggerFatalDisconnect("手机尚未发出连接邀请。请查看手机端投屏服务状态并确认已激活。");
         return;
       }
       if (this.isIceConnected()) {
+        webDiagLog.error("RTC", "watchdog: ICE connected but DataChannel not open", {
+          ctrl: this.controlChannel?.readyState,
+          vid0: this.videoChannels[0]?.readyState,
+        });
         this.triggerFatalDisconnect("热点已连通，但投屏数据通道未在规定时间内打开，请重试");
         return;
       }
       const mismatch = this.diagnoseHotspotMismatch();
+      webDiagLog.warn("RTC", "watchdog: hotspot mismatch", mismatch);
       this.callbacks.onNetworkMismatch?.(mismatch);
       if (this.signaling.isConnected()) {
         this.signaling.send({
@@ -436,21 +452,38 @@ export class WebRtcManager {
       const attempt = this.negotiation!;
       if (attempt.offerReceived) return;
       attempt.offerReceived = true;
+      const embeddedCands = msg.sdp.split("\n").filter((l) => /^a=candidate:/i.test(l)).length;
+      webDiagLog.info("RTC", "offer received", {
+        negId: attempt.id.slice(0, 8),
+        sdpLen: msg.sdp.length,
+        embeddedCands,
+      });
       try {
         await this.handleOffer(msg.sdp);
       } catch (error) {
         if (this.negotiation !== attempt) return;
         console.warn("[WebRTC] Answer negotiation failed:", error);
+        webDiagLog.error("RTC", "handleOffer failed", { err: String(error) });
         this.triggerFatalDisconnect("处理手机连接邀请失败，请重试");
       }
     } else if (msg.type === "candidate" && msg.candidate) {
+      const parsed = parseIceCandidateLine(msg.candidate);
       if (!isAllowedHotspotHostCandidate(msg.candidate)) {
+        webDiagLog.info("ICE", "drop remote non-host", {
+          type: parsed?.type ?? "invalid",
+          addr: parsed?.address ?? "-",
+        });
         return;
       }
-      const parsed = parseIceCandidateLine(msg.candidate);
       if (parsed && isIpv4(parsed.address)) {
         this.remoteIpv4Candidates.add(parsed.address);
       }
+      webDiagLog.info("ICE", "recv remote cand", {
+        proto: parsed?.tcpType ? `${parsed.protocol}/${parsed.tcpType}` : parsed?.protocol,
+        addr: parsed?.address,
+        port: parsed?.port,
+        queued: !this.pc || !this.remoteDescriptionSet,
+      });
       const candidateInit: RTCIceCandidateInit = {
         candidate: msg.candidate,
         sdpMid: msg.sdpMid ?? undefined,
@@ -464,6 +497,7 @@ export class WebRtcManager {
         await this.pc.addIceCandidate(new RTCIceCandidate(candidateInit));
       } catch (err) {
         console.warn("[WebRTC] addIceCandidate error:", err);
+        webDiagLog.warn("ICE", "addIceCandidate error", { err: String(err) });
       }
     }
   }
@@ -991,14 +1025,23 @@ export class WebRtcManager {
       if (this.pc !== pc || this.isClosing) return;
       const conn = pc.connectionState;
       const ice = pc.iceConnectionState;
+      webDiagLog.info("RTC", "state change", {
+        conn,
+        ice,
+        gather: pc.iceGatheringState,
+        ctrl: this.controlChannel?.readyState ?? "-",
+        vid0: this.videoChannels[0]?.readyState ?? "-",
+      });
 
       if (conn === "failed" || ice === "failed" || conn === "closed") {
+        void this.captureIceStatsSnapshot(`state_${conn}_${ice}`);
         const reported: RTCPeerConnectionState =
           conn === "closed" ? "closed" : "failed";
         this.lastEffectiveState = reported;
         this.callbacks.onConnectionStateChange(reported);
         this.handleDataPlaneIssue("failed", pc);
       } else if (conn === "disconnected" || ice === "disconnected") {
+        void this.captureIceStatsSnapshot("state_disconnected");
         this.lastEffectiveState = "disconnected";
         this.callbacks.onConnectionStateChange("disconnected");
         this.handleDataPlaneIssue("disconnected", pc);
@@ -1017,6 +1060,10 @@ export class WebRtcManager {
 
     pc.onconnectionstatechange = handleState;
     pc.oniceconnectionstatechange = handleState;
+    pc.onicegatheringstatechange = () => {
+      if (this.pc !== pc || this.isClosing) return;
+      webDiagLog.info("ICE", "gathering state", { state: pc.iceGatheringState });
+    };
 
     await this.answerOffer(pc, remoteSdp);
   }
@@ -1094,6 +1141,7 @@ export class WebRtcManager {
       }
       const queued = this.deferredTcpCandidates;
       this.deferredTcpCandidates = [];
+      webDiagLog.info("ICE", "flushing deferred TCP candidates", { count: queued.length });
       queued.sort(
         (a, b) =>
           rankLocalHostCandidate(
@@ -1141,11 +1189,20 @@ export class WebRtcManager {
     if (parsed.protocol === "tcp") {
       if (!this.isTransportHealthy()) {
         this.deferredTcpCandidates.push(candidate);
+        webDiagLog.info("ICE", "defer local tcp cand", {
+          proto: protoTag,
+          addr: parsed.address,
+          port: parsed.port,
+        });
         this.scheduleTcpCandidateFallback();
       }
       return;
     }
 
+    webDiagLog.info("ICE", "send local udp cand", {
+      addr: parsed.address,
+      port: parsed.port,
+    });
     this.sendLocalCandidate(candidate);
   }
 
@@ -1220,6 +1277,11 @@ export class WebRtcManager {
 
   private checkChannelsReady(): void {
     if (!this.answerSent || !this.isTransportHealthy()) return;
+    webDiagLog.info("RTC", "channels ready (connected)", {
+      conn: this.pc?.connectionState,
+      ice: this.pc?.iceConnectionState,
+    });
+    void this.captureIceStatsSnapshot("connected");
     this.hasEverConnected = true;
     this.rebuildAttempts = 0;
     this.pendingRebuildOnSignaling = false;
@@ -1475,6 +1537,70 @@ export class WebRtcManager {
       });
     } catch {
       // ignore transient getStats errors
+    }
+  }
+
+  getDiagnosticSummary(): Record<string, unknown> {
+    return {
+      connectionState: this.pc?.connectionState ?? "none",
+      iceConnectionState: this.pc?.iceConnectionState ?? "none",
+      iceGatheringState: this.pc?.iceGatheringState ?? "none",
+      signalingState: this.pc?.signalingState ?? "none",
+      transportPath: this.activeTransportPath,
+      controlChannel: this.controlChannel?.readyState ?? "none",
+      video0Channel: this.videoChannels[0]?.readyState ?? "none",
+      audioChannel: this.audioChannel?.readyState ?? "none",
+      phoneWifiConnected: this.phoneWifiConnected,
+      phoneWifiIp: this.phoneWifiIp,
+      phoneWifiPrefixLength: this.phoneWifiPrefixLength,
+      lastConnectedLocalIp: this.lastConnectedLocalIp,
+      localIpv4Candidates: Array.from(this.localIpv4Candidates),
+      remoteIpv4Candidates: Array.from(this.remoteIpv4Candidates),
+      localHostCandidates: Array.from(this.localHostCandidates),
+      rebuildAttempts: this.rebuildAttempts,
+    };
+  }
+
+  async captureIceStatsSnapshot(reason: string): Promise<void> {
+    const pc = this.pc;
+    if (!pc) return;
+    try {
+      const stats = await pc.getStats();
+      const byId = new Map<string, Record<string, unknown>>();
+      stats.forEach((report) => {
+        byId.set(report.id, report as unknown as Record<string, unknown>);
+      });
+      const pairs: Array<Record<string, unknown>> = [];
+      stats.forEach((report) => {
+        if (report.type !== "candidate-pair") return;
+        const rec = report as unknown as Record<string, unknown>;
+        const local = byId.get(String(rec["localCandidateId"] ?? ""));
+        const remote = byId.get(String(rec["remoteCandidateId"] ?? ""));
+        const fmt = (c?: Record<string, unknown>) =>
+          c
+            ? `${String(c["candidateType"] ?? "?")}:${String(c["protocol"] ?? "?")} ${String(c["address"] ?? c["ip"] ?? "?")}:${String(c["port"] ?? "?")}`
+            : "?";
+        pairs.push({
+          state: rec["state"],
+          nominated: Boolean(rec["nominated"]),
+          local: fmt(local),
+          remote: fmt(remote),
+          reqSent: rec["requestsSent"] ?? 0,
+          respRecv: rec["responsesReceived"] ?? 0,
+          reqRecv: rec["requestsReceived"] ?? 0,
+          respSent: rec["responsesSent"] ?? 0,
+          rttMs:
+            typeof rec["currentRoundTripTime"] === "number"
+              ? Math.round((rec["currentRoundTripTime"] as number) * 1000)
+              : undefined,
+        });
+      });
+      webDiagLog.info("ICE_STATS", `candidate-pairs (${reason})`, {
+        count: pairs.length,
+        pairs: pairs.slice(0, 30),
+      });
+    } catch (err) {
+      webDiagLog.warn("ICE_STATS", `getStats failed (${reason})`, { err: String(err) });
     }
   }
 }

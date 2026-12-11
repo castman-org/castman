@@ -7,6 +7,10 @@ import { verifyPasscode } from "./auth.ts";
 import type { Env } from "./env.ts";
 import { resolvePairingRoomId } from "./pairing-policy.ts";
 import { handleApkDownload, handleLatestApkMetadata } from "./releases.ts";
+import {
+  handleGetDiagnosticLog,
+  handleUploadDiagnosticLog,
+} from "./diagnostics.ts";
 
 export { SignalingRoom } from "./signaling-room.ts";
 export { PairingGrant } from "./pairing-grant.ts";
@@ -97,6 +101,25 @@ export default {
       (url.pathname.startsWith("/download/") && url.pathname.endsWith(".apk"))
     ) {
       return handleApkDownload(request, env, ctx);
+    }
+
+    // 1c. Diagnostic log upload & retrieval (KV-backed, 7-day TTL)
+    if (url.pathname === "/api/diagnostics/logs" && request.method === "POST") {
+      return handleUploadDiagnosticLog(request, env, corsHeaders(request));
+    }
+    if (
+      url.pathname.startsWith("/api/diagnostics/logs/") &&
+      request.method === "GET"
+    ) {
+      const logId = decodeURIComponent(
+        url.pathname.slice("/api/diagnostics/logs/".length),
+      );
+      return handleGetDiagnosticLog(
+        logId,
+        url.searchParams.get("format"),
+        env,
+        corsHeaders(request),
+      );
     }
 
     // Optional passcode check for API and WS routes
