@@ -122,7 +122,7 @@ test("a failed Answer send ends the attempt and late signals cannot leak into it
   assert.equal(h.sent.filter((message) => message.type === "answer").length, 2);
 });
 
-test("ICE connected retains the watchdog until both channels open, then waits for a drawn frame", async (t) => {
+test("ICE connected retains the watchdog until both channels open, then arms on demand when a slot starts", async (t) => {
   const h = setup(t);
   const negotiationId = h.start();
   await h.manager.handleSignal({ ...offer, negotiationId });
@@ -139,6 +139,9 @@ test("ICE connected retains the watchdog until both channels open, then waits fo
   assert.equal(h.ready(), 1);
   assert.equal(h.manager.isTransportHealthy(), true);
   assert.equal(h.timers.has(channelWatchdog), false);
+  // Idle launcher pad starts with zero running slots, so no first-frame timer is armed yet
+  assert.equal(h.timers.size, 0);
+  h.manager.armFirstFrameWatchdog();
   assert.equal(h.timers.size, 1);
   h.manager.onVideoFrameRendered();
   assert.equal(h.timers.size, 0);

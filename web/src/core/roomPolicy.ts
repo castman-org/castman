@@ -3,6 +3,8 @@ import { isValidRoomId, PAIR_CODE_RE, WS_CLOSE_CODE } from "@niocast/shared";
 export const ROOM_STORAGE_KEY = "niocast_room_id";
 export const PAIRING_GRANT_STORAGE_KEY = "niocast_pair_ticket";
 export const TAB_CLIENT_ID_STORAGE_KEY = "niocast_tab_id";
+export const BROWSER_ID_STORAGE_KEY = "niocast_browser_id";
+export const BROWSER_LABEL_STORAGE_KEY = "niocast_browser_label";
 
 export const PAIRING_EXPIRY_SAFETY_MS = 15_000;
 export const SIGNALING_FAILURES_BEFORE_PROBE = 3;
@@ -28,6 +30,7 @@ export type SignalingCloseRecoveryAction =
   | "ignore"
   | "occupied"
   | "superseded"
+  | "pairing_revoked"
   | "regenerate_room"
   | "probe_room_health"
   | "reconnect";
@@ -152,6 +155,83 @@ export function getOrCreateTabClientId(
   return fresh;
 }
 
+export function getOrCreateBrowserId(
+  storage: Pick<Storage, "getItem" | "setItem"> | null | undefined,
+  generateId: () => string,
+): string {
+  if (storage) {
+    try {
+      const existing = storage.getItem(BROWSER_ID_STORAGE_KEY)?.trim();
+      if (existing && existing.length >= 6 && existing.length <= 64) {
+        return existing;
+      }
+    } catch {
+      // ignore restricted storage
+    }
+  }
+  const fresh = generateId();
+  if (storage) {
+    try {
+      storage.setItem(BROWSER_ID_STORAGE_KEY, fresh);
+    } catch {
+      // ignore storage quota/privacy errors
+    }
+  }
+  return fresh;
+}
+
+export function defaultBrowserLabel(userAgent = ""): string {
+  if (/NioBrowser|\bNIO\b|Banyan|Cedar/i.test(userAgent)) {
+    return "蔚来车机";
+  }
+  if (/Tesla|QtCarBrowser/i.test(userAgent)) {
+    return "Tesla 车机";
+  }
+  if (/CarBrowser|AutoBrowser|Automotive|CarOS/i.test(userAgent)) {
+    return "智能座舱";
+  }
+  if (/Edg\//i.test(userAgent)) return "Edge 浏览器";
+  if (/Chrome\//i.test(userAgent)) return "Chrome 浏览器";
+  if (/Safari\//i.test(userAgent)) return "Safari 浏览器";
+  return "车载浏览器";
+}
+
+export function loadBrowserLabel(
+  storage: Pick<Storage, "getItem"> | null | undefined,
+  userAgent = "",
+): string {
+  if (storage) {
+    try {
+      const saved = storage.getItem(BROWSER_LABEL_STORAGE_KEY)?.trim();
+      if (saved && saved.length > 0) {
+        return saved.slice(0, 64);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return defaultBrowserLabel(userAgent);
+}
+
+export function saveBrowserLabel(
+  storage: Pick<Storage, "setItem" | "removeItem"> | null | undefined,
+  label: string,
+): string {
+  const clean = label.trim().slice(0, 64);
+  if (storage) {
+    try {
+      if (clean) {
+        storage.setItem(BROWSER_LABEL_STORAGE_KEY, clean);
+      } else {
+        storage.removeItem(BROWSER_LABEL_STORAGE_KEY);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return clean;
+}
+
 export function isFatalRoomCloseCode(code: number): boolean {
   return (
     code === WS_CLOSE_CODE.ROOM_UNRECOVERABLE ||
@@ -182,6 +262,9 @@ export function evaluateSignalingCloseRecovery(params: {
   }
   if (params.code === WS_CLOSE_CODE.SUPERSEDED) {
     return "superseded";
+  }
+  if (params.code === WS_CLOSE_CODE.PAIRING_REVOKED) {
+    return "pairing_revoked";
   }
   if (params.inActiveCast) {
     return "reconnect";

@@ -23,6 +23,9 @@ export interface DisplaySlotCallbacks {
   onNeedKeyFrame: (slot: DisplaySlot) => void;
   onFrameRendered?: () => void;
   onFullscreenToggle: (slot: DisplaySlot, wantFullscreen: boolean) => void;
+  onSpaceToggle?: (slot: DisplaySlot, wantSpace: 1 | 2) => boolean | void;
+  onLandscapeToggle?: (slot: DisplaySlot, wantLandscape: boolean) => boolean | void;
+  onDragReorderStart?: (slot: DisplaySlot, ev: PointerEvent) => void;
   onBufferTargetChange?: (slot: DisplaySlot, bufferMs: number, mode: PacingMode) => void;
   onDecoderError?: (slot: DisplaySlot, err: string) => void;
   getTargetStreamConfig?: (slot: DisplaySlot) => {
@@ -36,6 +39,8 @@ const ICON_BACK = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-
 const ICON_HOME = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/></svg>`;
 const ICON_TEXT = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/><path d="M6.5 9.5h.01M10 9.5h.01M13.5 9.5h.01M17 9.5h.01M6.5 13h.01M10 13h.01M13.5 13h.01M17 13h.01M8 16h8"/></svg>`;
 const ICON_DOUBLE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M3 12h18"/></svg>`;
+const ICON_ROTATE = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M15 2l3 3-3 3" opacity="0.85"/></svg>`;
+const ICON_ROTATE_TO_PORTRAIT = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M12 10v4" opacity="0.85"/></svg>`;
 const ICON_FULL_EXPAND = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>`;
 const ICON_FULL_COLLAPSE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/></svg>`;
 const ICON_RESTART = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>`;
@@ -48,8 +53,10 @@ export class DisplaySlot {
   readonly index: number;
   readonly stageId: StageId;
   readonly rootEl: HTMLElement;
+  readonly dragHandleEl: HTMLElement;
   readonly screenWrap: HTMLElement;
   readonly canvas: HTMLCanvasElement;
+  readonly toolbarEl: HTMLElement;
   readonly labelEl: HTMLElement;
 
   packageName = "";
@@ -57,12 +64,14 @@ export class DisplaySlot {
   isPlaying = false;
   isFocused = false;
   isFullscreen = false;
+  landscape = false;
   space: 1 | 2 = 1;
   videoWidth = 0;
   videoHeight = 0;
   preferFillContainer = false;
 
   private readonly doubleBtn: HTMLButtonElement;
+  private readonly rotateBtn: HTMLButtonElement;
   private readonly fullBtn: HTMLButtonElement;
   private readonly decoder: SlotVideoDecoder;
   private readonly input: DisplayInputController;
@@ -81,6 +90,15 @@ export class DisplaySlot {
     this.rootEl.className = "display-slot empty";
     this.rootEl.dataset.stage = stageId;
 
+    this.dragHandleEl = document.createElement("div");
+    this.dragHandleEl.className = "slot-drag-bar";
+    this.dragHandleEl.title = "按住拖动交换屏幕位置";
+    this.dragHandleEl.innerHTML = `<span class="slot-drag-grip"></span>`;
+    this.dragHandleEl.addEventListener("pointerdown", (e) => {
+      if (!this.isPlaying || this.isFullscreen) return;
+      this.callbacks.onDragReorderStart?.(this, e);
+    });
+
     this.screenWrap = document.createElement("div");
     this.screenWrap.className = "display-screen-wrap";
 
@@ -98,14 +116,17 @@ export class DisplaySlot {
         <button type="button" class="slot-btn" data-act="back" title="返回" aria-label="返回">${ICON_BACK}</button>
         <button type="button" class="slot-btn" data-act="home" title="主页" aria-label="主页">${ICON_HOME}</button>
         <button type="button" class="slot-btn" data-act="text" title="文字输入" aria-label="文字输入">${ICON_TEXT}</button>
-        <button type="button" class="slot-btn" data-act="double" title="切换 1x / 2x 宽屏" aria-label="切换宽屏">${ICON_DOUBLE}</button>
+        <button type="button" class="slot-btn" data-act="double" title="切换 1x / 2x 宽度" aria-label="切换 1x / 2x 宽度">${ICON_DOUBLE}</button>
+        <button type="button" class="slot-btn" data-act="rotate" title="切换横屏 / 竖屏" aria-label="切换横屏 / 竖屏">${ICON_ROTATE}</button>
         <button type="button" class="slot-btn" data-act="full" title="全屏/退出全屏" aria-label="全屏">${ICON_FULL_EXPAND}</button>
         <button type="button" class="slot-btn" data-act="restart" title="重启应用" aria-label="重启应用">${ICON_RESTART}</button>
         <button type="button" class="slot-btn slot-btn-danger" data-act="close" title="关闭此屏" aria-label="关闭此屏">${ICON_CLOSE}</button>
       </div>
     `;
+    this.toolbarEl = toolbar;
     this.labelEl = toolbar.querySelector(".slot-label")!;
     this.doubleBtn = toolbar.querySelector<HTMLButtonElement>('[data-act="double"]')!;
+    this.rotateBtn = toolbar.querySelector<HTMLButtonElement>('[data-act="rotate"]')!;
     this.fullBtn = toolbar.querySelector<HTMLButtonElement>('[data-act="full"]')!;
 
     toolbar.addEventListener("click", (e) => {
@@ -114,6 +135,7 @@ export class DisplaySlot {
       this.handleToolbarAction(btn.dataset.act ?? "");
     });
 
+    this.rootEl.appendChild(this.dragHandleEl);
     this.rootEl.appendChild(this.screenWrap);
     this.rootEl.appendChild(toolbar);
 
@@ -145,24 +167,33 @@ export class DisplaySlot {
     });
   }
 
-  startApp(packageName: string, appLabel?: string): void {
+  startApp(
+    packageName: string,
+    appLabel?: string,
+    options?: {
+      landscape?: boolean;
+      space?: 1 | 2;
+    },
+  ): void {
     this.packageName = packageName;
     this.appLabel =
       appLabel ?? (packageName === HOME_SCREEN_TARGET ? "手机主屏" : packageName);
     this.labelEl.textContent = this.appLabel;
     this.isPlaying = true;
     this.isFullscreen = false;
-    this.space = 1;
+    this.landscape = Boolean(options?.landscape);
+    this.space = this.landscape ? 1 : (options?.space ?? 1);
     this.videoWidth = 0;
     this.videoHeight = 0;
     this.preferFillContainer = false;
     this.syncActionButtonStates();
     this.rootEl.classList.remove("empty", "fullscreen");
+    this.rootEl.classList.toggle("landscape-slot", this.landscape);
     this.decoder.setCinemaEligible(isCinemaApp(packageName));
     this.decoder.init();
 
     // Relayout slots FIRST so `screenWrap.getBoundingClientRect()` has the exact target
-    // portrait dimensions before requesting the Android VirtualDisplay resolution.
+    // dimensions before requesting the Android VirtualDisplay resolution.
     this.callbacks.onSlotStateChanged();
     const { width, height } = this.computeRequestSize();
     this.videoWidth = width;
@@ -177,7 +208,7 @@ export class DisplaySlot {
       width,
       height,
       dpi: this.computeVirtualDpi(width, height),
-      landscape: width > height,
+      landscape: this.landscape || width > height,
       targetBitrateBps: streamCfg?.targetBitrateBps,
       maxFps: streamCfg?.maxFps,
     });
@@ -195,6 +226,7 @@ export class DisplaySlot {
     }
     this.isPlaying = false;
     this.isFullscreen = false;
+    this.landscape = false;
     this.space = 1;
     this.videoWidth = 0;
     this.videoHeight = 0;
@@ -210,8 +242,10 @@ export class DisplaySlot {
     this.rootEl.classList.remove(
       "focused",
       "fullscreen",
+      "landscape-slot",
       "compact-toolbar",
       "ultra-compact-toolbar",
+      "immersive-slot",
     );
     this.rootEl.style.display = "none";
     this.rootEl.style.width = "";
@@ -287,6 +321,16 @@ export class DisplaySlot {
     this.decoder.init();
   }
 
+  applyChromeState(options: {
+    showDragBar: boolean;
+    showToolbar: boolean;
+    immersive: boolean;
+  }): void {
+    this.dragHandleEl.style.display = options.showDragBar ? "flex" : "none";
+    this.toolbarEl.style.display = options.showToolbar ? "flex" : "none";
+    this.rootEl.classList.toggle("immersive-slot", options.immersive);
+  }
+
   applyLayout(layout: SlotLayoutResult): void {
     if (!layout.visible) {
       this.rootEl.style.display = "none";
@@ -296,9 +340,56 @@ export class DisplaySlot {
     this.rootEl.style.display = "flex";
     this.rootEl.style.width = `${layout.slotWidth}px`;
     this.rootEl.style.height = `${layout.slotHeight}px`;
-    this.rootEl.classList.toggle("compact-toolbar", layout.slotWidth < 440);
-    this.rootEl.classList.toggle("ultra-compact-toolbar", layout.slotWidth < 280);
+    this.rootEl.classList.toggle("compact-toolbar", layout.slotWidth < 430);
+    this.rootEl.classList.toggle("ultra-compact-toolbar", layout.slotWidth < 250);
     this.input.invalidateLayoutCache();
+  }
+
+  applyOrientationAndSpace(options: {
+    landscape?: boolean;
+    space?: 1 | 2;
+    sendOrientationCmd?: boolean;
+    sendLayoutCmd?: boolean;
+  }): void {
+    if (!this.isPlaying) return;
+    const nextLandscape = options.landscape ?? this.landscape;
+    const nextSpace = nextLandscape ? 1 : (options.space ?? this.space);
+    this.landscape = nextLandscape;
+    this.space = nextSpace;
+    this.videoWidth = 0;
+    this.videoHeight = 0;
+    this.preferFillContainer = false;
+    this.rootEl.classList.toggle("landscape-slot", this.landscape);
+    this.syncActionButtonStates();
+    this.callbacks.onSlotStateChanged();
+
+    const { width, height } = this.computeRequestSize();
+    this.videoWidth = width;
+    this.videoHeight = height;
+    this.callbacks.onSlotStateChanged();
+
+    if (options.sendOrientationCmd) {
+      this.callbacks.sendControl({
+        cmd: NC_CMD.SURFACE_ORIENTATION,
+        stageId: this.stageId,
+        landscape: this.landscape,
+      });
+    }
+    if (options.sendLayoutCmd !== false) {
+      const streamCfg = this.callbacks.getTargetStreamConfig?.(this);
+      this.callbacks.sendControl({
+        cmd: NC_CMD.SURFACE_LAYOUT,
+        stageId: this.stageId,
+        width,
+        height,
+        dpi: this.computeVirtualDpi(width, height),
+        landscape: this.landscape || width > height,
+        span: this.space,
+        targetBitrateBps: streamCfg?.targetBitrateBps,
+        maxFps: streamCfg?.maxFps,
+      });
+    }
+    this.decoder.init();
   }
 
   sendHardKey(keycode: number): void {
@@ -339,7 +430,13 @@ export class DisplaySlot {
   }
 
   private syncActionButtonStates(): void {
-    this.doubleBtn.classList.toggle("active", this.space === 2);
+    this.doubleBtn.style.display = this.landscape ? "none" : "inline-flex";
+    this.doubleBtn.classList.toggle("active", !this.landscape && this.space === 2);
+    this.rotateBtn.classList.toggle("active", this.landscape);
+    this.rotateBtn.innerHTML = this.landscape
+      ? ICON_ROTATE_TO_PORTRAIT
+      : ICON_ROTATE;
+    this.rotateBtn.title = this.landscape ? "切回竖屏" : "切换横屏 (16:9)";
     this.fullBtn.classList.toggle("active", this.isFullscreen);
     this.fullBtn.innerHTML = this.isFullscreen
       ? ICON_FULL_COLLAPSE
@@ -362,29 +459,31 @@ export class DisplaySlot {
         this.input.openTextInputOverlay();
         break;
       case "double": {
-        this.space = this.space === 1 ? 2 : 1;
-        this.videoWidth = 0;
-        this.videoHeight = 0;
-        this.preferFillContainer = false;
-        this.syncActionButtonStates();
-        this.callbacks.onSlotStateChanged();
-        const { width, height } = this.computeRequestSize();
-        this.videoWidth = width;
-        this.videoHeight = height;
-        this.callbacks.onSlotStateChanged();
-        const streamCfg = this.callbacks.getTargetStreamConfig?.(this);
-        this.callbacks.sendControl({
-          cmd: NC_CMD.SURFACE_LAYOUT,
-          stageId: this.stageId,
-          width,
-          height,
-          dpi: this.computeVirtualDpi(width, height),
-          landscape: width > height,
-          span: this.space,
-          targetBitrateBps: streamCfg?.targetBitrateBps,
-          maxFps: streamCfg?.maxFps,
+        if (this.landscape) break;
+        const wantSpace: 1 | 2 = this.space === 1 ? 2 : 1;
+        if (this.callbacks.onSpaceToggle) {
+          const ok = this.callbacks.onSpaceToggle(this, wantSpace);
+          if (ok === false) break;
+        }
+        this.applyOrientationAndSpace({
+          landscape: false,
+          space: wantSpace,
+          sendLayoutCmd: true,
         });
-        this.decoder.init();
+        break;
+      }
+      case "rotate": {
+        const wantLandscape = !this.landscape;
+        if (this.callbacks.onLandscapeToggle) {
+          const ok = this.callbacks.onLandscapeToggle(this, wantLandscape);
+          if (ok === false) break;
+        }
+        this.applyOrientationAndSpace({
+          landscape: wantLandscape,
+          space: 1,
+          sendOrientationCmd: true,
+          sendLayoutCmd: true,
+        });
         break;
       }
       case "full":

@@ -2,19 +2,25 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { WS_CLOSE_CODE } from "@niocast/shared";
 import {
+  BROWSER_ID_STORAGE_KEY,
+  BROWSER_LABEL_STORAGE_KEY,
   canReuseCachedPairingGrant,
+  defaultBrowserLabel,
   evaluatePairingStartError,
   evaluateRoomHealthProbeResult,
   evaluateSignalingCloseRecovery,
+  getOrCreateBrowserId,
   getOrCreateTabClientId,
   INTERNAL_ERROR_FAILURES_BEFORE_PROBE,
   isFatalRoomCloseCode,
   isFatalRoomErrorCode,
+  loadBrowserLabel,
   MAX_SIGNALING_RECONNECT_ATTEMPTS,
   PAIRING_EXPIRY_SAFETY_MS,
   PAIRING_GRANT_STORAGE_KEY,
   resolveInitialRoom,
   ROOM_STORAGE_KEY,
+  saveBrowserLabel,
   shouldStopSignalingAutoReconnect,
   SIGNALING_FAILURES_BEFORE_PROBE,
   TAB_CLIENT_ID_STORAGE_KEY,
@@ -336,5 +342,41 @@ test("shouldStopSignalingAutoReconnect halts idle reconnect loops after bounded 
       inActiveCast: true,
     }),
     false,
+  );
+});
+
+test("browser identity helpers persist browserId/browserLabel and recover 4005 pairing_revoked", () => {
+  const store = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+  };
+
+  let n = 0;
+  const bId1 = getOrCreateBrowserId(mockStorage, () => `browser-id-${++n}`);
+  const bId2 = getOrCreateBrowserId(mockStorage, () => `browser-id-${++n}`);
+  assert.equal(bId1, "browser-id-1");
+  assert.equal(bId2, bId1);
+  assert.equal(store.get(BROWSER_ID_STORAGE_KEY), "browser-id-1");
+
+  assert.equal(defaultBrowserLabel("Mozilla/5.0 (NIO; Banyan)"), "蔚来车机");
+  assert.equal(loadBrowserLabel(mockStorage, "Mozilla/5.0 (NIO)"), "蔚来车机");
+  assert.equal(saveBrowserLabel(mockStorage, "  蔚来 ES8 主力车  "), "蔚来 ES8 主力车");
+  assert.equal(store.get(BROWSER_LABEL_STORAGE_KEY), "蔚来 ES8 主力车");
+  assert.equal(loadBrowserLabel(mockStorage, "Mozilla/5.0 (Chrome/)"), "蔚来 ES8 主力车");
+
+  assert.equal(
+    evaluateSignalingCloseRecovery({
+      code: WS_CLOSE_CODE.PAIRING_REVOKED,
+      openedBeforeClose: true,
+      consecutiveFailedOpens: 0,
+      inActiveCast: true,
+    }),
+    "pairing_revoked",
   );
 });

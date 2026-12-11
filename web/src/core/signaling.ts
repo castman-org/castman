@@ -1,7 +1,9 @@
 import {
   WS_CLOSE_CODE,
   type HealthResponse,
+  type PeerRole,
   type RoomHealthResponse,
+  type RoomPairingState,
   type SignalingMessage,
 } from "@niocast/shared";
 import {
@@ -164,14 +166,33 @@ export class EdgeApiClient {
     return (await res.json()) as LatestApkInfo;
   }
 
-  async startPairing(roomId?: string): Promise<PairingStartResponse> {
-    const cleanRoomId = roomId?.trim();
+  async startPairing(
+    paramsOrRoomId?:
+      | string
+      | {
+          roomId?: string;
+          browserId?: string;
+          browserLabel?: string;
+        },
+  ): Promise<PairingStartResponse> {
+    const opts =
+      typeof paramsOrRoomId === "string"
+        ? { roomId: paramsOrRoomId }
+        : (paramsOrRoomId ?? {});
+    const bodyObj: Record<string, string> = {};
+    const cleanRoomId = opts.roomId?.trim();
+    if (cleanRoomId) bodyObj.roomId = cleanRoomId;
+    const cleanBrowserId = opts.browserId?.trim();
+    if (cleanBrowserId) bodyObj.browserId = cleanBrowserId;
+    const cleanBrowserLabel = opts.browserLabel?.trim();
+    if (cleanBrowserLabel) bodyObj.browserLabel = cleanBrowserLabel;
+
     const res = await fetchWithRetry(
       "/api/pairing/start",
       {
         method: "POST",
         headers: this.headers(),
-        body: cleanRoomId ? JSON.stringify({ roomId: cleanRoomId }) : undefined,
+        body: Object.keys(bodyObj).length > 0 ? JSON.stringify(bodyObj) : undefined,
       },
       8_000,
       1,
@@ -180,6 +201,38 @@ export class EdgeApiClient {
       throw await this.toApiError(res, "Pairing start failed");
     }
     return (await res.json()) as PairingStartResponse;
+  }
+
+  async unpairRoom(
+    roomId: string,
+    options?: {
+      by?: PeerRole;
+      pairEpoch?: number;
+      reason?: string;
+    },
+  ): Promise<{ ok: boolean; stale?: boolean; pairing?: RoomPairingState }> {
+    const cleanRoomId = roomId.trim();
+    const res = await fetchWithTimeout(
+      `/api/room/${encodeURIComponent(cleanRoomId)}/unpair`,
+      {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify({
+          by: options?.by ?? "web",
+          pairEpoch: options?.pairEpoch,
+          reason: options?.reason,
+        }),
+      },
+      7_000,
+    );
+    if (!res.ok) {
+      throw await this.toApiError(res, "Unpair failed");
+    }
+    return (await res.json()) as {
+      ok: boolean;
+      stale?: boolean;
+      pairing?: RoomPairingState;
+    };
   }
 
   async pollPairing(code: string): Promise<PairingStartResponse> {
@@ -265,6 +318,8 @@ export class SignalingClient {
   private roomId = "";
   private deviceName = "Web";
   private passcode = "";
+  private browserId = "";
+  private browserLabel = "";
   private shouldReconnect = false;
   private readonly clientId: string;
   private readonly events: SignalingEvents;
@@ -298,11 +353,17 @@ export class SignalingClient {
     deviceName: string,
     passcode = "",
     takeover = false,
+    identity?: {
+      browserId?: string;
+      browserLabel?: string;
+    },
   ): void {
     this.disconnect();
     this.roomId = roomId;
     this.deviceName = deviceName;
     this.passcode = passcode;
+    this.browserId = identity?.browserId?.trim() ?? "";
+    this.browserLabel = identity?.browserLabel?.trim() ?? "";
     this.shouldReconnect = true;
     this.reconnectAttempt = 0;
     this.consecutiveFailedOpens = 0;
@@ -310,6 +371,10 @@ export class SignalingClient {
       window.addEventListener("online", this.onBrowserOnline);
     }
     this.openSocket(takeover);
+  }
+
+  setBrowserLabel(label: string): void {
+    this.browserLabel = label.trim();
   }
 
   disconnect(): void {
@@ -375,6 +440,8 @@ export class SignalingClient {
       name: this.deviceName,
       clientId: this.clientId,
     });
+    if (this.browserId) params.set("browserId", this.browserId);
+    if (this.browserLabel) params.set("browserLabel", this.browserLabel);
     if (this.passcode) params.set("passcode", this.passcode);
     if (takeover) params.set("takeover", "1");
 
@@ -436,11 +503,12 @@ export class SignalingClient {
         consecutiveFailedOpens: this.consecutiveFailedOpens,
       };
       this.events.onClose?.(ev.code, ev.reason, meta);
-      // Do not auto-reconnect when occupied (4001), superseded (4002), or room is fatally broken
+      // Do not auto-reconnect when occupied (4001), superseded (4002), pairing revoked (4005), or fatally broken
       if (
         this.shouldReconnect &&
         ev.code !== WS_CLOSE_CODE.OCCUPIED &&
         ev.code !== WS_CLOSE_CODE.SUPERSEDED &&
+        ev.code !== WS_CLOSE_CODE.PAIRING_REVOKED &&
         !isFatalRoomCloseCode(ev.code)
       ) {
         const delays = [1000, 2500, 5000, 8000];

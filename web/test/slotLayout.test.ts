@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  canAddSlot,
   computeAlignedRequestSize,
   computeSlotLayouts,
+  computeStageLayout,
+  getMaxAllowedSlots,
+  isValidSlotCombination,
   SLOT_BORDER_PX,
   SLOT_TOOLBAR_HEIGHT,
 } from "../src/core/slotLayout.ts";
@@ -137,4 +141,147 @@ test("computeSlotLayouts fits fullscreen portrait mirror cleanly without side bl
   });
   assert.equal(awaitingLandscapeResize[0].slotWidth, 1100);
   assert.equal(awaitingLandscapeResize[0].slotHeight, 660);
+});
+
+test("isValidSlotCombination and canAddSlot enforce portrait/landscape limits and Scheme 1 coexistence", () => {
+  // Portrait rules: max 3 apps (1x+1x+1x, 2x+1x+1x valid), max 2 when 2x+2x
+  assert.equal(
+    isValidSlotCombination([
+      { space: 1, landscape: false },
+      { space: 1, landscape: false },
+      { space: 1, landscape: false },
+    ]),
+    true,
+  );
+  assert.equal(
+    isValidSlotCombination([
+      { space: 2, landscape: false },
+      { space: 1, landscape: false },
+      { space: 1, landscape: false },
+    ]),
+    true,
+  );
+  assert.equal(
+    isValidSlotCombination([
+      { space: 2, landscape: false },
+      { space: 2, landscape: false },
+    ]),
+    true,
+  );
+  assert.equal(
+    isValidSlotCombination([
+      { space: 2, landscape: false },
+      { space: 2, landscape: false },
+      { space: 1, landscape: false },
+    ]),
+    false,
+  );
+
+  // Scheme 1: 1x portrait + 1 landscape allowed; 2x + landscape or 2 portrait + 1 landscape rejected
+  assert.equal(
+    isValidSlotCombination([
+      { space: 1, landscape: false },
+      { space: 1, landscape: true },
+    ]),
+    true,
+  );
+  assert.equal(
+    isValidSlotCombination([
+      { space: 2, landscape: false },
+      { space: 1, landscape: true },
+    ]),
+    false,
+  );
+  assert.equal(
+    isValidSlotCombination([
+      { space: 1, landscape: false },
+      { space: 1, landscape: false },
+      { space: 1, landscape: true },
+    ]),
+    false,
+  );
+
+  // Dual simultaneous landscape allowed; 3 landscape rejected
+  assert.equal(
+    isValidSlotCombination([
+      { space: 1, landscape: true },
+      { space: 1, landscape: true },
+    ]),
+    true,
+  );
+  assert.equal(
+    canAddSlot(
+      [
+        { space: 1, landscape: true },
+        { space: 1, landscape: true },
+      ],
+      { space: 1, landscape: true },
+    ),
+    false,
+  );
+  assert.equal(
+    getMaxAllowedSlots([
+      { space: 2, landscape: false },
+      { space: 1, landscape: false },
+    ]),
+    3,
+  );
+  assert.equal(
+    getMaxAllowedSlots([{ space: 1, landscape: true }]),
+    2,
+  );
+});
+
+test("computeStageLayout handles dual stacked landscape at full width, 1x+landscape side-by-side, and immersive mode", () => {
+  // Dual stacked landscape must occupy full wrapper width in column layout
+  const dualLand = computeStageLayout({
+    wrapperWidth: 1400,
+    wrapperHeight: 820,
+    slots: [
+      { id: "stage-0", space: 1, landscape: true, isFullscreen: false, videoWidth: 1280, videoHeight: 720 },
+      { id: "stage-1", space: 1, landscape: true, isFullscreen: false, videoWidth: 1280, videoHeight: 720 },
+    ],
+  });
+  assert.equal(dualLand.layoutDirection, "column");
+  assert.equal(dualLand.showAddTile, false);
+  assert.equal(dualLand.slots[0].slotWidth, 1400);
+  assert.equal(dualLand.slots[1].slotWidth, 1400);
+  assert.ok(dualLand.slots[0].slotHeight + dualLand.slots[1].slotHeight <= 820);
+
+  // Scheme 1: 1x portrait + 1 landscape side-by-side row without showing "+" tile
+  const mixed = computeStageLayout({
+    wrapperWidth: 1400,
+    wrapperHeight: 820,
+    slots: [
+      { id: "stage-0", space: 1, landscape: false, isFullscreen: false, videoWidth: 576, videoHeight: 1280 },
+      { id: "stage-1", space: 1, landscape: true, isFullscreen: false, videoWidth: 1280, videoHeight: 720 },
+    ],
+  });
+  assert.equal(mixed.layoutDirection, "row");
+  assert.equal(mixed.showAddTile, false);
+  assert.ok(mixed.slots[0].slotWidth + mixed.slots[1].slotWidth < 1400);
+
+  // 2x + 1x still shows Add Tile because 2x + 1x + 1x fits
+  const twoPlusOne = computeStageLayout({
+    wrapperWidth: 1400,
+    wrapperHeight: 820,
+    slots: [
+      { id: "stage-0", space: 2, landscape: false, isFullscreen: false, videoWidth: 800, videoHeight: 1280 },
+      { id: "stage-1", space: 1, landscape: false, isFullscreen: false, videoWidth: 576, videoHeight: 1280 },
+    ],
+  });
+  assert.equal(twoPlusOne.showAddTile, true);
+
+  // Immersive full-bleed hides chrome height (no toolbar/drag bar/add-tile/border)
+  const immersive = computeStageLayout({
+    wrapperWidth: 1280,
+    wrapperHeight: 720,
+    immersive: true,
+    slots: [
+      { id: "stage-0", space: 1, landscape: true, isFullscreen: false, videoWidth: 1280, videoHeight: 720 },
+    ],
+  });
+  assert.equal(immersive.showAddTile, false);
+  assert.equal(immersive.slots[0].slotWidth, 1280);
+  assert.equal(immersive.slots[0].slotHeight, 720);
 });

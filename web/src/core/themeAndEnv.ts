@@ -34,32 +34,131 @@ export function getAutoTheme(date: Date = new Date()): "light" | "dark" {
 }
 
 export const THEME_STORAGE_KEY = "niocast_theme";
+export const SKIN_STORAGE_KEY = "niocast_skin";
 
-export function initAutoTheme(): { toggle: () => void } {
-  let manualOverride =
-    new URLSearchParams(location.search).get("theme") ||
-    localStorage.getItem(THEME_STORAGE_KEY);
+export type ThemeMode = "light" | "dark";
+export type SkinId = "cedar-obsidian" | "cedar-natural" | "classic";
 
-  const apply = (theme: "light" | "dark") => {
+export const DEFAULT_SKIN: SkinId = "cedar-obsidian";
+
+const VALID_SKINS = new Set<SkinId>([
+  "cedar-obsidian",
+  "cedar-natural",
+  "classic",
+]);
+
+function normalizeSkin(raw: string | null | undefined): SkinId | null {
+  if (!raw) return null;
+  const trimmed = raw.trim() as SkinId;
+  return VALID_SKINS.has(trimmed) ? trimmed : null;
+}
+
+export function getSystemPreferredMode(): ThemeMode {
+  if (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function"
+  ) {
+    try {
+      if (window.matchMedia("(prefers-color-scheme: light)").matches) {
+        return "light";
+      }
+      if (window.matchMedia("(prefers-color-scheme: dark)").matches) {
+        return "dark";
+      }
+    } catch {
+      // ignore matchMedia error
+    }
+  }
+  return "dark";
+}
+
+export function initAutoTheme(): {
+  toggle: () => ThemeMode;
+  setSkin: (skin: SkinId) => void;
+  getSkin: () => SkinId;
+  getMode: () => ThemeMode;
+} {
+  let manualOverride: string | null = null;
+  let storedSkin: SkinId | null = null;
+  try {
+    const params = new URLSearchParams(location.search);
+    manualOverride =
+      params.get("theme") || localStorage.getItem(THEME_STORAGE_KEY);
+    storedSkin =
+      normalizeSkin(params.get("skin")) ??
+      normalizeSkin(localStorage.getItem(SKIN_STORAGE_KEY));
+  } catch {
+    // ignore storage/location errors
+  }
+
+  let currentMode: ThemeMode =
+    manualOverride === "light" || manualOverride === "dark"
+      ? manualOverride
+      : getSystemPreferredMode();
+  let currentSkin: SkinId = storedSkin ?? DEFAULT_SKIN;
+
+  const applyMode = (theme: ThemeMode) => {
+    currentMode = theme;
     document.documentElement.setAttribute("data-theme", theme);
+    document.documentElement.setAttribute("data-mode", theme);
   };
 
-  if (manualOverride === "light" || manualOverride === "dark") {
-    apply(manualOverride);
-  } else {
-    apply(getAutoTheme());
-    window.setInterval(() => {
-      if (!manualOverride) apply(getAutoTheme());
-    }, 10 * 60 * 1000);
+  const applySkin = (skin: SkinId) => {
+    currentSkin = skin;
+    document.documentElement.setAttribute("data-skin", skin);
+  };
+
+  applySkin(currentSkin);
+  applyMode(currentMode);
+
+  if (
+    manualOverride !== "light" &&
+    manualOverride !== "dark" &&
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function"
+  ) {
+    try {
+      const mql = window.matchMedia("(prefers-color-scheme: light)");
+      const onChange = (ev: MediaQueryListEvent) => {
+        if (manualOverride === "light" || manualOverride === "dark") return;
+        applyMode(ev.matches ? "light" : "dark");
+      };
+      if (typeof mql.addEventListener === "function") {
+        mql.addEventListener("change", onChange);
+      } else if (typeof mql.addListener === "function") {
+        mql.addListener(onChange);
+      }
+    } catch {
+      // ignore matchMedia listener error
+    }
   }
 
   return {
-    toggle() {
-      const curr = document.documentElement.getAttribute("data-theme");
-      const next = curr === "dark" ? "light" : "dark";
+    toggle(): ThemeMode {
+      const next: ThemeMode = currentMode === "dark" ? "light" : "dark";
       manualOverride = next;
-      localStorage.setItem(THEME_STORAGE_KEY, next);
-      apply(next);
+      try {
+        localStorage.setItem(THEME_STORAGE_KEY, next);
+      } catch {
+        // ignore
+      }
+      applyMode(next);
+      return next;
+    },
+    setSkin(skin: SkinId): void {
+      const resolved = normalizeSkin(skin) ?? DEFAULT_SKIN;
+      try {
+        localStorage.setItem(SKIN_STORAGE_KEY, resolved);
+      } catch {
+        // ignore
+      }
+      applySkin(resolved);
+    },
+    getSkin(): SkinId {
+      return currentSkin;
+    },
+    getMode(): ThemeMode {
+      return currentMode;
     },
   };
 }

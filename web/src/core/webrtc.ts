@@ -312,6 +312,7 @@ export class WebRtcManager {
   private activeTransportPath: TransportPath = "unknown";
   private lastEffectiveState: RTCPeerConnectionState | "idle" = "idle";
   private hasEverConnected = false;
+  private hasRenderedFrameThisSession = false;
   private isClosing = false;
   private rebuildAttempts = 0;
   private pendingRebuildOnSignaling = false;
@@ -452,6 +453,21 @@ export class WebRtcManager {
   }
 
   onVideoFrameRendered(): void {
+    this.hasRenderedFrameThisSession = true;
+    this.cancelFirstFrameWatchdog();
+  }
+
+  armFirstFrameWatchdog(): void {
+    if (this.hasRenderedFrameThisSession || this.firstFrameTimer !== null) {
+      return;
+    }
+    this.firstFrameTimer = window.setTimeout(() => {
+      this.firstFrameTimer = null;
+      this.triggerFatalDisconnect("投屏通道已打开，但未收到可显示的首帧，请重试");
+    }, HOTSPOT_CONNECT_WATCHDOG_MS);
+  }
+
+  cancelFirstFrameWatchdog(): void {
     if (this.firstFrameTimer === null) return;
     clearTimeout(this.firstFrameTimer);
     this.firstFrameTimer = null;
@@ -698,7 +714,8 @@ export class WebRtcManager {
     }
     this.clearConnectWatchdog();
     this.clearFastIceReroll();
-    this.onVideoFrameRendered();
+    this.cancelFirstFrameWatchdog();
+    this.hasRenderedFrameThisSession = false;
     this.clearRecoveryTimers(resetRecovery);
     this.audioPlayer.release();
 
@@ -1743,10 +1760,6 @@ export class WebRtcManager {
     if (this.statsTimer === null) this.startStatsLoop();
     if (this.channelsReadyEmitted) return;
     this.channelsReadyEmitted = true;
-    this.firstFrameTimer = window.setTimeout(() => {
-      this.firstFrameTimer = null;
-      this.triggerFatalDisconnect("投屏通道已打开，但未收到可显示的首帧，请重试");
-    }, HOTSPOT_CONNECT_WATCHDOG_MS);
     this.callbacks.onChannelsReady();
   }
 
