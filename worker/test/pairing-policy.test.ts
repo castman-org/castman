@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolvePairingRoomId } from "../src/pairing-policy.ts";
+import { resolvePairingRoomId, sanitizeLabel } from "../src/pairing-policy.ts";
 
 test("resolvePairingRoomId generates a new roomId when none is requested", () => {
   let calls = 0;
@@ -53,4 +53,12 @@ test("resolvePairingRoomId rejects malformed or non-string roomIds as INVALID_RO
       assert.equal(res.error, "INVALID_ROOM_ID");
     }
   }
+});
+
+test("sanitizeLabel strips control characters, trims whitespace, and enforces max length", () => {
+  assert.equal(sanitizeLabel(undefined), undefined);
+  assert.equal(sanitizeLabel(123), undefined);
+  assert.equal(sanitizeLabel("  \u0000\n\t "), undefined);
+  assert.equal(sanitizeLabel("  蔚来 ES8\u0007 · 我的车  "), "蔚来 ES8 · 我的车");
+  assert.equal(sanitizeLabel("a".repeat(80), 16), "a".repeat(16));
 });

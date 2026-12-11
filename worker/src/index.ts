@@ -5,7 +5,7 @@ import {
 } from "@niocast/shared";
 import { verifyPasscode } from "./auth.ts";
 import type { Env } from "./env.ts";
-import { resolvePairingRoomId } from "./pairing-policy.ts";
+import { resolvePairingRoomId, sanitizeLabel } from "./pairing-policy.ts";
 import { handleApkDownload, handleLatestApkMetadata } from "./releases.ts";
 import {
   handleGetDiagnosticLog,
@@ -140,6 +140,8 @@ export default {
     // 2. Pairing flow: start -> QR / 6-digit code (reuses valid requested roomId when provided)
     if (url.pathname === "/api/pairing/start" && request.method === "POST") {
       let requestedRoomId: unknown = undefined;
+      let browserId: string | undefined;
+      let browserLabel: string | undefined;
       const rawBody = (await request.text()).trim();
       if (rawBody.length > 0) {
         let parsed: unknown;
@@ -153,7 +155,14 @@ export default {
           );
         }
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          requestedRoomId = (parsed as { roomId?: unknown }).roomId;
+          const obj = parsed as {
+            roomId?: unknown;
+            browserId?: unknown;
+            browserLabel?: unknown;
+          };
+          requestedRoomId = obj.roomId;
+          browserId = sanitizeLabel(obj.browserId, 64);
+          browserLabel = sanitizeLabel(obj.browserLabel, 64);
         }
       }
       const resolved = resolvePairingRoomId(requestedRoomId, generateRoomId);
@@ -166,8 +175,105 @@ export default {
       }
       const code = generatePairingCode();
       const stub = env.PAIRING_GRANT.getByName(code, DO_LOCATION_HINT);
-      const state = await stub.start(code, resolved.roomId);
+      const state = await stub.start(
+        code,
+        resolved.roomId,
+        browserId,
+        browserLabel,
+      );
       return jsonResponse(request, state);
+    }
+
+    // 2b. Remote room unpair (supports web or offline/online phone unpairing)
+    if (
+      url.pathname.startsWith("/api/room/") &&
+      url.pathname.endsWith("/unpair") &&
+      request.method === "POST"
+    ) {
+      const encodedRoomId = url.pathname.slice(
+        "/api/room/".length,
+        -"/unpair".length,
+      );
+      let roomId = "";
+      try {
+        roomId = decodeURIComponent(encodedRoomId).trim();
+      } catch {
+        return jsonResponse(
+          request,
+          {
+            ok: false,
+            error: "INVALID_ROOM_ID",
+            message: "Invalid roomId encoding",
+          },
+          400,
+        );
+      }
+      if (!isValidRoomId(roomId)) {
+        return jsonResponse(
+          request,
+          {
+            ok: false,
+            error: "INVALID_ROOM_ID",
+            message: "Invalid roomId format",
+          },
+          400,
+        );
+      }
+
+      let by: "web" | "phone" | undefined;
+      let expectedPairEpoch: number | undefined;
+      let reason: string | undefined;
+      const rawBody = (await request.text()).trim();
+      if (rawBody.length > 0) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(rawBody);
+        } catch {
+          return jsonResponse(
+            request,
+            { ok: false, error: "INVALID_JSON", message: "Malformed JSON body" },
+            400,
+          );
+        }
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const obj = parsed as {
+            by?: unknown;
+            pairEpoch?: unknown;
+            reason?: unknown;
+          };
+          if (obj.by === "web" || obj.by === "phone") {
+            by = obj.by;
+          }
+          if (
+            typeof obj.pairEpoch === "number" &&
+            Number.isInteger(obj.pairEpoch) &&
+            obj.pairEpoch >= 0
+          ) {
+            expectedPairEpoch = obj.pairEpoch;
+          }
+          reason = sanitizeLabel(obj.reason, 128);
+        }
+      }
+
+      const stub = env.SIGNALING_ROOM.getByName(roomId, DO_LOCATION_HINT);
+      const result = await stub.unpairRoom({
+        roomId,
+        by,
+        expectedPairEpoch,
+        reason,
+      });
+      if (!result.ok) {
+        return jsonResponse(
+          request,
+          {
+            ok: false,
+            reason: result.stale ? "pair_epoch_mismatch" : "unpair_rejected",
+            pairing: result.pairing,
+          },
+          409,
+        );
+      }
+      return jsonResponse(request, { ok: true, pairing: result.pairing });
     }
 
     // 2b. Room Durable Object health check (distinguishes unrecoverable room DO errors from network issues)
@@ -238,12 +344,18 @@ export default {
 
     // 3. Pairing flow: phone scans QR / enters 6-digit code to approve
     if (url.pathname === "/api/pairing/approve" && request.method === "POST") {
-      let body: { code?: string; deviceName?: string; deviceModel?: string };
+      let body: {
+        code?: string;
+        deviceName?: string;
+        deviceModel?: string;
+        phoneId?: string;
+      };
       try {
         body = (await request.json()) as {
           code?: string;
           deviceName?: string;
           deviceModel?: string;
+          phoneId?: string;
         };
       } catch {
         return jsonResponse(request, { ok: false, reason: "invalid_json" }, 400);
@@ -252,12 +364,34 @@ export default {
       if (!PAIR_CODE_RE.test(code)) {
         return jsonResponse(request, { ok: false, reason: "invalid_code" }, 400);
       }
+      const deviceName = sanitizeLabel(body.deviceName, 64) ?? "Android";
+      const deviceModel = sanitizeLabel(body.deviceModel, 64) ?? "";
+      const phoneId = sanitizeLabel(body.phoneId, 64);
+
       const stub = env.PAIRING_GRANT.getByName(code, DO_LOCATION_HINT);
-      const res = await stub.approve(
-        (body.deviceName ?? "Android").slice(0, 64),
-        (body.deviceModel ?? "").slice(0, 64),
-      );
-      return jsonResponse(request, res, res.ok ? 200 : 404);
+      const res = await stub.approve(deviceName, deviceModel, phoneId);
+      if (!res.ok || !res.roomId) {
+        return jsonResponse(request, res, 404);
+      }
+
+      const roomStub = env.SIGNALING_ROOM.getByName(res.roomId, DO_LOCATION_HINT);
+      const pairing = await roomStub.commitPairing({
+        roomId: res.roomId,
+        browserId: res.browserId,
+        browserLabel: res.browserLabel,
+        phoneId,
+        phoneName: deviceName,
+        phoneModel: deviceModel,
+      });
+      await stub.setPairEpoch(pairing.pairEpoch);
+
+      return jsonResponse(request, {
+        ok: true,
+        roomId: res.roomId,
+        pairEpoch: pairing.pairEpoch,
+        browserId: pairing.browserId,
+        browserLabel: pairing.browserLabel,
+      });
     }
 
     // 4. Pairing flow: web polls status until phone approves

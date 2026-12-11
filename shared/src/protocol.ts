@@ -49,6 +49,11 @@ export const NC_CMD = {
   SURFACE_LAYOUT: "surface.layout",
   SURFACE_FULLSCREEN: "surface.fullscreen",
   SURFACE_ORIENTATION: "surface.orientation",
+  SURFACE_ORIENTATION_CHANGED: "surface.orientationChanged",
+  NOTIFICATION_POST: "notification.post",
+  NOTIFICATION_REMOVE: "notification.remove",
+  NOTIFICATION_LIST_REQ: "notification.list.req",
+  NOTIFICATION_LIST_RES: "notification.list.res",
   DEVICE_SCREEN_POWER: "device.screenPower",
   DEVICE_SCREEN_POWER_ACK: "device.screenPowerAck",
   STREAM_QUALITY: "stream.quality",
@@ -92,6 +97,8 @@ export type DeviceReadinessPayload = {
   appVersionName?: string;
   appVersionCode?: number;
   miuiInputAllowed?: boolean | null;
+  notificationAccessGranted?: boolean;
+  wirelessPaired?: boolean;
   wifiConnected: boolean;
   wifiBand?: WifiBand;
   wifiIp?: string;
@@ -114,6 +121,19 @@ export interface AppEntry {
   packageName: string;
   isSystem?: boolean;
   icon?: string;
+  defaultLandscape?: boolean;
+}
+
+export interface PhoneNotificationItem {
+  key: string;
+  packageName: string;
+  appName: string;
+  title: string;
+  text: string;
+  postTime: number;
+  icon?: string;
+  category?: string;
+  hasContentIntent?: boolean;
 }
 
 export interface InputPointerMessage {
@@ -212,6 +232,33 @@ export interface SurfaceOrientationMessage {
   landscape: boolean;
 }
 
+export interface SurfaceOrientationChangedMessage {
+  cmd: typeof NC_CMD.SURFACE_ORIENTATION_CHANGED;
+  stageId: StageId;
+  packageName: string;
+  landscape: boolean;
+  source?: "app" | "manifest" | "user";
+}
+
+export interface NotificationPostMessage {
+  cmd: typeof NC_CMD.NOTIFICATION_POST;
+  notification: PhoneNotificationItem;
+}
+
+export interface NotificationRemoveMessage {
+  cmd: typeof NC_CMD.NOTIFICATION_REMOVE;
+  key: string;
+}
+
+export interface NotificationListReqMessage {
+  cmd: typeof NC_CMD.NOTIFICATION_LIST_REQ;
+}
+
+export interface NotificationListResMessage {
+  cmd: typeof NC_CMD.NOTIFICATION_LIST_RES;
+  notifications: PhoneNotificationItem[];
+}
+
 export interface DeviceScreenPowerMessage {
   cmd: typeof NC_CMD.DEVICE_SCREEN_POWER;
   poweredOn: boolean;
@@ -297,6 +344,11 @@ export type ControlMessage =
   | SurfaceLayoutMessage
   | SurfaceFullscreenMessage
   | SurfaceOrientationMessage
+  | SurfaceOrientationChangedMessage
+  | NotificationPostMessage
+  | NotificationRemoveMessage
+  | NotificationListReqMessage
+  | NotificationListResMessage
   | DeviceScreenPowerMessage
   | DeviceScreenPowerAckMessage
   | StreamQualityMessage
@@ -304,13 +356,28 @@ export type ControlMessage =
   | AudioOutputMessage
   | SessionTerminateMessage;
 
+export interface RoomPairingState {
+  paired: boolean;
+  pairEpoch: number;
+  browserId?: string;
+  browserLabel?: string;
+  pairedPhoneId?: string;
+  pairedPhoneName?: string;
+  pairedPhoneModel?: string;
+  pairedAt?: number;
+  unpairedAt?: number;
+}
+
 export type SignalingCmdType =
   | "session.negotiate"
+  | "session.start_request"
   | "session.end"
   | "device.probe"
   | "device.readiness"
   | "session.unavailable"
-  | "network.mismatch";
+  | "network.mismatch"
+  | "pairing.unpair"
+  | "pairing.update_label";
 
 /**
  * WebSocket signaling envelopes exchanged between Web, Phone, and Durable Object.
@@ -324,7 +391,10 @@ export type SignalingMessage =
       role: PeerRole;
       peerId: string;
       peers: Array<{ role: PeerRole; name: string }>;
+      pairing?: RoomPairingState;
     }
+  | { type: "pairing.state"; pairing: RoomPairingState }
+  | { type: "pairing.unpaired"; pairEpoch: number; reason?: string; by?: PeerRole }
   | { type: "peer.online"; role: PeerRole; name: string; roomSize: number }
   | { type: "peer.offline"; role: PeerRole; name: string; roomSize: number }
   | { type: "host.occupied"; activeName: string }
@@ -360,6 +430,7 @@ export const WS_CLOSE_CODE = {
   SUPERSEDED: 4002,
   REPLACED_BY_SELF: 4003,
   ROOM_UNRECOVERABLE: 4004,
+  PAIRING_REVOKED: 4005,
 } as const;
 
 export interface HealthResponse {

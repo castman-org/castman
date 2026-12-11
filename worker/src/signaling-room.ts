@@ -3,12 +3,16 @@ import {
   WS_CLOSE_CODE,
   type PeerRole,
   type RoomHealthResponse,
+  type RoomPairingState,
   type SignalingMessage,
 } from "@niocast/shared";
 import type { Env } from "./env.ts";
+import { sanitizeLabel } from "./pairing-policy.ts";
 import {
+  evaluatePhonePairingAccess,
   isRelayableSignalingMessage,
   isSameClientReconnect,
+  parsePairEpochParam,
   shouldNotifyPeerOffline,
 } from "./signaling-policy.ts";
 
@@ -18,14 +22,30 @@ interface SocketAttachment {
   name: string;
   roomId: string;
   clientId?: string;
+  phoneId?: string;
+  pairEpoch?: number;
   connectedAt: number;
 }
+
+type RoomMetaRow = {
+  room_id: string;
+  last_active_at: number;
+  paired: number;
+  pair_epoch: number;
+  browser_id: string | null;
+  browser_label: string | null;
+  paired_phone_id: string | null;
+  paired_phone_name: string | null;
+  paired_phone_model: string | null;
+  paired_at: number | null;
+  unpaired_at: number | null;
+};
 
 /**
  * One Durable Object per casting room (`env.SIGNALING_ROOM.getByName(roomId)`).
  * Uses the WebSocket Hibernation API so idle connections incur minimal cost,
  * while relaying car-hotspot LAN WebRTC offers, answers, host ICE candidates,
- * and session/device readiness commands.
+ * pairing epoch revocations, and session/device readiness commands.
  */
 export class SignalingRoom extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -35,9 +55,35 @@ export class SignalingRoom extends DurableObject<Env> {
         CREATE TABLE IF NOT EXISTS room_meta (
           id INTEGER PRIMARY KEY CHECK (id = 1),
           room_id TEXT NOT NULL,
-          last_active_at INTEGER NOT NULL
+          last_active_at INTEGER NOT NULL,
+          paired INTEGER NOT NULL DEFAULT 0,
+          pair_epoch INTEGER NOT NULL DEFAULT 0,
+          browser_id TEXT,
+          browser_label TEXT,
+          paired_phone_id TEXT,
+          paired_phone_name TEXT,
+          paired_phone_model TEXT,
+          paired_at INTEGER,
+          unpaired_at INTEGER
         )
       `);
+      for (const ddl of [
+        "ALTER TABLE room_meta ADD COLUMN paired INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE room_meta ADD COLUMN pair_epoch INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE room_meta ADD COLUMN browser_id TEXT",
+        "ALTER TABLE room_meta ADD COLUMN browser_label TEXT",
+        "ALTER TABLE room_meta ADD COLUMN paired_phone_id TEXT",
+        "ALTER TABLE room_meta ADD COLUMN paired_phone_name TEXT",
+        "ALTER TABLE room_meta ADD COLUMN paired_phone_model TEXT",
+        "ALTER TABLE room_meta ADD COLUMN paired_at INTEGER",
+        "ALTER TABLE room_meta ADD COLUMN unpaired_at INTEGER",
+      ]) {
+        try {
+          this.ctx.storage.sql.exec(ddl);
+        } catch {
+          // column already exists in pre-existing DO storage
+        }
+      }
     });
   }
 
@@ -57,6 +103,145 @@ export class SignalingRoom extends DurableObject<Env> {
     }
   }
 
+  async commitPairing(params: {
+    roomId: string;
+    browserId?: string;
+    browserLabel?: string;
+    phoneId?: string;
+    phoneName?: string;
+    phoneModel?: string;
+  }): Promise<RoomPairingState> {
+    this.ensureRoomMetaRow(params.roomId);
+    const current = this.readPairingState();
+    const nextEpoch = Math.max(1, current.pairEpoch + 1);
+    const now = Date.now();
+    const browserId = sanitizeLabel(params.browserId, 64) ?? null;
+    const browserLabel = sanitizeLabel(params.browserLabel, 64) ?? null;
+    const phoneId = sanitizeLabel(params.phoneId, 64) ?? null;
+    const phoneName = sanitizeLabel(params.phoneName, 64) ?? null;
+    const phoneModel = sanitizeLabel(params.phoneModel, 64) ?? null;
+
+    this.ctx.storage.sql.exec(
+      `UPDATE room_meta
+       SET room_id = ?,
+           last_active_at = ?,
+           paired = 1,
+           pair_epoch = ?,
+           browser_id = COALESCE(?, browser_id),
+           browser_label = COALESCE(?, browser_label),
+           paired_phone_id = ?,
+           paired_phone_name = ?,
+           paired_phone_model = ?,
+           paired_at = ?,
+           unpaired_at = NULL
+       WHERE id = 1`,
+      params.roomId,
+      now,
+      nextEpoch,
+      browserId,
+      browserLabel,
+      phoneId,
+      phoneName,
+      phoneModel,
+      now,
+    );
+
+    const updated = this.readPairingState();
+
+    // Evict any previously paired phone socket bound to an older epoch
+    for (const phoneWs of this.ctx.getWebSockets("phone")) {
+      const att = this.getAttachment(phoneWs);
+      if (att?.pairEpoch !== undefined && att.pairEpoch !== nextEpoch) {
+        this.sendJson(phoneWs, {
+          type: "pairing.unpaired",
+          pairEpoch: nextEpoch,
+          reason: "repaired",
+        });
+        try {
+          phoneWs.close(WS_CLOSE_CODE.PAIRING_REVOKED, "repaired");
+        } catch {
+          // ignore already-closed socket
+        }
+      }
+    }
+
+    for (const webWs of this.ctx.getWebSockets("web")) {
+      this.sendJson(webWs, { type: "pairing.state", pairing: updated });
+    }
+
+    return updated;
+  }
+
+  async unpairRoom(params: {
+    roomId?: string;
+    by?: PeerRole;
+    expectedPairEpoch?: number;
+    reason?: string;
+  }): Promise<{ ok: boolean; stale?: boolean; pairing: RoomPairingState }> {
+    if (params.roomId) {
+      this.ensureRoomMetaRow(params.roomId);
+    }
+    const current = this.readPairingState();
+    if (
+      params.by === "phone" &&
+      params.expectedPairEpoch !== undefined &&
+      current.pairEpoch > 0 &&
+      current.paired &&
+      params.expectedPairEpoch !== current.pairEpoch
+    ) {
+      return { ok: false, stale: true, pairing: current };
+    }
+
+    const nextEpoch = Math.max(1, current.pairEpoch + 1);
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `UPDATE room_meta
+       SET last_active_at = ?,
+           paired = 0,
+           pair_epoch = ?,
+           paired_phone_id = NULL,
+           paired_phone_name = NULL,
+           paired_phone_model = NULL,
+           unpaired_at = ?
+       WHERE id = 1`,
+      now,
+      nextEpoch,
+      now,
+    );
+
+    const updated = this.readPairingState();
+    const reason = sanitizeLabel(params.reason, 128) ?? "unpaired";
+
+    for (const phoneWs of this.ctx.getWebSockets("phone")) {
+      this.sendJson(phoneWs, {
+        type: "pairing.unpaired",
+        pairEpoch: nextEpoch,
+        reason,
+        by: params.by,
+      });
+      try {
+        phoneWs.close(WS_CLOSE_CODE.PAIRING_REVOKED, reason);
+      } catch {
+        // ignore already-closed socket
+      }
+    }
+
+    for (const webWs of this.ctx.getWebSockets("web")) {
+      this.sendJson(webWs, {
+        type: "pairing.unpaired",
+        pairEpoch: nextEpoch,
+        reason,
+        by: params.by,
+      });
+      this.sendJson(webWs, {
+        type: "pairing.state",
+        pairing: updated,
+      });
+    }
+
+    return { ok: true, pairing: updated };
+  }
+
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return Response.json(
@@ -69,15 +254,21 @@ export class SignalingRoom extends DurableObject<Env> {
     const roomId = url.searchParams.get("roomId") || "default";
     const roleParam = url.searchParams.get("role");
     const role: PeerRole = roleParam === "phone" ? "phone" : "web";
-    const name = (url.searchParams.get("name") || role).slice(0, 64);
-    const clientId = (url.searchParams.get("clientId") || "").trim().slice(0, 64);
+    const name = sanitizeLabel(url.searchParams.get("name"), 64) ?? role;
+    const clientId = sanitizeLabel(url.searchParams.get("clientId"), 64) ?? "";
+    const browserId = sanitizeLabel(url.searchParams.get("browserId"), 64);
+    const browserLabel = sanitizeLabel(url.searchParams.get("browserLabel"), 64);
+    const phoneId = sanitizeLabel(url.searchParams.get("phoneId"), 64);
+    const clientPairEpoch = parsePairEpochParam(
+      url.searchParams.get("pairEpoch"),
+    );
     const forceTakeover = url.searchParams.get("takeover") === "1";
 
     try {
-      this.ctx.storage.sql.exec(
-        `INSERT OR REPLACE INTO room_meta (id, room_id, last_active_at) VALUES (1, ?, ?)`,
+      this.ensureRoomMetaRow(
         roomId,
-        Date.now(),
+        role === "web" ? browserId : undefined,
+        role === "web" ? browserLabel : undefined,
       );
     } catch {
       const pair = new WebSocketPair();
@@ -90,6 +281,31 @@ export class SignalingRoom extends DurableObject<Env> {
       });
       server.close(WS_CLOSE_CODE.ROOM_UNRECOVERABLE, "room_unrecoverable");
       return new Response(null, { status: 101, webSocket: client });
+    }
+
+    const pairingState = this.readPairingState();
+
+    // Enforce pairing revocation / epoch validation on epoch-aware phone sockets
+    if (role === "phone") {
+      const check = evaluatePhonePairingAccess({
+        roomPaired: pairingState.paired,
+        roomPairEpoch: pairingState.pairEpoch,
+        roomPairedPhoneId: pairingState.pairedPhoneId,
+        clientPairEpoch,
+        clientPhoneId: phoneId,
+      });
+      if (!check.allowed) {
+        const pair = new WebSocketPair();
+        const [client, server] = Object.values(pair);
+        server.accept();
+        this.sendJson(server, {
+          type: "pairing.unpaired",
+          pairEpoch: pairingState.pairEpoch,
+          reason: check.reason,
+        });
+        server.close(WS_CLOSE_CODE.PAIRING_REVOKED, check.reason);
+        return new Response(null, { status: 101, webSocket: client });
+      }
     }
 
     const existingSameRole = this.ctx.getWebSockets(role);
@@ -144,6 +360,8 @@ export class SignalingRoom extends DurableObject<Env> {
       name,
       roomId,
       clientId: clientId || undefined,
+      phoneId,
+      pairEpoch: clientPairEpoch ?? undefined,
       connectedAt: Date.now(),
     };
 
@@ -162,6 +380,7 @@ export class SignalingRoom extends DurableObject<Env> {
       role,
       peerId,
       peers,
+      pairing: pairingState,
     });
 
     // Notify opposite-role peer(s)
@@ -218,6 +437,50 @@ export class SignalingRoom extends DurableObject<Env> {
       return;
     }
 
+    if (msg.type === "command") {
+      if (msg.cmdType === "pairing.unpair") {
+        const reason = sanitizeLabel(msg.payload?.reason, 128);
+        const expectedPairEpoch =
+          typeof msg.payload?.pairEpoch === "number"
+            ? msg.payload.pairEpoch
+            : sender.role === "phone"
+              ? sender.pairEpoch
+              : undefined;
+        await this.unpairRoom({
+          roomId: sender.roomId,
+          by: sender.role,
+          expectedPairEpoch,
+          reason,
+        });
+        return;
+      }
+
+      if (msg.cmdType === "pairing.update_label") {
+        const label = sanitizeLabel(msg.payload?.label, 64);
+        if (!label) {
+          this.sendJson(ws, {
+            type: "error",
+            code: "INVALID_LABEL",
+            message: "Browser label cannot be empty",
+          });
+          return;
+        }
+        this.ensureRoomMetaRow(sender.roomId);
+        this.ctx.storage.sql.exec(
+          `UPDATE room_meta
+           SET browser_label = ?, last_active_at = ?
+           WHERE id = 1`,
+          label,
+          Date.now(),
+        );
+        const updated = this.readPairingState();
+        for (const sock of this.ctx.getWebSockets()) {
+          this.sendJson(sock, { type: "pairing.state", pairing: updated });
+        }
+        return;
+      }
+    }
+
     // Relay WebRTC signaling (offer / answer / candidate) and session commands to the opposite peer
     if (isRelayableSignalingMessage(msg)) {
       const targetRole: PeerRole = sender.role === "web" ? "phone" : "web";
@@ -238,6 +501,48 @@ export class SignalingRoom extends DurableObject<Env> {
 
   override async webSocketError(ws: WebSocket): Promise<void> {
     this.notifyPeerOffline(ws);
+  }
+
+  private ensureRoomMetaRow(
+    roomId: string,
+    browserId?: string,
+    browserLabel?: string,
+  ): void {
+    this.ctx.storage.sql.exec(
+      `INSERT INTO room_meta (
+         id, room_id, last_active_at, paired, pair_epoch, browser_id, browser_label
+       ) VALUES (1, ?, ?, 0, 0, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         room_id = excluded.room_id,
+         last_active_at = excluded.last_active_at,
+         browser_id = COALESCE(room_meta.browser_id, excluded.browser_id),
+         browser_label = COALESCE(room_meta.browser_label, excluded.browser_label)`,
+      roomId,
+      Date.now(),
+      browserId ?? null,
+      browserLabel ?? null,
+    );
+  }
+
+  private readPairingState(): RoomPairingState {
+    const rows = this.ctx.storage.sql
+      .exec<RoomMetaRow>("SELECT * FROM room_meta WHERE id = 1")
+      .toArray();
+    if (rows.length === 0) {
+      return { paired: false, pairEpoch: 0 };
+    }
+    const r = rows[0];
+    return {
+      paired: Boolean(r.paired),
+      pairEpoch: r.pair_epoch ?? 0,
+      browserId: r.browser_id ?? undefined,
+      browserLabel: r.browser_label ?? undefined,
+      pairedPhoneId: r.paired_phone_id ?? undefined,
+      pairedPhoneName: r.paired_phone_name ?? undefined,
+      pairedPhoneModel: r.paired_phone_model ?? undefined,
+      pairedAt: r.paired_at ?? undefined,
+      unpairedAt: r.unpaired_at ?? undefined,
+    };
   }
 
   private notifyPeerOffline(ws: WebSocket): void {

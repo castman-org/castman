@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  evaluatePhonePairingAccess,
   isRelayableSignalingMessage,
   isSameClientReconnect,
+  parsePairEpochParam,
   shouldNotifyPeerOffline,
 } from "../src/signaling-policy.ts";
 
@@ -71,4 +73,83 @@ test("isRelayableSignalingMessage accepts only offer, answer, candidate, and com
   assert.equal(isRelayableSignalingMessage({ type: "signal" }), false);
   assert.equal(isRelayableSignalingMessage({ type: "cmd" }), false);
   assert.equal(isRelayableSignalingMessage(null), false);
+});
+
+test("parsePairEpochParam parses non-negative integer epochs and ignores invalid values", () => {
+  assert.equal(parsePairEpochParam(null), null);
+  assert.equal(parsePairEpochParam(""), null);
+  assert.equal(parsePairEpochParam("   "), null);
+  assert.equal(parsePairEpochParam("-1"), null);
+  assert.equal(parsePairEpochParam("1.5"), null);
+  assert.equal(parsePairEpochParam("abc"), null);
+  assert.equal(parsePairEpochParam("0"), 0);
+  assert.equal(parsePairEpochParam(" 3 "), 3);
+});
+
+test("evaluatePhonePairingAccess enforces pairing revocation and epoch matching while preserving legacy compatibility", () => {
+  // Legacy phone client (no pairEpoch param) remains allowed
+  assert.deepEqual(
+    evaluatePhonePairingAccess({
+      roomPaired: false,
+      roomPairEpoch: 2,
+      clientPairEpoch: null,
+    }),
+    { allowed: true },
+  );
+
+  // Pre-migration / uninitialized room (roomPairEpoch === 0) remains allowed
+  assert.deepEqual(
+    evaluatePhonePairingAccess({
+      roomPaired: false,
+      roomPairEpoch: 0,
+      clientPairEpoch: 1,
+    }),
+    { allowed: true },
+  );
+
+  // Unpaired room rejects epoch-aware phone
+  assert.deepEqual(
+    evaluatePhonePairingAccess({
+      roomPaired: false,
+      roomPairEpoch: 2,
+      clientPairEpoch: 1,
+    }),
+    { allowed: false, reason: "unpaired" },
+  );
+
+  // Stale epoch phone rejected after re-pairing
+  assert.deepEqual(
+    evaluatePhonePairingAccess({
+      roomPaired: true,
+      roomPairEpoch: 3,
+      roomPairedPhoneId: "phone-new",
+      clientPairEpoch: 1,
+      clientPhoneId: "phone-old",
+    }),
+    { allowed: false, reason: "epoch_mismatch" },
+  );
+
+  // Different phoneId claiming matching epoch rejected
+  assert.deepEqual(
+    evaluatePhonePairingAccess({
+      roomPaired: true,
+      roomPairEpoch: 3,
+      roomPairedPhoneId: "phone-new",
+      clientPairEpoch: 3,
+      clientPhoneId: "phone-imposter",
+    }),
+    { allowed: false, reason: "phone_mismatch" },
+  );
+
+  // Matching epoch and phoneId allowed
+  assert.deepEqual(
+    evaluatePhonePairingAccess({
+      roomPaired: true,
+      roomPairEpoch: 3,
+      roomPairedPhoneId: "phone-new",
+      clientPairEpoch: 3,
+      clientPhoneId: "phone-new",
+    }),
+    { allowed: true },
+  );
 });

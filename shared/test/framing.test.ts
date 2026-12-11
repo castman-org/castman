@@ -12,6 +12,7 @@ import {
   NC_CMD,
   STAGE_IDS,
   SlotFrameAssembler,
+  WS_CLOSE_CODE,
   VIDEO_FLAG_CODEC_CONFIG,
   VIDEO_FLAG_KEYFRAME,
   VIDEO_HEADER_SIZE,
@@ -274,7 +275,13 @@ test("protocol constants match frozen NIO Cast contract", () => {
   assert.deepEqual(DATA_CHANNELS.VIDEO, ["nc.video.0", "nc.video.1", "nc.video.2"]);
   assert.equal(DATA_CHANNELS.AUDIO, "nc.audio");
   assert.equal(NC_CMD.SURFACE_OPEN, "surface.open");
+  assert.equal(NC_CMD.SURFACE_ORIENTATION_CHANGED, "surface.orientationChanged");
+  assert.equal(NC_CMD.NOTIFICATION_POST, "notification.post");
+  assert.equal(NC_CMD.NOTIFICATION_REMOVE, "notification.remove");
+  assert.equal(NC_CMD.NOTIFICATION_LIST_REQ, "notification.list.req");
+  assert.equal(NC_CMD.NOTIFICATION_LIST_RES, "notification.list.res");
   assert.equal(NC_CMD.STREAM_TELEMETRY, "stream.telemetry");
+  assert.equal(WS_CLOSE_CODE.PAIRING_REVOKED, 4005);
   assert.equal(stageIdToSlotIndex("stage-2"), 2);
   assert.equal(slotIndexToStageId(1), "stage-1");
 });

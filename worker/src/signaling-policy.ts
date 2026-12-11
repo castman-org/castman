@@ -56,3 +56,51 @@ export function isRelayableSignalingMessage(
       msg.type === "command")
   );
 }
+
+export type PhonePairingCheckResult =
+  | { allowed: true }
+  | {
+      allowed: false;
+      reason: "unpaired" | "epoch_mismatch" | "phone_mismatch";
+    };
+
+export function parsePairEpochParam(raw: string | null): number | null {
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < 0) return null;
+  return parsed;
+}
+
+/**
+ * Validates whether a connecting phone WebSocket may enter the signaling room.
+ * - Backward compatible: legacy clients without `pairEpoch` or uninitialized
+ *   rooms with `roomPairEpoch === 0` are permitted.
+ * - Epoch-aware phone clients must match the room's active paired state & epoch
+ *   (and `pairedPhoneId` if both are present), otherwise they are rejected
+ *   with `WS_CLOSE_CODE.PAIRING_REVOKED (4005)`.
+ */
+export function evaluatePhonePairingAccess(params: {
+  roomPaired: boolean;
+  roomPairEpoch: number;
+  roomPairedPhoneId?: string | null;
+  clientPairEpoch: number | null;
+  clientPhoneId?: string | null;
+}): PhonePairingCheckResult {
+  if (params.clientPairEpoch === null || params.roomPairEpoch <= 0) {
+    return { allowed: true };
+  }
+  if (!params.roomPaired) {
+    return { allowed: false, reason: "unpaired" };
+  }
+  if (params.clientPairEpoch !== params.roomPairEpoch) {
+    return { allowed: false, reason: "epoch_mismatch" };
+  }
+  const expectedPhoneId = params.roomPairedPhoneId?.trim() || "";
+  const actualPhoneId = params.clientPhoneId?.trim() || "";
+  if (expectedPhoneId && actualPhoneId && expectedPhoneId !== actualPhoneId) {
+    return { allowed: false, reason: "phone_mismatch" };
+  }
+  return { allowed: true };
+}

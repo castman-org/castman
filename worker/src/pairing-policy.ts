@@ -39,3 +39,17 @@ export function resolvePairingRoomId(
   }
   return { ok: true, roomId: trimmed, reused: true };
 }
+
+/**
+ * Sanitizes an optional client-supplied label or identifier by stripping ASCII
+ * control characters, trimming whitespace, and truncating to `maxLen`.
+ */
+export function sanitizeLabel(
+  value: unknown,
+  maxLen = 64,
+): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const cleaned = value.replace(/[\x00-\x1f\x7f]/g, "").trim();
+  if (cleaned.length === 0) return undefined;
+  return cleaned.slice(0, maxLen);
+}
