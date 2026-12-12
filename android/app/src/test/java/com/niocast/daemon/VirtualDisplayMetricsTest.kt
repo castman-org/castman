@@ -121,7 +121,7 @@ class VirtualDisplayMetricsTest {
     }
 
     @Test
-    fun logicalMetricsScaleDpiProportionallyWhenClampedAtMaxEdge() {
+    fun logicalMetricsPreserveMainDisplayDpiWhenClampedAtMaxEdge() {
         val (logW, logH, logDpi) = VirtualDisplaySession.computeLogicalMetricsMatchingMain(
             encW = 320,
             encH = 1280,
@@ -130,7 +130,17 @@ class VirtualDisplayMetricsTest {
         )
         assertEquals(900, logW)
         assertEquals(3600, logH)
-        assertEquals(375, logDpi)
+        assertEquals(600, logDpi)
+
+        val (dualW, dualH, dualDpi) = VirtualDisplaySession.computeLogicalMetricsMatchingMain(
+            encW = 1280,
+            encH = 448,
+            fallbackDpi = 236,
+            mainMetrics = Triple(1440, 3200, 560),
+        )
+        assertEquals(3600, dualW)
+        assertEquals(1260, dualH)
+        assertEquals(560, dualDpi)
     }
 
     @Test

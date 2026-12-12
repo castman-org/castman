@@ -241,13 +241,10 @@ class VirtualDisplaySession(
                     vd.resize(alignedW, alignedH, vdResizeDpi)
                     if (logicalMetrics != null && displayId > 0) {
                         val (logicalW, logicalH, logicalDpi) = logicalMetrics
-                        val densityChanged = lastLogicalDensityDpi != logicalDpi
                         val applied = HiddenApi.setVirtualDisplayLogicalMetrics(
                             displayId = displayId,
                             width = logicalW,
                             height = logicalH,
-                            dpi = logicalDpi,
-                            updateDensity = densityChanged,
                             applyPolicy = false,
                         )
                         if (applied) {
@@ -604,11 +601,6 @@ class VirtualDisplaySession(
         synchronized(resizeLock) {
             if (!running.compareAndSet(true, false)) return
             stopAndReleaseEncoderLocked(detachVirtualDisplay = false)
-            runCatching {
-                if (displayId > 0) {
-                    HiddenApi.clearVirtualDisplayLogicalMetrics(displayId)
-                }
-            }
             runCatching { virtualDisplay?.release() }
             HiddenApi.destroyMirrorDisplay(mirrorToken)
             virtualDisplay = null
@@ -795,8 +787,10 @@ class VirtualDisplaySession(
         }
 
         /**
-         * Computes a logical resolution + density matching Display 0's density with the exact same
-         * aspect ratio as the compact MediaCodec encoder surface (encW x encH).
+         * Computes a logical resolution + density matching Display 0's density (`mainDpi`) with the
+         * exact same aspect ratio as the compact MediaCodec encoder surface (encW x encH).
+         * Always preserves `mainDpi` even when `maxScaled` is clamped to `MAX_LOGICAL_EDGE` so
+         * single-process apps and the singleton IME never cache a reduced density/font size.
          */
         internal fun computeLogicalMetricsMatchingMain(
             encW: Int,
@@ -818,17 +812,14 @@ class VirtualDisplaySession(
             }
 
             val maxScaled = maxOf(encW * scale, encH * scale)
-            var targetDpi = mainDpi
             if (maxScaled > MAX_LOGICAL_EDGE) {
-                val clampRatio = MAX_LOGICAL_EDGE / maxScaled
-                scale *= clampRatio
-                targetDpi = (mainDpi * clampRatio).roundToInt().coerceIn(160, mainDpi)
+                scale *= MAX_LOGICAL_EDGE / maxScaled
             }
 
             scale = maxOf(1.0, scale)
             val logicalW = maxOf(encW, (((encW * scale) + 1.0).toInt() / 2) * 2)
             val logicalH = maxOf(encH, (((encH * scale) + 1.0).toInt() / 2) * 2)
-            return Triple(logicalW, logicalH, targetDpi)
+            return Triple(logicalW, logicalH, mainDpi)
         }
 
         /**

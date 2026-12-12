@@ -34,13 +34,29 @@ class HiddenApiFlagsTest {
     }
 
     @Test
-    fun mainScreenMirrorFallbackPreservesSystemDecorations() {
-        val flags = HiddenApi.buildVirtualDisplayFlags(ownContentOnly = false)
+    fun mainScreenMirrorFallbackUsesPureAutoMirrorAndMainDpi() {
+        val flags = HiddenApi.buildMainScreenMirrorFallbackFlags()
 
-        assertTrue((flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS) != 0)
-        assertEquals(0, flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY)
-        assertEquals(0, flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP)
-        assertTrue((flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_TRUSTED) != 0)
+        assertTrue((flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR) != 0)
+        assertEquals(0, flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_PUBLIC)
+        assertEquals(0, flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_TRUSTED)
+        assertEquals(0, flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS)
+        assertEquals(0, flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH)
+
+        assertEquals(560, HiddenApi.resolveMainScreenMirrorDpi(560))
+        assertEquals(320, HiddenApi.resolveMainScreenMirrorDpi(null))
+        assertEquals(160, HiddenApi.resolveMainScreenMirrorDpi(80))
+        assertEquals(640, HiddenApi.resolveMainScreenMirrorDpi(800))
+    }
+
+    @Test
+    fun forcedSizeShellCommandNeverMutatesDisplayDensity() {
+        val cmdWithPolicy = HiddenApi.buildForcedSizeShellCommand(42, 1440, 3200, applyPolicy = true)
+        assertTrue(cmdWithPolicy.contains("wm size 1440x3200 -d 42"))
+        assertFalse(cmdWithPolicy.contains("wm density"))
+
+        val cmdNoPolicy = HiddenApi.buildForcedSizeShellCommand(42, 1440, 3200, applyPolicy = false)
+        assertEquals("wm size 1440x3200 -d 42", cmdNoPolicy)
     }
 
     @Test

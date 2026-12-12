@@ -25,6 +25,7 @@ object HiddenApi {
     private const val TAG = "NioHiddenApi"
 
     internal const val VIRTUAL_DISPLAY_FLAG_PUBLIC = 1 shl 0
+    internal const val VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR = 1 shl 4
     internal const val VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY = 1 shl 3
     internal const val VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH = 1 shl 6
     internal const val VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT = 1 shl 7
@@ -89,17 +90,16 @@ object HiddenApi {
     }
 
     /**
-     * Overrides the logical size & density of a virtual display (displayId > 0) while keeping
-     * the underlying MediaCodec physical surface compact. This ensures single-process apps that
-     * cache display 0's density (e.g. WeChat compat={600dpi}) render at 1:1 native proportions
-     * and SurfaceFlinger cleanly hardware-downscales to the encoder surface.
+     * Overrides the logical size of a virtual display (displayId > 0) while keeping
+     * the underlying MediaCodec physical surface compact. Native display density is set at
+     * creation/resize time via `VirtualDisplayConfig` / `VirtualDisplay.resize` (matching Display 0)
+     * rather than `setForcedDisplayDensityForUser`, avoiding persistent `display_settings.xml`
+     * entries and MIUI/HyperOS global font/IME density hooks.
      */
     fun setVirtualDisplayLogicalMetrics(
         displayId: Int,
         width: Int,
         height: Int,
-        dpi: Int,
-        updateDensity: Boolean = true,
         applyPolicy: Boolean = true,
     ): Boolean {
         if (displayId <= 0) return false
@@ -114,14 +114,6 @@ object HiddenApi {
                     Int::class.javaPrimitiveType,
                     Int::class.javaPrimitiveType,
                 ).invoke(wm, displayId, width, height)
-                if (updateDensity) {
-                    wmClass.getMethod(
-                        "setForcedDisplayDensityForUser",
-                        Int::class.javaPrimitiveType,
-                        Int::class.javaPrimitiveType,
-                        Int::class.javaPrimitiveType,
-                    ).invoke(wm, displayId, dpi, 0)
-                }
                 if (applyPolicy) {
                     // Keep virtual displays strictly upright (ROTATION_0) so portrait-locked apps
                     // (e.g. iQIYI home / Douyin) never rotate a landscape car/fullscreen display 90° sideways.
@@ -163,7 +155,7 @@ object HiddenApi {
                 }
                 Log.i(
                     TAG,
-                    "setVirtualDisplayLogicalMetrics(d=$displayId) -> ${width}x${height} @ ${dpi}dpi (updateDensity=$updateDensity, applyPolicy=$applyPolicy) via IWindowManager",
+                    "setVirtualDisplayLogicalMetrics(d=$displayId) -> ${width}x${height} (applyPolicy=$applyPolicy) via IWindowManager",
                 )
                 return true
             }
@@ -171,24 +163,15 @@ object HiddenApi {
             Log.w(TAG, "IWindowManager display override failed, falling back to wm CLI: ${t.cause?.message ?: t.message}")
         }
         return try {
-            val densityCmd = if (updateDensity) " && wm density $dpi -d $displayId" else ""
-            val policyCmd = if (applyPolicy) {
-                " && (" +
-                    "wm fixed-to-user-rotation -d $displayId enabled 2>/dev/null; " +
-                    "wm user-rotation -d $displayId lock 0 2>/dev/null; " +
-                    "wm set-ignore-orientation-request -d $displayId true 2>/dev/null; true)"
-            } else {
-                ""
-            }
             val proc = Runtime.getRuntime().exec(
                 arrayOf(
                     "sh",
                     "-c",
-                    "wm size ${width}x${height} -d $displayId$densityCmd$policyCmd",
+                    buildForcedSizeShellCommand(displayId, width, height, applyPolicy),
                 ),
             )
             val code = proc.waitFor()
-            Log.i(TAG, "setVirtualDisplayLogicalMetrics(d=$displayId) -> ${width}x${height} @ ${dpi}dpi via wm CLI (exit=$code)")
+            Log.i(TAG, "setVirtualDisplayLogicalMetrics(d=$displayId) -> ${width}x${height} via wm CLI (exit=$code)")
             code == 0
         } catch (t: Throwable) {
             Log.e(TAG, "wm CLI override failed: ${t.message}")
@@ -196,16 +179,30 @@ object HiddenApi {
         }
     }
 
-    fun clearVirtualDisplayLogicalMetrics(displayId: Int) {
+    internal fun buildForcedSizeShellCommand(
+        displayId: Int,
+        width: Int,
+        height: Int,
+        applyPolicy: Boolean,
+    ): String {
+        val policyCmd = if (applyPolicy) {
+            " && (" +
+                "wm fixed-to-user-rotation -d $displayId enabled 2>/dev/null; " +
+                "wm user-rotation -d $displayId lock 0 2>/dev/null; " +
+                "wm set-ignore-orientation-request -d $displayId true 2>/dev/null; true)"
+        } else {
+            ""
+        }
+        return "wm size ${width}x${height} -d $displayId$policyCmd"
+    }
+
+    fun clearStaleForcedDisplayDensity(displayId: Int) {
         if (displayId <= 0) return
         try {
             val wmgClass = Class.forName("android.view.WindowManagerGlobal")
             val wm = wmgClass.getMethod("getWindowManagerService").invoke(null)
             if (wm != null) {
-                val wmClass = wm.javaClass
-                wmClass.getMethod("clearForcedDisplaySize", Int::class.javaPrimitiveType)
-                    .invoke(wm, displayId)
-                wmClass.getMethod(
+                wm.javaClass.getMethod(
                     "clearForcedDisplayDensityForUser",
                     Int::class.javaPrimitiveType,
                     Int::class.javaPrimitiveType,
@@ -216,7 +213,7 @@ object HiddenApi {
         }
         try {
             Runtime.getRuntime().exec(
-                arrayOf("sh", "-c", "wm size reset -d $displayId; wm density reset -d $displayId")
+                arrayOf("sh", "-c", "wm density reset -d $displayId")
             ).waitFor()
         } catch (_: Throwable) {
         }
@@ -279,17 +276,27 @@ object HiddenApi {
             Log.w(TAG, "5-arg DisplayManager.createVirtualDisplay failed: ${t.cause?.message ?: t.message}")
         }
 
-        // Path 2: DisplayManagerGlobal + VirtualDisplayConfig (Android 14..17 fallback)
-        return createVirtualDisplayWithConfig(
-            name = name,
-            width = width,
-            height = height,
-            dpi = 280,
-            surface = surface,
-            ownContentOnly = false,
-            showSystemDecorations = true,
-        )
+        // Path 2: DisplayManagerGlobal + VirtualDisplayConfig pure auto-mirror fallback (Android 14..17)
+        if (Build.VERSION.SDK_INT < 30) return null
+        return try {
+            val mirrorDpi = resolveMainScreenMirrorDpi(getDisplayLogicalMetrics(0)?.third)
+            val builder = VirtualDisplayConfig.Builder(name, width, height, mirrorDpi)
+                .setSurface(surface)
+                .setFlags(buildMainScreenMirrorFallbackFlags())
+            runCatching {
+                builder.javaClass.getMethod("setDisplayIdToMirror", Int::class.javaPrimitiveType)
+                    .invoke(builder, 0)
+            }
+            createVirtualDisplayWithPreparedConfig(builder.build())
+        } catch (t: Throwable) {
+            Log.w(TAG, "Path 2 main mirror fallback failed: ${t.cause?.message ?: t.message}")
+            null
+        }
     }
+
+    internal fun buildMainScreenMirrorFallbackFlags(): Int = VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR
+
+    internal fun resolveMainScreenMirrorDpi(mainDpi: Int?): Int = (mainDpi ?: 320).coerceIn(160, 640)
 
     /**
      * Creates an independent privileged VirtualDisplay (for app cast slots) that can host
@@ -376,8 +383,16 @@ object HiddenApi {
             val builder = VirtualDisplayConfig.Builder(name, width, height, dpi)
                 .setSurface(surface)
                 .setFlags(flags)
-            val config = builder.build()
+            createVirtualDisplayWithPreparedConfig(builder.build())
+        } catch (t: Throwable) {
+            Log.w(TAG, "createVirtualDisplayWithConfig failed: ${t.cause?.message ?: t.message}")
+            null
+        }
+    }
 
+    private fun createVirtualDisplayWithPreparedConfig(config: VirtualDisplayConfig): VirtualDisplay? {
+        if (Build.VERSION.SDK_INT < 30) return null
+        return try {
             val dmgClass = Class.forName("android.hardware.display.DisplayManagerGlobal")
             val dmg = dmgClass.getMethod("getInstance").invoke(null)
             val ctx = getSystemContext()
@@ -402,7 +417,7 @@ object HiddenApi {
             }
             null
         } catch (t: Throwable) {
-            Log.w(TAG, "createVirtualDisplayWithConfig failed: ${t.cause?.message ?: t.message}")
+            Log.w(TAG, "createVirtualDisplayWithPreparedConfig failed: ${t.cause?.message ?: t.message}")
             null
         }
     }
@@ -587,18 +602,32 @@ object HiddenApi {
             try {
                 // Allow WindowManagerService to finish attaching DisplayContent before configuring/moving tasks
                 Thread.sleep(140)
-                if (logicalWidth > 0 && logicalHeight > 0 && logicalDpi > 0) {
+                val initial = getDisplayLogicalMetrics(displayId)
+                if (logicalDpi > 0 && initial != null && initial.third != logicalDpi) {
+                    Log.w(
+                        TAG,
+                        "Detected stale persisted forced density on d=$displayId (${initial.third}dpi != ${logicalDpi}dpi); clearing once",
+                    )
+                    clearStaleForcedDisplayDensity(displayId)
+                    Thread.sleep(40)
+                }
+                if (logicalWidth > 0 && logicalHeight > 0) {
                     var confirmed = false
                     var anyApplied = false
                     for (attempt in 1..3) {
-                        val applied = setVirtualDisplayLogicalMetrics(displayId, logicalWidth, logicalHeight, logicalDpi)
+                        val applied = setVirtualDisplayLogicalMetrics(
+                            displayId = displayId,
+                            width = logicalWidth,
+                            height = logicalHeight,
+                            applyPolicy = true,
+                        )
                         anyApplied = anyApplied || applied
                         Thread.sleep(60)
                         val actual = getDisplayLogicalMetrics(displayId)
                         if (actual != null &&
                             actual.first == logicalWidth &&
                             actual.second == logicalHeight &&
-                            actual.third == logicalDpi
+                            (logicalDpi <= 0 || actual.third == logicalDpi)
                         ) {
                             confirmed = true
                             break
