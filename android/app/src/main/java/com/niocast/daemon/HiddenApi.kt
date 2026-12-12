@@ -56,6 +56,11 @@ object HiddenApi {
     private const val POWER_MODE_OFF = 0
     private const val POWER_MODE_NORMAL = 2
 
+    @Volatile
+    private var displayControlAttempted = false
+    @Volatile
+    private var displayControlClass: Class<*>? = null
+
     private var inputManagerInstance: Any? = null
     private var injectInputMethod: java.lang.reflect.Method? = null
     private var setDisplayIdMethod: java.lang.reflect.Method? = null
@@ -483,51 +488,168 @@ object HiddenApi {
     }
 
     /**
-     * Turns physical screen off/on without locking the device or stopping encoders.
+     * Turns physical screen(s) off/on without locking the device or stopping encoders.
+     * On Android 14+ (API 34+), `DisplayControl` lives in `SYSTEMSERVERCLASSPATH` (`/system/framework/services.jar`)
+     * and binds native JNI via `/system/lib64/libandroid_servers.so`.
      */
     fun setPhysicalScreenPower(screenOn: Boolean): Boolean {
         return try {
             val scClass = Class.forName("android.view.SurfaceControl")
-            val token: IBinder? = getPhysicalDisplayToken(scClass)
-            if (token != null) {
-                val setPower = scClass.getMethod(
-                    "setDisplayPowerMode",
-                    IBinder::class.java,
-                    Int::class.javaPrimitiveType,
-                )
-                setPower.invoke(null, token, if (screenOn) POWER_MODE_NORMAL else POWER_MODE_OFF)
-                true
-            } else {
-                false
+            val tokens = getPhysicalDisplayTokens(scClass)
+            if (tokens.isEmpty()) {
+                runCatching { Log.w(TAG, "setPhysicalScreenPower($screenOn): no physical display tokens found") }
+                return false
             }
+            val setPower = scClass.getMethod(
+                "setDisplayPowerMode",
+                IBinder::class.java,
+                Int::class.javaPrimitiveType,
+            )
+            val mode = if (screenOn) POWER_MODE_NORMAL else POWER_MODE_OFF
+            var succeededCount = 0
+            var hadError = false
+            for (token in tokens) {
+                try {
+                    setPower.invoke(null, token, mode)
+                    succeededCount++
+                } catch (t: Throwable) {
+                    hadError = true
+                    runCatching {
+                        Log.w(
+                            TAG,
+                            "setDisplayPowerMode(mode=$mode) failed for token: ${t.cause?.message ?: t.message}",
+                        )
+                    }
+                }
+            }
+            val ok = succeededCount > 0 && !hadError
+            runCatching {
+                Log.i(TAG, "setPhysicalScreenPower(screenOn=$screenOn, tokens=${tokens.size}) -> ok=$ok")
+            }
+            ok
         } catch (t: Throwable) {
-            Log.w(TAG, "setPhysicalScreenPower failed: ${t.cause?.message ?: t.message}")
+            runCatching { Log.w(TAG, "setPhysicalScreenPower failed: ${t.cause?.message ?: t.message}") }
             false
         }
     }
 
-    private fun getPhysicalDisplayToken(scClass: Class<*>): IBinder? {
-        // Android 14+ moved physical display token lookup to DisplayControl
-        try {
-            val dcClass = Class.forName("com.android.server.display.DisplayControl")
-            val ids = dcClass.getMethod("getPhysicalDisplayIds").invoke(null) as? LongArray
-            if (ids != null && ids.isNotEmpty()) {
-                return dcClass.getMethod("getPhysicalDisplayToken", Long::class.javaPrimitiveType)
-                    .invoke(null, ids[0]) as? IBinder
-            }
-        } catch (_: Throwable) {
-        }
+    @Synchronized
+    private fun loadDisplayControlClass(): Class<*>? {
+        if (displayControlAttempted) return displayControlClass
+        displayControlAttempted = true
+        if (Build.VERSION.SDK_INT < 34) return null
         return try {
-            val ids = scClass.getMethod("getPhysicalDisplayIds").invoke(null) as? LongArray
-            if (ids != null && ids.isNotEmpty()) {
-                scClass.getMethod("getPhysicalDisplayToken", Long::class.javaPrimitiveType)
-                    .invoke(null, ids[0]) as? IBinder
-            } else {
-                scClass.getMethod("getInternalDisplayToken").invoke(null) as? IBinder
+            val sysServerClasspath = System.getenv("SYSTEMSERVERCLASSPATH")
+                ?.takeIf { it.isNotBlank() }
+                ?: "/system/framework/services.jar"
+            val sysLoader = ClassLoader.getSystemClassLoader()
+            val classLoader: ClassLoader = runCatching {
+                val clf = Class.forName("com.android.internal.os.ClassLoaderFactory")
+                val createMethod = clf.getMethod(
+                    "createClassLoader",
+                    String::class.java,
+                    ClassLoader::class.java,
+                    Int::class.javaPrimitiveType,
+                    Boolean::class.javaPrimitiveType,
+                    String::class.java,
+                )
+                createMethod.invoke(null, sysServerClasspath, sysLoader, 0, true, null) as ClassLoader
+            }.getOrElse {
+                dalvik.system.PathClassLoader(sysServerClasspath, sysLoader)
             }
-        } catch (_: Throwable) {
+            val dcClass = classLoader.loadClass("com.android.server.display.DisplayControl")
+            loadNativeLibraryIntoClass(dcClass, "android_servers")
+            displayControlClass = dcClass
+            Log.i(TAG, "Loaded DisplayControl + libandroid_servers.so from $sysServerClasspath")
+            dcClass
+        } catch (t: Throwable) {
+            Log.w(TAG, "loadDisplayControlClass failed: ${t.cause?.message ?: t.message}")
             null
         }
+    }
+
+    private fun loadNativeLibraryIntoClass(clazz: Class<*>, libName: String) {
+        val runtime = Runtime.getRuntime()
+        val rtClass = Runtime::class.java
+        runCatching {
+            val m = rtClass.getDeclaredMethod("loadLibrary0", Class::class.java, String::class.java)
+            m.isAccessible = true
+            m.invoke(runtime, clazz, libName)
+        }.onSuccess { return }
+
+        runCatching {
+            val m = rtClass.getDeclaredMethod(
+                "loadLibrary0",
+                ClassLoader::class.java,
+                Class::class.java,
+                String::class.java,
+            )
+            m.isAccessible = true
+            m.invoke(runtime, clazz.classLoader, clazz, libName)
+        }.onSuccess { return }
+
+        val m = rtClass.getDeclaredMethod(
+            "loadLibrary0",
+            ClassLoader::class.java,
+            String::class.java,
+        )
+        m.isAccessible = true
+        m.invoke(runtime, clazz.classLoader, libName)
+    }
+
+    private fun getPhysicalDisplayTokens(scClass: Class<*>): List<IBinder> {
+        val tokens = LinkedHashSet<IBinder>()
+
+        // (A) Android 14+ (API 34+): com.android.server.display.DisplayControl in SYSTEMSERVERCLASSPATH
+        if (Build.VERSION.SDK_INT >= 34) {
+            runCatching {
+                val dcClass = loadDisplayControlClass() ?: return@runCatching
+                val ids = dcClass.getMethod("getPhysicalDisplayIds").invoke(null) as? LongArray
+                if (ids != null && ids.isNotEmpty()) {
+                    val getToken = dcClass.getMethod(
+                        "getPhysicalDisplayToken",
+                        Long::class.javaPrimitiveType,
+                    )
+                    for (id in ids) {
+                        val token = getToken.invoke(null, id) as? IBinder
+                        if (token != null) tokens.add(token)
+                    }
+                }
+            }.onFailure { t ->
+                Log.w(TAG, "DisplayControl token lookup failed: ${t.cause?.message ?: t.message}")
+            }
+            if (tokens.isNotEmpty()) return tokens.toList()
+        }
+
+        // (B) Android 10–13: SurfaceControl.getPhysicalDisplayIds / getPhysicalDisplayToken
+        runCatching {
+            val ids = scClass.getMethod("getPhysicalDisplayIds").invoke(null) as? LongArray
+            if (ids != null && ids.isNotEmpty()) {
+                val getToken = scClass.getMethod(
+                    "getPhysicalDisplayToken",
+                    Long::class.javaPrimitiveType,
+                )
+                for (id in ids) {
+                    val token = getToken.invoke(null, id) as? IBinder
+                    if (token != null) tokens.add(token)
+                }
+            }
+        }
+        if (tokens.isNotEmpty()) return tokens.toList()
+
+        // (C) Legacy fallback: getInternalDisplayToken() / getBuiltInDisplay(0)
+        runCatching {
+            val token = scClass.getMethod("getInternalDisplayToken").invoke(null) as? IBinder
+            if (token != null) tokens.add(token)
+        }
+        if (tokens.isNotEmpty()) return tokens.toList()
+
+        runCatching {
+            val token = scClass.getMethod("getBuiltInDisplay", Int::class.javaPrimitiveType)
+                .invoke(null, 0) as? IBinder
+            if (token != null) tokens.add(token)
+        }
+        return tokens.toList()
     }
 
     fun injectMotionEvent(
@@ -1056,12 +1178,48 @@ object HiddenApi {
         }
     }
 
+    fun isInteractive(): Boolean {
+        return runCatching {
+            val pm = getShellContext()?.getSystemService(android.os.PowerManager::class.java)
+            pm?.isInteractive ?: true
+        }.getOrDefault(true)
+    }
+
+    /**
+     * Acquires a UID-2000 `SCREEN_DIM_WAKE_LOCK` (`stay-awake` without panel backlight once
+     * `setPhysicalScreenPower(false)` is applied) so Display 0 remains logically `mScreenOn = true`
+     * and Android/Xiaomi Greeze does not treat virtual-display apps as screen-off background.
+     */
+    @Suppress("DEPRECATION")
+    fun acquireShellScreenDimWakeLock(
+        tag: String = "niocast:screen_off_stay_awake",
+        wakeIfAsleep: Boolean = true,
+        timeoutMs: Long = 12 * 60 * 60 * 1000L,
+    ): android.os.PowerManager.WakeLock? {
+        return runCatching {
+            val pm = getShellContext()?.getSystemService(android.os.PowerManager::class.java)
+                ?: return@runCatching null
+            var flags = android.os.PowerManager.SCREEN_DIM_WAKE_LOCK
+            if (wakeIfAsleep && !pm.isInteractive) {
+                flags = flags or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP
+            }
+            val wl = pm.newWakeLock(flags, tag)
+            wl.setReferenceCounted(false)
+            wl.acquire(timeoutMs)
+            Log.i(TAG, "Acquired UID-2000 SCREEN_DIM_WAKE_LOCK ($tag, wakeIfAsleep=$wakeIfAsleep)")
+            wl
+        }.getOrElse { t ->
+            Log.w(TAG, "acquireShellScreenDimWakeLock failed: ${t.cause?.message ?: t.message}")
+            null
+        }
+    }
+
     fun releaseShellWakeLock(wakeLock: android.os.PowerManager.WakeLock?) {
         if (wakeLock == null) return
         runCatching {
             if (wakeLock.isHeld) {
                 wakeLock.release()
-                Log.i(TAG, "Released UID-2000 PARTIAL_WAKE_LOCK")
+                Log.i(TAG, "Released UID-2000 WakeLock")
             }
         }
     }

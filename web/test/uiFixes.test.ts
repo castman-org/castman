@@ -245,8 +245,10 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
     "utf8",
   );
   assert.equal(indexHtml.includes("diag-turn-provider"), false, "TURN row must be removed");
-  assert.equal(indexHtml.includes("btn-screen-toggle"), false, "screen-off tile must be removed");
-  assert.equal(indexHtml.includes("手机熄屏"), false, "screen-off UI copy must be removed");
+  assert.match(
+    indexHtml,
+    /id="btn-screen-toggle"[\s\S]*?<span>手机熄屏<\/span>[\s\S]*?id="screen-toggle-sub"[^>]*>当前亮屏<\/div>[\s\S]*?<\/button>/,
+  );
   assert.match(indexHtml, /<title>NIO Cast[^<]*<\/title>/);
   assert.match(
     indexHtml,
@@ -284,7 +286,8 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
   assert.match(indexHtml, /id="btn-immersive"[\s\S]*?<span>全屏模式<\/span>/);
   assert.match(indexHtml, /id="immersive-exit-pill">退出全屏模式 \(Esc\)<\/span>/);
   assert.match(indexHtml, /id="cc-immersive-label">打开应用后可开启全屏模式<\/span>/);
-  assert.equal(mainTs.includes("DEVICE_SCREEN_POWER"), false, "web must not send or handle screen-off command");
+  assert.match(mainTs, /NC_CMD\.DEVICE_SCREEN_POWER\b/);
+  assert.match(mainTs, /NC_CMD\.DEVICE_SCREEN_POWER_ACK\b/);
   assert.match(mainTs, /requestNativeFullscreen/);
   assert.match(mainTs, /exitNativeFullscreen/);
   assert.match(mainTs, /fullscreenchange/);

@@ -315,6 +315,14 @@
             <div class="cc-tile-sub" id="audio-route-sub">手机 / 蓝牙</div>
           </button>
 
+          <button class="cc-tile" id="btn-screen-toggle" type="button" title="切换手机物理熄屏省电投屏">
+            <div class="cc-tile-head">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+              <span>手机熄屏</span>
+            </div>
+            <div class="cc-tile-sub" id="screen-toggle-sub">当前亮屏</div>
+          </button>
+
           <button class="cc-tile" id="btn-cc-theme" type="button" title="切换车机日间 / 夜间主题">
             <div class="cc-tile-head">
               <svg id="cc-theme-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
@@ -596,7 +604,7 @@
         <!-- Tab 1: Quickstart -->
         <div class="manual-panel active" data-manual-panel="quickstart">
           <div class="manual-callout success">
-            <strong>为什么需要激活？</strong> NIO Cast 通过 Android 系统调试权限（Shell UID）在手机端创建独立虚拟屏并注入触控（投屏后可直接在手机上按电源键锁屏省电），无需任何特权破解，重启前激活一次即可持续使用。
+            <strong>为什么需要激活？</strong> NIO Cast 通过 Android 系统调试权限（Shell UID）在手机端创建独立虚拟屏、注入触控并支持物理熄屏投屏（建议在控制中心开启 <strong>「手机熄屏」</strong> 省电并防止锁屏冻结后台应用），无需任何特权破解，重启前激活一次即可持续使用。
           </div>
           <div class="manual-steps">
             <div class="manual-step">
@@ -640,7 +648,7 @@
         <!-- Tab 2: Car Cockpit UI & Interaction -->
         <div class="manual-panel" data-manual-panel="cockpit">
           <div class="manual-callout info">
-            <strong>车机驾驶舱布局总览：</strong> 新版采用极简顶栏 + 左侧悬浮 Dock + 无边框 App Launcher / 多屏舞台切换，并将音频输出、日夜主题、画质档位、文字输入与链路诊断统一收纳到 <strong>控制中心</strong> 与 <strong>手机通知中心</strong>。
+            <strong>车机驾驶舱布局总览：</strong> 新版采用极简顶栏 + 左侧悬浮 Dock + 无边框 App Launcher / 多屏舞台切换，并将音频输出、手机熄屏、日夜主题、画质档位、文字输入与链路诊断统一收纳到 <strong>控制中心</strong> 与 <strong>手机通知中心</strong>。
           </div>
 
           <div class="cockpit-guide-grid">
@@ -684,7 +692,7 @@
             <div class="cockpit-guide-card">
               <h3>5. 控制中心与中文文字输入</h3>
               <ul>
-                <li><strong>快捷控制磁贴</strong>：点击顶栏或左侧 Dock 底部的<strong>滑块图标</strong>打开 <strong>「控制中心」</strong>，可一键切换 <strong>「音频输出」</strong>（在 <code>手机 / 蓝牙</code> 与 <code>车机网页</code> 间切换，切到车机网页时显示网页静音按钮）、<strong>「日夜主题」</strong> 与 <strong>「链路诊断」</strong>；需要省电时可直接按手机电源键锁屏，独立虚拟屏会继续流畅播放。</li>
+                <li><strong>2×2 快捷控制磁贴</strong>：点击顶栏或左侧 Dock 底部的<strong>滑块图标</strong>打开 <strong>「控制中心」</strong>，可一键切换 <strong>「音频输出」</strong>（在 <code>手机 / 蓝牙</code> 与 <code>车机网页</code> 间切换，切到车机网页时显示网页静音按钮）、<strong>「手机熄屏」</strong>（物理熄屏省电同时保持独立虚拟屏持续流畅播放）、<strong>「日夜主题」</strong> 与 <strong>「链路诊断」</strong>。</li>
                 <li><strong>4 档画质即时切换</strong>：支持 <strong>自适应 / 省流 / 均衡 / 高清</strong> 四个档位，按热点信号与场景实时调节码率与帧率。</li>
                 <li><strong>底部工具与中文输入</strong>：提供 <strong>「文字输入」</strong>（向当前焦点虚拟屏发送中文或长文本）、<strong>「下载 APK」</strong>、<strong>「使用手册」</strong>、<strong>「WebUSB」</strong>、<strong>「车机名称」</strong>，以及 <strong>「取消配对」/「结束投屏」</strong>。</li>
               </ul>

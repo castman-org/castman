@@ -373,11 +373,40 @@ object DisplayHostDaemon {
     @Volatile
     private var serverSocket: ServerSocket? = null
 
+    private val screenPowerLock = Any()
+
+    @Volatile
+    private var screenOffStayAwakeLock: android.os.PowerManager.WakeLock? = null
+
+    @Volatile
+    private var physicalScreenPoweredOff = false
+
+    private fun restorePhysicalScreenPowerAndReleaseLock(forcePowerOn: Boolean = false): Boolean {
+        synchronized(screenPowerLock) {
+            val wasOff = physicalScreenPoweredOff
+            physicalScreenPoweredOff = false
+            runCatching { HiddenApi.releaseShellWakeLock(screenOffStayAwakeLock) }
+            screenOffStayAwakeLock = null
+            return if (wasOff || forcePowerOn) {
+                HiddenApi.setPhysicalScreenPower(true)
+            } else {
+                true
+            }
+        }
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
         @Suppress("DEPRECATION")
         Looper.prepareMainLooper()
         Log.i(TAG, "Starting DisplayHostDaemon on 127.0.0.1:$DAEMON_PORT")
+        runCatching {
+            Runtime.getRuntime().addShutdownHook(
+                Thread({
+                    restorePhysicalScreenPowerAndReleaseLock(forcePowerOn = true)
+                }, "daemon-screen-restore-hook"),
+            )
+        }
 
         // Best-effort UID-2000 Doze whitelist & notification listener auto-grant for the companion app
         runCatching { HiddenApi.addPowerSaveWhitelistApp(APP_PACKAGE_NAME) }
@@ -554,7 +583,7 @@ object DisplayHostDaemon {
             orientationTracker.clearAll()
             displaySizeCache.clear()
             touchDownTimes.clear()
-            HiddenApi.setPhysicalScreenPower(true)
+            restorePhysicalScreenPowerAndReleaseLock(forcePowerOn = true)
             HiddenApi.releaseShellWakeLock(shellWakeLock)
             runCatching { client.close() }
         }
@@ -750,7 +779,29 @@ object DisplayHostDaemon {
             }
             NcCmd.DEVICE_SCREEN_POWER -> {
                 val poweredOn = cmd.optBoolean("poweredOn", true)
-                val applied = HiddenApi.setPhysicalScreenPower(poweredOn)
+                val applied = synchronized(screenPowerLock) {
+                    if (!poweredOn) {
+                        val wasInteractive = HiddenApi.isInteractive()
+                        if (screenOffStayAwakeLock?.isHeld != true) {
+                            screenOffStayAwakeLock = HiddenApi.acquireShellScreenDimWakeLock(
+                                tag = "niocast:screen_off_stay_awake",
+                                wakeIfAsleep = !wasInteractive,
+                            )
+                        }
+                        if (!wasInteractive && screenOffStayAwakeLock?.isHeld == true) {
+                            runCatching { Thread.sleep(80L) }
+                        }
+                        val offApplied = HiddenApi.setPhysicalScreenPower(false)
+                        physicalScreenPoweredOff = offApplied
+                        if (!offApplied) {
+                            runCatching { HiddenApi.releaseShellWakeLock(screenOffStayAwakeLock) }
+                            screenOffStayAwakeLock = null
+                        }
+                        offApplied
+                    } else {
+                        restorePhysicalScreenPowerAndReleaseLock(forcePowerOn = true)
+                    }
+                }
                 val ack = JSONObject().apply {
                     put("cmd", NcCmd.DEVICE_SCREEN_POWER_ACK)
                     put("poweredOn", poweredOn)

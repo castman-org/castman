@@ -269,4 +269,10 @@ class HiddenApiFlagsTest {
             ),
         )
     }
+
+    @Test
+    fun physicalScreenPowerFallsBackSafelyWithoutFrameworkClassesOnJvm() {
+        assertFalse(HiddenApi.setPhysicalScreenPower(false))
+        assertFalse(HiddenApi.setPhysicalScreenPower(true))
+    }
 }

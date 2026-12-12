@@ -5,9 +5,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -16,6 +18,7 @@ import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.service.quicksettings.TileService
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -157,8 +160,36 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var highPerfWifiLock: WifiManager.WifiLock? = null
     private var mediaSession: MediaSession? = null
     private var thermalListener: Any? = null
+
+    @Volatile
+    private var daemonScreenPoweredOff: Boolean = false
+
+    @Volatile
+    private var daemonScreenOffAtMs: Long = 0L
+    private var screenReceiverRegistered: Boolean = false
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (!daemonScreenPoweredOff) return
+            if (action == Intent.ACTION_SCREEN_ON &&
+                SystemClock.elapsedRealtime() - daemonScreenOffAtMs < 2_500L
+            ) {
+                return
+            }
+            Log.i(TAG, "System $action while daemonScreenPoweredOff=true; restoring physical screen power")
+            daemonScreenPoweredOff = false
+            forwardControlToDaemon(
+                JSONObject().apply {
+                    put("cmd", NcCmd.DEVICE_SCREEN_POWER)
+                    put("poweredOn", true)
+                },
+            )
+        }
+    }
 
     private val notificationObserver = object : CastNotificationObserver {
         override fun onNotificationPosted(item: CastNotificationPayload) {
@@ -209,6 +240,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         webrtc = WebRtcCastManager(this, signaling, networkGuard, this)
         ensureNotificationChannel()
         registerThermalListener()
+        registerScreenStateReceiver()
         CastNotificationListenerService.addObserver(notificationObserver)
 
         val pairedInfo = pairingStore.loadPairing()
@@ -365,6 +397,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         CastNotificationListenerService.removeObserver(notificationObserver)
         runCatching { connectivity?.unregisterNetworkCallback(defaultNetwork) }
         unregisterThermalListener()
+        unregisterScreenStateReceiver()
         stopAllInternal(notifyRemote = !stopping)
         webrtc.shutdown()
         signaling.shutdown()
@@ -831,15 +864,40 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         activateMediaSession()
     }
 
+    private fun registerScreenStateReceiver() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(screenStateReceiver, filter)
+            }
+            screenReceiverRegistered = true
+        }.onFailure { t ->
+            Log.w(TAG, "screenStateReceiver registration failed: ${t.message}")
+        }
+    }
+
+    private fun unregisterScreenStateReceiver() {
+        if (!screenReceiverRegistered) return
+        screenReceiverRegistered = false
+        runCatching { unregisterReceiver(screenStateReceiver) }
+    }
+
     @Synchronized
     private fun updateWifiLock(active: Boolean) {
         try {
             if (!active || !_state.value.casting || stopping) {
                 if (wifiLock?.isHeld == true) wifiLock?.release()
+                if (highPerfWifiLock?.isHeld == true) highPerfWifiLock?.release()
                 return
             }
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
             if (wifiLock == null) {
-                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
                 val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     WifiManager.WIFI_MODE_FULL_LOW_LATENCY
                 } else {
@@ -850,6 +908,18 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
             }
             if (wifiLock?.isHeld == false) {
                 wifiLock?.acquire()
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                if (highPerfWifiLock == null) {
+                    @Suppress("DEPRECATION")
+                    highPerfWifiLock = wm.createWifiLock(
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF,
+                        "niocast:wifi_high_perf",
+                    )
+                }
+                if (highPerfWifiLock?.isHeld == false) {
+                    highPerfWifiLock?.acquire()
+                }
             }
         } catch (t: Throwable) {
             Log.w(TAG, "wifiLock acquire failed: ${t.message}")
@@ -878,6 +948,8 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         signaling.lanActive = false
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
+        runCatching { if (highPerfWifiLock?.isHeld == true) highPerfWifiLock?.release() }
+        daemonScreenPoweredOff = false
         runCatching {
             mediaSession?.isActive = false
             mediaSession?.release()
@@ -1471,6 +1543,15 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                     LoopbackStreamType.CONTROL_JSON -> {
                         runCatching {
                             val json = JSONObject(String(frame.payload, Charsets.UTF_8))
+                            if (json.optString("cmd") == NcCmd.DEVICE_SCREEN_POWER_ACK &&
+                                json.optBoolean("applied", false)
+                            ) {
+                                val off = !json.optBoolean("poweredOn", true)
+                                daemonScreenPoweredOff = off
+                                if (off) {
+                                    daemonScreenOffAtMs = SystemClock.elapsedRealtime()
+                                }
+                            }
                             webrtc.sendControlJson(json)
                         }
                     }
@@ -1581,6 +1662,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         val current = daemonSocket ?: return false
         if (expected != null && current !== expected) return false
         daemonSocket = null
+        daemonScreenPoweredOff = false
         runCatching { current.close() }
         return true
     }
