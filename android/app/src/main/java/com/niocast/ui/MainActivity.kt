@@ -17,6 +17,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -124,9 +126,28 @@ class MainActivity : ComponentActivity() {
                 Context.BIND_AUTO_CREATE,
             )
         }.getOrDefault(false)
+        val preferences = getSharedPreferences("appearance", Context.MODE_PRIVATE)
         setContent {
-            NioCastTheme {
-                CastCockpitApp(lifecycleOwner = this@MainActivity)
+            var appearance by remember {
+                val key = preferences.getString("mode", null)
+                mutableStateOf(Appearance.entries.firstOrNull { it.key == key } ?: Appearance.AUTO)
+            }
+            val dark = when (appearance) {
+                Appearance.AUTO -> isSystemInDarkTheme()
+                Appearance.LIGHT -> false
+                Appearance.DARK -> true
+            }
+            LaunchedEffect(dark) {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
+            NioCastTheme(darkTheme = dark) {
+                CastCockpitApp(this@MainActivity, appearance) { mode ->
+                    appearance = mode
+                    preferences.edit().putString("mode", mode.key).apply()
+                }
             }
         }
     }
@@ -141,7 +162,11 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
+private fun CastCockpitApp(
+    lifecycleOwner: LifecycleOwner,
+    appearance: Appearance,
+    onAppearanceChange: (Appearance) -> Unit,
+) {
     val context = LocalContext.current
     val semantic = LocalNioPhoneColors.current
     val pairingStore = remember { PairingStore(context) }
@@ -508,7 +533,7 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
                 val titleText = when (currentRoute) {
                     NavRoute.Home -> "NIO Cast"
                     NavRoute.ActivationGuide -> "图文激活向导"
-                    NavRoute.Settings -> "更多功能与设置"
+                    NavRoute.Settings -> "设置"
                     NavRoute.Diagnostics -> "技术细节与网络诊断"
                     NavRoute.Version -> "版本信息与更新"
                 }
@@ -527,17 +552,17 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(32.dp)
+                                .size(44.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.surfaceContainer)
                                 .clickable { navigateBack() },
                             contentAlignment = Alignment.Center,
                         ) {
-                            PhoneIconBack(size = 16.dp, tint = MaterialTheme.colorScheme.onSurface)
+                            PhoneIconBack(size = 20.dp, tint = MaterialTheme.colorScheme.onSurface)
                         }
                         Text(
                             text = titleText,
-                            fontSize = 15.sp,
+                            fontSize = 19.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
@@ -622,6 +647,8 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
 
             NavRoute.Settings -> {
                 SettingsHubScreen(
+                    appearance = appearance,
+                    onAppearanceChange = onAppearanceChange,
                     modifier = Modifier.padding(innerPadding),
                     serverUrl = serverUrl,
                     passcode = passcode,
@@ -833,6 +860,17 @@ private fun HomeCockpitScreen(
             onOpenNotificationAccess = onOpenNotificationAccess,
         )
 
+        if (isPaired && serviceState.casting) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CarConnection(serviceState, carLabel, wifi, onRefreshState, onOpenWifiSettings)
+                LiveCastControls(serviceState, onSetAudioRoute, onStopCast)
+            }
+            return@Column
+        }
+
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(28.dp),
@@ -922,360 +960,104 @@ private fun HomeCockpitScreen(
                     }
 
                     else -> {
-                        // Paired Car Header (shared across Standby and Casting)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(MaterialTheme.colorScheme.primaryContainer),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    PhoneIconCar(
-                                        size = 22.dp,
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "已配对车机浏览器",
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Text(
-                                        text = carLabel,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-
-                            Spacer(Modifier.width(8.dp))
-
-                            val online = serviceState.webOnline
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (online) semantic.onlineBg else semantic.offlineBg)
-                                    .clickable(onClick = onRefreshState)
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(if (online) semantic.onlineDot else semantic.offlineDot),
-                                )
-                                Text(
-                                    text = when {
-                                        online -> "车机在线"
-                                        serviceState.running -> "车机离线"
-                                        else -> "正在重连"
-                                    },
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (online) semantic.onlineText else semantic.offlineText,
-                                )
-                            }
-                        }
-
-                        // Wi-Fi Hotspot Status Strip
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(onClick = onOpenWifiSettings),
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 11.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    PhoneIconWifi(
-                                        size = 18.dp,
-                                        tint = if (wifi.wifiConnected) {
-                                            MaterialTheme.colorScheme.onSurface
-                                        } else {
-                                            semantic.dangerText
-                                        },
-                                    )
-                                    val wifiLabel = buildAnnotatedString {
-                                        if (wifi.wifiConnected) {
-                                            append("热点网络：")
-                                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                                                append(
-                                                    when (wifi.wifiBand) {
-                                                        "5g" -> "5 GHz 热点直连"
-                                                        "6g" -> "6 GHz 热点直连"
-                                                        "2.4g" -> "2.4 GHz (建议 5G)"
-                                                        else -> "Wi-Fi 已连接"
-                                                    },
-                                                )
-                                            }
-                                        } else {
-                                            append("热点网络：未连接车机热点")
-                                        }
-                                    }
-                                    Text(
-                                        text = wifiLabel,
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-
-                                val signalText = when {
-                                    !wifi.wifiConnected -> "去连接 ›"
-                                    wifi.wifiRssiDbm == null -> "已就绪"
-                                    wifi.wifiRssiDbm >= -65 -> "信号极佳"
-                                    wifi.wifiRssiDbm >= -78 -> "信号良好"
-                                    else -> "信号较弱"
-                                }
-                                Text(
-                                    text = signalText,
-                                    fontSize = 12.sp,
-                                    color = if (wifi.wifiConnected) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    } else {
-                                        MaterialTheme.colorScheme.primary
-                                    },
-                                )
-                            }
-                        }
-
-                        if (serviceState.casting) {
-                            val metrics = serviceState.liveMetrics
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    BentoMetricCard(
-                                        label = "热点直连延迟",
-                                        value = metrics.rttMs?.let { "$it ms" } ?: "--",
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    BentoMetricCard(
-                                        label = "实时编码帧率",
-                                        value = if (metrics.encodeFps > 0.1) {
-                                            String.format(Locale.US, "%.0f fps", metrics.encodeFps)
-                                        } else {
-                                            "--"
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    BentoMetricCard(
-                                        label = "传输码率",
-                                        value = if (metrics.bitrateMbps > 0.01) {
-                                            String.format(Locale.US, "%.1f Mbps", metrics.bitrateMbps)
-                                        } else {
-                                            "--"
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    val thermalOk = serviceState.thermalStatus <= 1
-                                    val thermalLabel = when (serviceState.thermalStatus) {
-                                        0, 1 -> "正常"
-                                        2 -> "偏暖"
-                                        else -> "过热"
-                                    }
-                                    BentoMetricCard(
-                                        label = "温控与虚拟屏",
-                                        value = "$thermalLabel · ${metrics.activeSlots}/3 屏",
-                                        valueColor = if (thermalOk) {
-                                            semantic.successText
-                                        } else {
-                                            semantic.dangerText
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-
-                            if (!serviceState.lastError.isNullOrBlank()) {
-                                Text(
-                                    text = serviceState.lastError,
-                                    fontSize = 12.sp,
-                                    color = semantic.dangerText,
-                                )
-                            }
-
+                        CarConnection(serviceState, carLabel, wifi, onRefreshState, onOpenWifiSettings)
+                        if (statusTip.isNotBlank()) {
                             Text(
-                                text = "可退回桌面或按手机电源键锁屏省电",
+                                text = statusTip,
                                 fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = MaterialTheme.colorScheme.primary,
                             )
+                        }
+                        val showPendingRequest = CastStartRequestPolicy.shouldShowPendingCastRequest(serviceState)
+                        if (!serviceState.lastError.isNullOrBlank()) {
+                            Text(
+                                text = serviceState.lastError,
+                                fontSize = 12.sp,
+                                color = semantic.dangerText,
+                            )
+                        } else if (showPendingRequest) {
+                            Text(
+                                text = "已向车机发起投屏请求…",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
 
-                            // Segmented Pill Audio Route Switch
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surface,
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(4.dp),
-                                ) {
-                                    SegmentedAudioPillOption(
-                                        label = "车机网页出声",
-                                        selected = serviceState.audioToCar,
-                                        onClick = { onSetAudioRoute(true) },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    SegmentedAudioPillOption(
-                                        label = "手机 / 蓝牙",
-                                        selected = !serviceState.audioToCar,
-                                        onClick = { onSetAudioRoute(false) },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
+                        val canStartCast = serviceState.webOnline && isActivatedReady && !serviceState.castRequestPending
+                        val startLabel = when {
+                            !serviceState.webOnline -> "等待车机上线后开始"
+                            !isActivatedReady -> "请先完成上方激活"
+                            serviceState.castRequestPending -> "正在发起投屏…"
+                            else -> "开始投屏"
+                        }
 
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(
-                                onClick = onStopCast,
+                                onClick = onStartCast,
+                                enabled = canStartCast,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(50.dp),
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = semantic.dangerAction,
-                                    contentColor = semantic.dangerActionText,
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    disabledContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    disabledContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 ),
                             ) {
                                 Text(
-                                    text = "停止投屏",
+                                    text = startLabel,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
-                        } else {
-                            if (statusTip.isNotBlank()) {
-                                Text(
-                                    text = statusTip,
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                            val showPendingRequest = CastStartRequestPolicy.shouldShowPendingCastRequest(serviceState)
-                            if (!serviceState.lastError.isNullOrBlank()) {
-                                Text(
-                                    text = serviceState.lastError,
-                                    fontSize = 12.sp,
-                                    color = semantic.dangerText,
-                                )
-                            } else if (showPendingRequest) {
-                                Text(
-                                    text = "已向车机发起投屏请求…",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
 
-                            val canStartCast = serviceState.webOnline && isActivatedReady && !serviceState.castRequestPending
-                            val startLabel = when {
-                                !serviceState.webOnline -> "等待车机上线后开始"
-                                !isActivatedReady -> "请先完成上方激活"
-                                serviceState.castRequestPending -> "正在发起投屏…"
-                                else -> "开始投屏"
-                            }
-
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Button(
-                                    onClick = onStartCast,
-                                    enabled = canStartCast,
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Surface(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(50.dp),
+                                        .weight(1f)
+                                        .clip(CircleShape)
+                                        .clickable(onClick = onScanQr),
                                     shape = CircleShape,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                                        disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                                        disabledContentColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.7f),
-                                    ),
+                                    color = MaterialTheme.colorScheme.surface,
                                 ) {
-                                    Text(
-                                        text = startLabel,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
+                                    Box(
+                                        modifier = Modifier.padding(vertical = 10.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "重新配对其他车机",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                        )
+                                    }
                                 }
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(CircleShape)
+                                        .clickable(onClick = onRequestUnpair),
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surface,
                                 ) {
-                                    Surface(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(CircleShape)
-                                            .clickable(onClick = onScanQr),
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.surface,
+                                    Box(
+                                        modifier = Modifier.padding(vertical = 10.dp),
+                                        contentAlignment = Alignment.Center,
                                     ) {
-                                        Box(
-                                            modifier = Modifier.padding(vertical = 10.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = "重新配对其他车机",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
-
-                                    Surface(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(CircleShape)
-                                            .clickable(onClick = onRequestUnpair),
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.surface,
-                                    ) {
-                                        Box(
-                                            modifier = Modifier.padding(vertical = 10.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = "取消配对",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = semantic.dangerText,
-                                                maxLines = 1,
-                                            )
-                                        }
+                                        Text(
+                                            text = "取消配对",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = semantic.dangerText,
+                                            maxLines = 1,
+                                        )
                                     }
                                 }
                             }
@@ -1288,7 +1070,293 @@ private fun HomeCockpitScreen(
 }
 
 @Composable
-private fun SegmentedAudioPillOption(
+private fun CarConnection(
+    serviceState: CastServiceState,
+    carLabel: String,
+    wifi: HotspotWifiSnapshot,
+    onRefreshState: () -> Unit,
+    onOpenWifiSettings: () -> Unit,
+) {
+    val semantic = LocalNioPhoneColors.current
+    if (serviceState.casting) {
+        Text("已配对车机浏览器", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+        Text(carLabel, fontSize = 26.sp, lineHeight = 32.sp)
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (!serviceState.casting) {
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PhoneIconCar(
+                        size = 22.dp,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "已配对车机浏览器",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = carLabel,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(8.dp))
+        }
+        val online = serviceState.webOnline
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(if (online) semantic.onlineBg else semantic.offlineBg)
+                .clickable(onClick = onRefreshState)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(if (online) semantic.onlineDot else semantic.offlineDot),
+            )
+            Text(
+                text = when {
+                    online -> "车机在线"
+                    serviceState.running -> "车机离线"
+                    else -> "正在重连"
+                },
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (online) semantic.onlineText else semantic.offlineText,
+            )
+        }
+    }
+
+    // Wi-Fi Hotspot Status Strip
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenWifiSettings),
+        shape = RoundedCornerShape(16.dp),
+        color = if (serviceState.casting) Color.Transparent else MaterialTheme.colorScheme.surface,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (serviceState.casting) 0.dp else 12.dp, vertical = 11.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PhoneIconWifi(
+                    size = 18.dp,
+                    tint = if (wifi.wifiConnected) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        semantic.dangerText
+                    },
+                )
+                val wifiLabel = buildAnnotatedString {
+                    if (wifi.wifiConnected) {
+                        append("热点网络：")
+                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                            append(
+                                when (wifi.wifiBand) {
+                                    "5g" -> "5 GHz 热点直连"
+                                    "6g" -> "6 GHz 热点直连"
+                                    "2.4g" -> "2.4 GHz (建议 5G)"
+                                    else -> "Wi-Fi 已连接"
+                                },
+                            )
+                        }
+                    } else {
+                        append("热点网络：未连接车机热点")
+                    }
+                }
+                Text(
+                    text = wifiLabel,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            val signalText = when {
+                !wifi.wifiConnected -> "去连接 ›"
+                wifi.wifiRssiDbm == null -> "已就绪"
+                wifi.wifiRssiDbm >= -65 -> "信号极佳"
+                wifi.wifiRssiDbm >= -78 -> "信号良好"
+                else -> "信号较弱"
+            }
+            Text(
+                text = signalText,
+                fontSize = 12.sp,
+                color = if (wifi.wifiConnected) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.primary
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveCastControls(
+    serviceState: CastServiceState,
+    onSetAudioRoute: (Boolean) -> Unit,
+    onStopCast: () -> Unit,
+) {
+    val semantic = LocalNioPhoneColors.current
+    val metrics = serviceState.liveMetrics
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            CastMetric(
+                label = "热点直连延迟",
+                value = metrics.rttMs?.let { "$it ms" } ?: "--",
+                modifier = Modifier.weight(1f),
+            )
+            CastMetric(
+                label = "实时编码帧率",
+                value = if (metrics.encodeFps > 0.1) {
+                    String.format(Locale.US, "%.0f fps", metrics.encodeFps)
+                } else {
+                    "--"
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            CastMetric(
+                label = "传输码率",
+                value = if (metrics.bitrateMbps > 0.01) {
+                    String.format(Locale.US, "%.1f Mbps", metrics.bitrateMbps)
+                } else {
+                    "--"
+                },
+                modifier = Modifier.weight(1f),
+            )
+            val thermalOk = serviceState.thermalStatus <= 1
+            val thermalLabel = when (serviceState.thermalStatus) {
+                0, 1 -> "正常"
+                2 -> "偏暖"
+                else -> "过热"
+            }
+            CastMetric(
+                label = "温控与虚拟屏",
+                value = "$thermalLabel · ${metrics.activeSlots}/3 屏",
+                valueColor = if (thermalOk) {
+                    semantic.successText
+                } else {
+                    semantic.dangerText
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+
+    if (!serviceState.lastError.isNullOrBlank()) {
+        Text(
+            text = serviceState.lastError,
+            fontSize = 12.sp,
+            color = semantic.dangerText,
+        )
+    }
+
+    Text(
+        text = "可退回桌面或按手机电源键锁屏省电",
+        modifier = Modifier.fillMaxWidth(),
+        textAlign = TextAlign.Center,
+        fontSize = 12.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
+    // Segmented Pill Audio Route Switch
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = .07f),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+        ) {
+            AudioRouteOption(
+                label = "车机网页出声",
+                selected = serviceState.audioToCar,
+                onClick = { onSetAudioRoute(true) },
+                modifier = Modifier.weight(1f),
+            )
+            AudioRouteOption(
+                label = "手机 / 蓝牙",
+                selected = !serviceState.audioToCar,
+                onClick = { onSetAudioRoute(false) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+
+    Button(
+        onClick = onStopCast,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(50.dp),
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = semantic.dangerText.copy(alpha = .11f),
+            contentColor = semantic.dangerText,
+        ),
+    ) {
+        Text(
+            text = "停止投屏",
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun AudioRouteOption(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -1296,9 +1364,9 @@ private fun SegmentedAudioPillOption(
 ) {
     Box(
         modifier = modifier
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(10.dp))
             .background(
-                if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
             )
             .clickable(onClick = onClick)
             .padding(vertical = 9.dp),
@@ -1306,7 +1374,7 @@ private fun SegmentedAudioPillOption(
     ) {
         Text(
             text = label,
-            fontSize = 12.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
             color = if (selected) {
                 MaterialTheme.colorScheme.onSecondaryContainer
@@ -1620,31 +1688,16 @@ private fun ActivationStatusStrip(
 }
 
 @Composable
-private fun BentoMetricCard(
+private fun CastMetric(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
     valueColor: Color = MaterialTheme.colorScheme.onSurface,
 ) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Text(
-                text = label,
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = value,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = valueColor,
-            )
-        }
+    Column(modifier) {
+        Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(4.dp))
+        Text(value, fontSize = 20.sp, fontWeight = FontWeight.Medium, color = valueColor)
     }
 }
 

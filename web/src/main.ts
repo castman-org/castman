@@ -124,6 +124,7 @@ const pairedPhonePresence = $<HTMLElement>("paired-phone-presence");
 const pairedPhonePresenceText = $<HTMLElement>("paired-phone-presence-text");
 const pairedReadinessSummary = $<HTMLElement>("paired-readiness-summary");
 const btnStandbyStartCast = $<HTMLButtonElement>("btn-standby-start-cast");
+const standbyStartLabel = $<HTMLElement>("standby-start-label");
 const btnStandbyUnpair = $<HTMLButtonElement>("btn-standby-unpair");
 const btnStandbyDiag = $<HTMLButtonElement>("btn-standby-diag");
 const btnStandbyActivateGuide = $<HTMLButtonElement>("btn-standby-activate-guide");
@@ -351,7 +352,7 @@ function clearConnectionUiState(): void {
   btnStartCast.disabled = false;
   btnStartCast.textContent = "开始投屏";
   btnStandbyStartCast.disabled = false;
-  btnStandbyStartCast.textContent = phoneOnline ? "开始 NIO Cast 投屏" : "等待手机上线";
+  standbyStartLabel.textContent = phoneOnline ? "开始 NIO Cast 投屏" : "等待手机上线";
 }
 
 function showConnectionProgress(title: string, desc: string): void {
@@ -368,7 +369,7 @@ function showConnectionProgress(title: string, desc: string): void {
     btnRetryConnect.style.display = "none";
     btnResetConnection.style.display = "inline-block";
     btnStandbyStartCast.disabled = true;
-    btnStandbyStartCast.textContent = "连接中…";
+    standbyStartLabel.textContent = "连接中…";
   }
 }
 
@@ -390,7 +391,7 @@ function showConnectionError(err: ConnectionErrorState): void {
     btnRetryConnect.style.display = err.canRetry ? "inline-block" : "none";
     btnResetConnection.style.display = "inline-block";
     btnStandbyStartCast.disabled = false;
-    btnStandbyStartCast.textContent = phoneOnline ? "重试投屏" : "等待手机上线";
+    standbyStartLabel.textContent = phoneOnline ? "重试投屏" : "等待手机上线";
   }
 }
 
@@ -583,13 +584,27 @@ function setConnectionIndicator(
 const THEME_SUN_SVG = `<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>`;
 const THEME_MOON_SVG = `<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>`;
 
+const appearance = $<HTMLDialogElement>("appearance");
+const appearanceButtons = appearance.querySelectorAll<HTMLButtonElement>("[data-appearance]");
+
 function syncThemeUi(): void {
   const mode = themeCtrl.getMode();
-  const svgMarkup = mode === "dark" ? THEME_SUN_SVG : THEME_MOON_SVG;
+  const svgMarkup = mode === "dark" ? THEME_MOON_SVG : THEME_SUN_SVG;
   const topSvg = btnTheme.querySelector("svg");
   if (topSvg) topSvg.innerHTML = svgMarkup;
   if (ccThemeIcon) ccThemeIcon.innerHTML = svgMarkup;
-  ccThemeSub.textContent = mode === "dark" ? "夜间雪松深空" : "日间天光浅境";
+  const preference = themeCtrl.getPreference();
+  const name = mode === "dark" ? "夜间" : "日间";
+  ccThemeSub.textContent = preference === "auto" ? "自动 · " + name : name;
+  btnTheme.title = "日夜模式 · " + ccThemeSub.textContent;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content",
+    getComputedStyle(document.documentElement).getPropertyValue("--skin-bg").trim());
+  for (const button of appearanceButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset.appearance === preference));
+  }
+  $("appearance-note").textContent = preference === "auto"
+    ? "跟随系统外观，当前为" + name + "模式。"
+    : "已固定为" + name + "模式。";
 }
 
 function isInActiveCast(): boolean {
@@ -1492,7 +1507,16 @@ function updatePairingUiVisibility(): void {
       const notifStr = phoneReadiness?.notificationAccessGranted
         ? "通知同步已开启"
         : "通知权限未开（可在手机内授权）";
-      pairedReadinessSummary.textContent = `${modeStr} · ${bandStr} · ${notifStr}`;
+      pairedReadinessSummary.replaceChildren(...[modeStr, bandStr, notifStr].map((text, index) => {
+        const fact = document.createElement("span");
+        fact.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + [
+          "M20 6 9 17l-5-5",
+          "M2 8q10-9 20 0M5 12q7-6 14 0M8 16q4-3 8 0M12 20h.1",
+          "M6 10a6 6 0 0 1 12 0q0 5 3 7H3q3-2 3-7M10 20q2 2 4 0",
+        ][index] + '"/></svg>';
+        fact.append(text);
+        return fact;
+      }));
     } else {
       pairedReadinessSummary.textContent =
         "手机端虚拟屏权限尚未激活，可点击下方「激活指引」按引导 1 分钟免电脑激活。";
@@ -1500,7 +1524,7 @@ function updatePairingUiVisibility(): void {
 
     btnStandbyStartCast.disabled = isNegotiatingConnection || !phoneOnline;
     if (!isNegotiatingConnection) {
-      btnStandbyStartCast.textContent = phoneOnline ? "开始 NIO Cast 投屏" : "等待手机上线";
+      standbyStartLabel.textContent = phoneOnline ? "开始 NIO Cast 投屏" : "等待手机上线";
     }
   }
 }
@@ -3232,7 +3256,7 @@ function bindUI(): void {
     setImmersiveMode(false);
   });
   window.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape") return;
+    if (e.key !== "Escape" || appearance.open) return;
     const openOverlays = Array.from(
       document.querySelectorAll<HTMLElement>(".modal-overlay"),
     ).filter((el) => el.style.display !== "none" && getComputedStyle(el).display !== "none");
@@ -3436,12 +3460,26 @@ function bindUI(): void {
     });
   });
 
-  const toggleThemeAndSync = () => {
-    themeCtrl.toggle();
-    syncThemeUi();
+  themeCtrl.onChange(syncThemeUi);
+  for (const button of appearanceButtons) {
+    const value = button.dataset.appearance;
+    if (value !== "auto" && value !== "light" && value !== "dark") continue;
+    const icon = button.querySelector("svg");
+    if (icon && value !== "auto") icon.innerHTML = value === "dark" ? THEME_MOON_SVG : THEME_SUN_SVG;
+    button.addEventListener("click", () => {
+      themeCtrl.setPreference(value);
+      appearance.close();
+    });
+  }
+  const openAppearance = () => {
+    appearance.showModal();
+    appearance.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
   };
-  btnTheme.addEventListener("click", toggleThemeAndSync);
-  btnCcTheme.addEventListener("click", toggleThemeAndSync);
+  appearance.addEventListener("click", (event) => {
+    if (event.target === appearance) appearance.close();
+  });
+  btnTheme.addEventListener("click", openAppearance);
+  btnCcTheme.addEventListener("click", openAppearance);
 
   const submitPasscode = () => {
     clearConnectionUiState();

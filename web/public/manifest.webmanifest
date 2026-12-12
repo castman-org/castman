@@ -3,8 +3,8 @@
   "short_name": "NIO Cast",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0b0c0f",
-  "theme_color": "#0b0c0f",
+  "background_color": "#0e151d",
+  "theme_color": "#0e151d",
   "lang": "zh-CN",
   "icons": [
     {

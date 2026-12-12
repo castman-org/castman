@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-skin="cedar-obsidian" data-theme="dark" data-mode="dark">
+<html lang="zh-CN" data-skin="skyline" data-theme="dark" data-mode="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b0c0f" />
+  <meta name="theme-color" content="#0e151d" />
   <link rel="icon" href="/favicon.ico" sizes="32x32" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
@@ -13,12 +13,12 @@
     (function () {
       try {
         var params = new URLSearchParams(location.search);
-        var validSkins = { "cedar-obsidian": 1, "cedar-natural": 1, "classic": 1 };
+        var validSkins = { "skyline": 1, "cedar-obsidian": 1, "cedar-natural": 1, "classic": 1 };
         var qsSkin = params.get("skin");
         var lsSkin = localStorage.getItem("niocast_skin");
-        var skin = (qsSkin && validSkins[qsSkin]) ? qsSkin : ((lsSkin && validSkins[lsSkin]) ? lsSkin : "cedar-obsidian");
+        var skin = (qsSkin && validSkins[qsSkin]) ? qsSkin : ((lsSkin && validSkins[lsSkin]) ? lsSkin : "skyline");
         var qsTheme = params.get("theme");
-        var lsTheme = localStorage.getItem("niocast_theme");
+        var lsTheme = qsTheme === "auto" ? null : localStorage.getItem("niocast_theme");
         var prefLight = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches;
         var mode = (qsTheme === "light" || qsTheme === "dark")
           ? qsTheme
@@ -27,7 +27,7 @@
         document.documentElement.setAttribute("data-theme", mode);
         document.documentElement.setAttribute("data-mode", mode);
       } catch (e) {
-        document.documentElement.setAttribute("data-skin", "cedar-obsidian");
+        document.documentElement.setAttribute("data-skin", "skyline");
         document.documentElement.setAttribute("data-theme", "dark");
         document.documentElement.setAttribute("data-mode", "dark");
       }
@@ -36,22 +36,16 @@
 </head>
 <body>
   <div id="app" class="app-shell">
-    <!-- Minimal ES8 Cockpit Top Bar (48px) -->
     <header class="topbar" id="topbar">
-      <div class="topbar-left">
-        <button class="car-label-pill" id="btn-browser-label" type="button" title="点击修改当前车机名称">
-          <span class="status-dot" id="conn-dot"></span>
-          <span class="car-label-text" id="browser-label-text">蔚来 ES8</span>
-        </button>
-      </div>
-
-      <div class="topbar-center">
-        <span class="topbar-brand">
-          <img class="topbar-brand-icon" src="/favicon.svg" alt="" width="18" height="18" aria-hidden="true" />
-          <span>NIO Cast</span>
-        </span>
-      </div>
-
+      <span class="topbar-brand">
+        <img class="topbar-brand-icon" src="/favicon.svg" alt="" width="28" height="28" />
+        <span>NIO Cast</span>
+      </span>
+      <button class="car-label-pill" id="btn-browser-label" type="button" title="点击修改当前车机名称">
+        <span class="status-dot" id="conn-dot"></span>
+        <span class="car-label-text" id="browser-label-text">车机浏览器</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
       <div class="topbar-right">
         <span class="badge badge-metrics" id="metrics-badge" style="display:none;">--</span>
         <button class="top-btn-immersive" id="btn-immersive" type="button" style="display:none;" title="进入沉浸全屏模式（隐藏全部控件，仅保留应用窗口）">
@@ -96,38 +90,14 @@
 
       <!-- Main Stage -->
       <main class="main-stage">
-        <!-- Pairing / Standby / Occupied View (3 mutually exclusive Cedar glass cards) -->
-        <section class="pairing-view" id="pairing-view" style="flex-direction: column; gap: 14px;">
-          <!-- Card 1: Unpaired Pure QR Card -->
+        <section class="pairing-view thin-scroll" id="pairing-view">
           <div class="pairing-unpaired-card skin-surface" id="unpaired-panel">
-            <div class="pairing-qr-col">
-              <div class="qr-box" id="qr-box">
-                <div class="qr-loading">正在生成配对二维码…</div>
-              </div>
-              <div class="qr-quiet-caption">
-                <span class="qr-quiet-dot" aria-hidden="true"></span>
-                <span>纯二维码配对 · 自动静默刷新</span>
-              </div>
+            <div class="qr-box" id="qr-box">
+              <div class="qr-loading">正在生成配对二维码…</div>
             </div>
-
             <div class="pairing-info-col">
-              <div>
-                <div class="pairing-eyebrow">NIO Cast</div>
-                <h1 class="pairing-heading">扫码连接您的手机</h1>
-                <p class="pairing-subcopy">请使用手机端 NIO Cast App 扫描左侧二维码完成永久绑定。房间已在本车机浏览器固定，无需输入房间号或配对码。</p>
-              </div>
-
-              <div class="pairing-feature-grid">
-                <div class="pairing-feature-tile">
-                  <strong>车机热点直连</strong>
-                  <span>Zero-TURN 低延迟 60fps</span>
-                </div>
-                <div class="pairing-feature-tile">
-                  <strong>3 路独立虚拟屏</strong>
-                  <span>1x / 2x · 全屏 · 横竖屏</span>
-                </div>
-              </div>
-
+              <h1>扫码连接您的手机</h1>
+              <p>使用手机端 NIO Cast 扫描二维码完成配对。下次打开本页即可直接投屏。</p>
               <div class="passcode-row" id="passcode-row" style="display:none;">
                 <label for="passcode-input">访问口令</label>
                 <form class="passcode-input-wrap" id="passcode-form" autocomplete="off">
@@ -143,36 +113,33 @@
             </div>
           </div>
 
-          <!-- Card 2: Paired Standby Card -->
-          <div class="pairing-standby-card skin-surface" id="paired-standby-panel" style="display:none;">
-            <div class="standby-top-row">
-              <span class="standby-top-label">已绑定设备</span>
-              <button class="standby-unpair-pill" id="btn-standby-unpair" type="button">取消配对</button>
+          <div class="standby" id="paired-standby-panel" style="display:none;">
+            <div class="standby-heading">
+              <span>已绑定设备</span>
+              <button id="btn-standby-unpair" type="button">取消配对</button>
             </div>
-
-            <div class="standby-device-card">
-              <div class="standby-device-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="11" y1="18" x2="13" y2="18"/></svg>
-              </div>
-              <div class="standby-device-meta">
-                <div class="standby-device-head">
-                  <h2 id="paired-phone-title">已配对手机</h2>
-                  <span class="standby-presence-pill" id="paired-phone-presence">
-                    <span class="presence-dot" aria-hidden="true"></span>
-                    <span id="paired-phone-presence-text">等待上线</span>
-                  </span>
-                </div>
-                <p class="standby-subtitle" id="paired-readiness-summary">正在检测手机端激活与热点状态…</p>
-              </div>
+            <div class="device-identity">
+              <h2 id="paired-phone-title">已配对手机</h2>
+              <span id="paired-phone-presence">
+                <span class="presence-dot" aria-hidden="true"></span>
+                <span id="paired-phone-presence-text">等待上线</span>
+              </span>
+              <p id="paired-readiness-summary">正在检测手机端激活与热点状态…</p>
             </div>
-
-            <div class="standby-primary-actions">
-              <button class="standby-cast-cta" id="btn-standby-start-cast" type="button">开始 NIO Cast 投屏</button>
-              <button class="standby-sec-btn" id="btn-standby-diag" type="button">网络诊断</button>
-            </div>
-            <div class="standby-quiet-links">
-              <button class="standby-quiet-btn" id="btn-standby-activate-guide" type="button">激活指引</button>
-              <button class="standby-quiet-btn" id="btn-standby-download" type="button">下载 App</button>
+            <div class="standby-actions">
+              <button id="btn-standby-start-cast" type="button">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V5h18v14h-8M3 13a6 6 0 0 1 6 6M3 17a2 2 0 0 1 2 2"/></svg>
+                <span id="standby-start-label">开始 NIO Cast 投屏</span>
+              </button>
+              <button id="btn-standby-diag" type="button">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l4-9 4 18 3-9h4"/></svg>网络诊断
+              </button>
+              <button id="btn-standby-activate-guide" type="button">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5Q17 3 12 6v14"/></svg>激活指引
+              </button>
+              <button id="btn-standby-download" type="button">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M3 16v4h18v-4"/></svg>下载 App
+              </button>
             </div>
           </div>
 
@@ -192,7 +159,7 @@
           </div>
 
           <!-- Inline Negotiation / Recovery Status Box -->
-          <div class="inline-conn-box skin-surface" id="phone-status-box" style="display:none; width:100%; max-width:576px; border-radius:20px;">
+          <div class="inline-conn-box skin-surface" id="phone-status-box" style="display:none;">
             <div class="inline-conn-title" id="phone-status-title">正在连接手机</div>
             <div class="inline-conn-desc" id="phone-status-desc"></div>
             <div class="inline-conn-actions">
@@ -209,7 +176,7 @@
           <div class="launcher-pad skin-surface" id="launcher-pad">
             <div class="launcher-toolbar">
               <div class="launcher-title-group">
-                <h2 class="launcher-title">App Launcher</h2>
+                <h2 class="launcher-title">应用列表</h2>
                 <span class="launcher-pill" id="launcher-app-count">等待同步应用…</span>
                 <span class="launcher-pill">长按图标固定到 Dock</span>
               </div>
@@ -320,7 +287,7 @@
               <svg id="cc-theme-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
               <span>日夜主题</span>
             </div>
-            <div class="cc-tile-sub" id="cc-theme-sub">夜间雪松深空</div>
+            <div class="cc-tile-sub" id="cc-theme-sub">自动</div>
           </button>
 
           <button class="cc-tile" id="btn-diagnostics" type="button" title="查看热点直连链路与实时性能诊断">
@@ -382,6 +349,21 @@
       </div>
     </div>
   </div>
+
+  <dialog id="appearance" aria-labelledby="appearance-title">
+    <div class="modal-header">
+      <h2 id="appearance-title">日夜模式</h2>
+      <form method="dialog">
+        <button type="submit" class="modal-close" aria-label="关闭">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+        </button>
+      </form>
+    </div>
+    <button type="button" data-appearance="auto"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>自动</button>
+    <button type="button" data-appearance="light"><svg viewBox="0 0 24 24" aria-hidden="true"></svg>日间</button>
+    <button type="button" data-appearance="dark"><svg viewBox="0 0 24 24" aria-hidden="true"></svg>夜间</button>
+    <p id="appearance-note"></p>
+  </dialog>
 
   <!-- Notification Center Modal -->
   <div class="modal-overlay" id="notif-center-modal" style="display:none;">
