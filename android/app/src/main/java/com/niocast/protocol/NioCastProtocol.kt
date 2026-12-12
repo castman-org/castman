@@ -88,6 +88,7 @@ object NcCmd {
     const val SURFACE_ORIENTATION_CHANGED = "surface.orientationChanged"
     const val NOTIFICATION_POST = "notification.post"
     const val NOTIFICATION_REMOVE = "notification.remove"
+    const val NOTIFICATION_DISMISS = "notification.dismiss"
     const val NOTIFICATION_LIST_REQ = "notification.list.req"
     const val NOTIFICATION_LIST_RES = "notification.list.res"
     const val DEVICE_SCREEN_POWER = "device.screenPower"

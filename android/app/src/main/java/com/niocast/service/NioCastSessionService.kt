@@ -1240,6 +1240,20 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 }
                 webrtc.sendControlJson(resp)
             }
+            NcCmd.NOTIFICATION_DISMISS -> scope.launch {
+                val singleKey = json.optString("key", "")
+                val arr = json.optJSONArray("keys")
+                val batchKeys = if (arr != null) {
+                    List(arr.length()) { idx -> arr.optString(idx, "") }
+                } else {
+                    emptyList()
+                }
+                val keys = CastNotificationFilter.normalizeDismissKeys(singleKey, batchKeys)
+                if (keys.isNotEmpty()) {
+                    val canceled = CastNotificationListenerService.dismissNotifications(keys)
+                    Log.i(TAG, "Dismissed ${keys.size} notification(s) from web (listenerApplied=$canceled)")
+                }
+            }
             NcCmd.AUDIO_OUTPUT -> {
                 val toCar = json.optString("route", "device") == "car"
                 setAudioRoute(audioToCar = toCar, notifyWeb = false)

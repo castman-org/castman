@@ -278,6 +278,7 @@ test("protocol constants match frozen NIO Cast contract", () => {
   assert.equal(NC_CMD.SURFACE_ORIENTATION_CHANGED, "surface.orientationChanged");
   assert.equal(NC_CMD.NOTIFICATION_POST, "notification.post");
   assert.equal(NC_CMD.NOTIFICATION_REMOVE, "notification.remove");
+  assert.equal(NC_CMD.NOTIFICATION_DISMISS, "notification.dismiss");
   assert.equal(NC_CMD.NOTIFICATION_LIST_REQ, "notification.list.req");
   assert.equal(NC_CMD.NOTIFICATION_LIST_RES, "notification.list.res");
   assert.equal(NC_CMD.STREAM_TELEMETRY, "stream.telemetry");

@@ -43,6 +43,11 @@ import { DisplaySlot } from "./core/displaySlot.ts";
 import { AppIconCache } from "./core/iconCache.ts";
 import { SteeringWheelMediaController } from "./core/mediaKey.ts";
 import {
+  buildNotificationDismissCommand,
+  createNotificationItemElement,
+  removeNotificationByKey,
+} from "./core/notifications.ts";
+import {
   canReuseCachedPairingGrant,
   defaultBrowserLabel,
   evaluatePairingStartError,
@@ -1604,36 +1609,52 @@ function renderNotificationCenterList(): void {
     notifCenterList.innerHTML = `<div class="notif-empty">暂无手机通知（需在手机端授予「通知读取权限」）</div>`;
     return;
   }
+  const prevScrollTop = notifCenterList.scrollTop;
   notifCenterList.innerHTML = "";
   for (const item of phoneNotifications) {
-    const row = document.createElement("div");
-    row.className = "notif-item";
-    const appLabel = item.appName || item.packageName;
-    const initial = (appLabel || "通").slice(0, 1).toUpperCase();
     const timeLabel = formatNotifClock(item.postTime);
-    row.innerHTML = `
-      <div class="notif-item-icon"></div>
-      <div class="notif-item-content">
-        <div class="notif-item-top">
-          <strong></strong>
-          <span>${timeLabel}</span>
-        </div>
-        <div class="notif-item-text"></div>
-      </div>
-    `;
-    const iconEl = row.querySelector<HTMLElement>(".notif-item-icon")!;
-    applyNotificationIcon(iconEl, item, initial);
-    row.querySelector(".notif-item-top strong")!.textContent = appLabel;
-    const summary = [item.title, item.text].filter(Boolean).join(" · ");
-    row.querySelector(".notif-item-text")!.textContent = summary || "点击打开应用";
-
-    row.addEventListener("click", () => {
-      notifCenterModal.style.display = "none";
-      if (item.packageName) {
-        openAppInBestSlot(item.packageName, item.appName);
-      }
+    const row = createNotificationItemElement(item, {
+      timeLabel,
+      applyIcon: applyNotificationIcon,
+      onOpen: (clicked) => {
+        notifCenterModal.style.display = "none";
+        if (clicked.packageName) {
+          openAppInBestSlot(clicked.packageName, clicked.appName);
+        }
+      },
+      onDismiss: (dismissed) => {
+        dismissPhoneNotification(dismissed.key);
+      },
     });
     notifCenterList.appendChild(row);
+  }
+  notifCenterList.scrollTop = prevScrollTop;
+}
+
+function dismissPhoneNotification(key: string): void {
+  const { next, removed } = removeNotificationByKey(phoneNotifications, key);
+  if (!removed) return;
+  phoneNotifications = next;
+  unreadNotifCount = Math.min(unreadNotifCount, phoneNotifications.length);
+  if (activeBannerNotification?.key === key) {
+    hideNotificationBanner();
+  }
+  updateNotificationBadgesAndViews();
+  const cmd = buildNotificationDismissCommand(key);
+  if (cmd) {
+    webrtc.sendControl(cmd);
+  }
+}
+
+function clearAllPhoneNotifications(): void {
+  const keys = phoneNotifications.map((n) => n.key);
+  phoneNotifications = [];
+  unreadNotifCount = 0;
+  hideNotificationBanner();
+  updateNotificationBadgesAndViews();
+  const cmd = buildNotificationDismissCommand(keys);
+  if (cmd) {
+    webrtc.sendControl(cmd);
   }
 }
 
@@ -1925,11 +1946,19 @@ function handleControlMessage(msg: ControlMessage): void {
     }
     case NC_CMD.NOTIFICATION_REMOVE: {
       if (msg.key) {
-        phoneNotifications = phoneNotifications.filter((n) => n.key !== msg.key);
-        if (activeBannerNotification?.key === msg.key) {
+        const { next, removed } = removeNotificationByKey(
+          phoneNotifications,
+          msg.key,
+        );
+        phoneNotifications = next;
+        unreadNotifCount = Math.min(unreadNotifCount, phoneNotifications.length);
+        const bannerMatched = activeBannerNotification?.key === msg.key;
+        if (bannerMatched) {
           hideNotificationBanner();
         }
-        updateNotificationBadgesAndViews();
+        if (removed || bannerMatched) {
+          updateNotificationBadgesAndViews();
+        }
       }
       break;
     }
@@ -3226,10 +3255,7 @@ function bindUI(): void {
   });
 
   btnNotifClear.addEventListener("click", () => {
-    phoneNotifications = [];
-    unreadNotifCount = 0;
-    hideNotificationBanner();
-    updateNotificationBadgesAndViews();
+    clearAllPhoneNotifications();
   });
 
   btnNotifBannerClose.addEventListener("click", (e) => {

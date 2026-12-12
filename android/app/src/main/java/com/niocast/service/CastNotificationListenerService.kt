@@ -73,6 +73,56 @@ object CastNotificationFilter {
             items.remove(oldestKey)
         }
     }
+
+    internal fun normalizeDismissKeys(
+        singleKey: String?,
+        batchKeys: Collection<String>? = null,
+    ): List<String> {
+        val result = LinkedHashSet<String>()
+        singleKey?.trim()?.takeIf { it.isNotEmpty() }?.let { result.add(it) }
+        if (batchKeys != null) {
+            for (raw in batchKeys) {
+                val trimmed = raw.trim()
+                if (trimmed.isNotEmpty()) {
+                    result.add(trimmed)
+                }
+            }
+        }
+        return result.toList()
+    }
+
+    internal fun removeKeys(
+        items: MutableMap<String, CastNotificationPayload>,
+        keys: Collection<String>,
+    ): List<String> {
+        val removed = ArrayList<String>()
+        for (key in keys) {
+            if (items.remove(key) != null) {
+                removed.add(key)
+            }
+        }
+        return removed
+    }
+
+    internal fun dispatchCancel(
+        keys: List<String>,
+        cancelSingle: (String) -> Unit,
+        cancelBatch: (Array<String>) -> Unit,
+    ): Boolean {
+        if (keys.isEmpty()) return false
+        if (keys.size == 1) {
+            return runCatching { cancelSingle(keys[0]) }.isSuccess
+        }
+        val batchOk = runCatching { cancelBatch(keys.toTypedArray()) }.isSuccess
+        if (batchOk) return true
+        var anyOk = false
+        for (key in keys) {
+            if (runCatching { cancelSingle(key) }.isSuccess) {
+                anyOk = true
+            }
+        }
+        return anyOk
+    }
 }
 
 /**
@@ -146,6 +196,20 @@ class CastNotificationListenerService : NotificationListenerService() {
             observers.forEach { observer ->
                 runCatching { observer.onNotificationRemoved(key) }
             }
+        }
+
+        fun dismissNotifications(keys: List<String>): Boolean {
+            val normalized = CastNotificationFilter.normalizeDismissKeys(null, keys)
+            if (normalized.isEmpty()) return false
+            synchronized(activeLock) {
+                CastNotificationFilter.removeKeys(activeItems, normalized)
+            }
+            val svc = instance ?: return false
+            return CastNotificationFilter.dispatchCancel(
+                keys = normalized,
+                cancelSingle = { key -> svc.cancelNotification(key) },
+                cancelBatch = { keyArray -> svc.cancelNotifications(keyArray) },
+            )
         }
     }
 

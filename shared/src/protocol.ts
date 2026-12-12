@@ -52,6 +52,7 @@ export const NC_CMD = {
   SURFACE_ORIENTATION_CHANGED: "surface.orientationChanged",
   NOTIFICATION_POST: "notification.post",
   NOTIFICATION_REMOVE: "notification.remove",
+  NOTIFICATION_DISMISS: "notification.dismiss",
   NOTIFICATION_LIST_REQ: "notification.list.req",
   NOTIFICATION_LIST_RES: "notification.list.res",
   DEVICE_SCREEN_POWER: "device.screenPower",
@@ -250,6 +251,12 @@ export interface NotificationRemoveMessage {
   key: string;
 }
 
+export interface NotificationDismissMessage {
+  cmd: typeof NC_CMD.NOTIFICATION_DISMISS;
+  key?: string;
+  keys?: string[];
+}
+
 export interface NotificationListReqMessage {
   cmd: typeof NC_CMD.NOTIFICATION_LIST_REQ;
 }
@@ -347,6 +354,7 @@ export type ControlMessage =
   | SurfaceOrientationChangedMessage
   | NotificationPostMessage
   | NotificationRemoveMessage
+  | NotificationDismissMessage
   | NotificationListReqMessage
   | NotificationListResMessage
   | DeviceScreenPowerMessage

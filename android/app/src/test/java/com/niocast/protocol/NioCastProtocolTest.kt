@@ -198,6 +198,7 @@ class NioCastProtocolTest {
         assertEquals("surface.orientationChanged", NcCmd.SURFACE_ORIENTATION_CHANGED)
         assertEquals("notification.post", NcCmd.NOTIFICATION_POST)
         assertEquals("notification.remove", NcCmd.NOTIFICATION_REMOVE)
+        assertEquals("notification.dismiss", NcCmd.NOTIFICATION_DISMISS)
         assertEquals("notification.list.req", NcCmd.NOTIFICATION_LIST_REQ)
         assertEquals("notification.list.res", NcCmd.NOTIFICATION_LIST_RES)
     }

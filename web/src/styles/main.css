@@ -2825,7 +2825,7 @@ input[type="password"]:focus {
 
 .notif-item {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 12px;
   padding: 12px;
   border-radius: 16px;
@@ -2891,6 +2891,47 @@ input[type="password"]:focus {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.notif-item-dismiss {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: none;
+  flex-shrink: 0;
+  background: var(--skin-surface-subtle);
+  color: var(--skin-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, transform 0.1s;
+}
+
+.notif-item-dismiss:hover,
+.notif-item-dismiss:focus-visible {
+  background: var(--skin-danger-subtle);
+  color: var(--skin-danger);
+}
+
+.notif-item-dismiss:active {
+  transform: scale(0.92);
+}
+
+.notif-item-dismiss svg {
+  width: 13px;
+  height: 13px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+}
+
+@media (pointer: coarse) {
+  .notif-item-dismiss {
+    width: 32px;
+    height: 32px;
+  }
 }
 
 .notif-clear-footer {
