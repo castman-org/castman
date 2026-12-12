@@ -18,6 +18,10 @@ import {
   computeBottomDockClearancePx,
   DEFAULT_CAR_BOTTOM_DOCK_PX,
   detectCarBrowserEnv,
+  exitNativeFullscreen,
+  getNativeFullscreenElement,
+  isNativeFullscreenSupported,
+  requestNativeFullscreen,
   THEME_STORAGE_KEY,
 } from "../src/core/themeAndEnv.ts";
 
@@ -276,7 +280,14 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
   }
 
   const mainTs = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+  assert.equal(indexHtml.includes("沉浸全屏"), false, "legacy copy 沉浸全屏 must be replaced with 全屏模式");
+  assert.match(indexHtml, /id="btn-immersive"[\s\S]*?<span>全屏模式<\/span>/);
+  assert.match(indexHtml, /id="immersive-exit-pill">退出全屏模式 \(Esc\)<\/span>/);
+  assert.match(indexHtml, /id="cc-immersive-label">打开应用后可开启全屏模式<\/span>/);
   assert.equal(mainTs.includes("DEVICE_SCREEN_POWER"), false, "web must not send or handle screen-off command");
+  assert.match(mainTs, /requestNativeFullscreen/);
+  assert.match(mainTs, /exitNativeFullscreen/);
+  assert.match(mainTs, /fullscreenchange/);
   assert.match(mainTs, /let audioRouteTarget:\s*AudioOutputRoute\s*=\s*"device";/);
   assert.match(mainTs, /function enterCastView\(\): void \{[\s\S]*?audioRouteTarget = "device";/);
   assert.match(mainTs, /signaling\.stopReconnect\(\)/);
@@ -287,4 +298,128 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
     false,
     "toggling audio route must not release steering-wheel media controls",
   );
+});
+
+test("native fullscreen helpers handle standard options, fallbacks, webkit prefixes, and rejections", async () => {
+  const fakeEl = {} as Element;
+  assert.equal(getNativeFullscreenElement({ fullscreenElement: fakeEl }), fakeEl);
+  assert.equal(getNativeFullscreenElement({ webkitFullscreenElement: fakeEl }), fakeEl);
+  assert.equal(getNativeFullscreenElement({}), null);
+
+  assert.equal(isNativeFullscreenSupported({ requestFullscreen: async () => {} }), true);
+  assert.equal(isNativeFullscreenSupported({ webkitRequestFullscreen: () => {} }), true);
+  assert.equal(isNativeFullscreenSupported({}), false);
+  assert.equal(isNativeFullscreenSupported(null), false);
+
+  // Already in fullscreen -> returns true without invoking requestFullscreen again
+  let calledWhenActive = false;
+  assert.equal(
+    await requestNativeFullscreen(
+      {
+        requestFullscreen: async () => {
+          calledWhenActive = true;
+        },
+      },
+      { fullscreenElement: fakeEl },
+    ),
+    true,
+  );
+  assert.equal(calledWhenActive, false);
+
+  // Standard call receives { navigationUI: "hide" }
+  const receivedOpts: Array<FullscreenOptions | undefined> = [];
+  assert.equal(
+    await requestNativeFullscreen(
+      {
+        requestFullscreen: async (opts) => {
+          receivedOpts.push(opts);
+        },
+      },
+      {},
+    ),
+    true,
+  );
+  assert.deepEqual(receivedOpts, [{ navigationUI: "hide" }]);
+
+  // Options throw -> retries zero-arg requestFullscreen
+  let argCounts: number[] = [];
+  assert.equal(
+    await requestNativeFullscreen(
+      {
+        requestFullscreen: async (...args: unknown[]) => {
+          argCounts.push(args.length);
+          if (args.length > 0) throw new TypeError("options unsupported");
+        },
+      },
+      {},
+    ),
+    true,
+  );
+  assert.deepEqual(argCounts, [1, 0]);
+
+  // WebKit fallback
+  let webkitEntered = false;
+  assert.equal(
+    await requestNativeFullscreen(
+      {
+        webkitRequestFullscreen: () => {
+          webkitEntered = true;
+        },
+      },
+      {},
+    ),
+    true,
+  );
+  assert.equal(webkitEntered, true);
+
+  // Rejection returns false cleanly
+  assert.equal(
+    await requestNativeFullscreen(
+      {
+        requestFullscreen: async () => {
+          throw new Error("NotAllowedError");
+        },
+      },
+      {},
+    ),
+    false,
+  );
+
+  // exitNativeFullscreen: no-op when not in fullscreen
+  let exitCalled = false;
+  assert.equal(
+    await exitNativeFullscreen({
+      fullscreenElement: null,
+      exitFullscreen: async () => {
+        exitCalled = true;
+      },
+    }),
+    false,
+  );
+  assert.equal(exitCalled, false);
+
+  // exitNativeFullscreen: standard and WebKit
+  let stdExited = false;
+  assert.equal(
+    await exitNativeFullscreen({
+      fullscreenElement: fakeEl,
+      exitFullscreen: async () => {
+        stdExited = true;
+      },
+    }),
+    true,
+  );
+  assert.equal(stdExited, true);
+
+  let wkExited = false;
+  assert.equal(
+    await exitNativeFullscreen({
+      webkitFullscreenElement: fakeEl,
+      webkitExitFullscreen: () => {
+        wkExited = true;
+      },
+    }),
+    true,
+  );
+  assert.equal(wkExited, true);
 });

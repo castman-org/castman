@@ -388,7 +388,7 @@ test("manual modal documents current cockpit & MD3 UI flows and drops retired le
   const requiredCurrentPhrases = [
     "控制中心",
     "App Launcher",
-    "沉浸全屏",
+    "全屏模式",
     "手机通知中心",
     "驾驶免打扰",
     "立即自动激活（图文向导）",
@@ -401,6 +401,7 @@ test("manual modal documents current cockpit & MD3 UI flows and drops retired le
   }
 
   const retiredLegacyPhrases = [
+    "沉浸全屏",
     "左侧「激活」",
     "左侧「网络",
     "🔊 输出: 车机网页",

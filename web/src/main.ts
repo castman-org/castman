@@ -77,8 +77,11 @@ import {
   isValidSlotCombination,
 } from "./core/slotLayout.ts";
 import {
+  exitNativeFullscreen,
+  getNativeFullscreenElement,
   initAutoTheme,
   initViewportLayout,
+  requestNativeFullscreen,
   setupCarFullscreenBanner,
 } from "./core/themeAndEnv.ts";
 import { WebRtcManager, type TransportDiagnostics } from "./core/webrtc.ts";
@@ -624,15 +627,28 @@ function updateDockBadgesAndChrome(): void {
       : "none";
   btnCcImmersive.disabled = activeCount === 0;
   ccImmersiveLabel.textContent =
+    activeCount > 0 ? "全屏模式" : "打开应用后可开启全屏模式";
+  btnCcImmersive.title =
     activeCount > 0
-      ? "进入沉浸全屏（隐藏全部控件）"
-      : "打开应用后可开启沉浸全屏";
+      ? "进入全屏模式（隐藏全部控件，仅保留应用窗口）"
+      : "打开应用后可开启全屏模式";
 }
 
-function setImmersiveMode(enabled: boolean): void {
+function setImmersiveMode(
+  enabled: boolean,
+  options?: { syncBrowserFullscreen?: boolean },
+): void {
+  const syncBrowserFs = options?.syncBrowserFullscreen ?? true;
   const active = getOrderedActiveSlots();
-  const next = Boolean(enabled && isInActiveCast() && active.length > 0);
-  if (immersiveMode === next) return;
+  const next = Boolean(
+    enabled && castView.style.display !== "none" && active.length > 0,
+  );
+  if (immersiveMode === next) {
+    if (!next && syncBrowserFs && getNativeFullscreenElement(document)) {
+      void exitNativeFullscreen(document);
+    }
+    return;
+  }
   immersiveMode = next;
   const flush = next && active.length === 1 && active[0].landscape;
   document.documentElement.setAttribute("data-immersive", next ? "true" : "false");
@@ -641,6 +657,13 @@ function setImmersiveMode(enabled: boolean): void {
     flush ? "true" : "false",
   );
   immersiveExitZone.style.display = next ? "flex" : "none";
+  if (syncBrowserFs) {
+    if (next) {
+      void requestNativeFullscreen(document.documentElement, document);
+    } else {
+      void exitNativeFullscreen(document);
+    }
+  }
   if (next && carView !== "stage") {
     setCarView("stage");
   } else {
@@ -679,6 +702,7 @@ function setCarView(next: "launcher" | "stage"): void {
     document.documentElement.setAttribute("data-immersive", "false");
     document.documentElement.setAttribute("data-immersive-flush", "false");
     immersiveExitZone.style.display = "none";
+    void exitNativeFullscreen(document);
   }
   launcherPad.style.display = carView === "launcher" ? "flex" : "none";
   stageContainer.style.display = carView === "stage" ? "flex" : "none";
@@ -1084,6 +1108,7 @@ function initDisplaySlots(): void {
               document.documentElement.setAttribute("data-immersive", "false");
               document.documentElement.setAttribute("data-immersive-flush", "false");
               immersiveExitZone.style.display = "none";
+              void exitNativeFullscreen(document);
             }
           }
           relayoutSlots();
@@ -3231,6 +3256,13 @@ function bindUI(): void {
     e.stopPropagation();
     setImmersiveMode(false);
   });
+  const handleNativeFullscreenChange = () => {
+    if (!getNativeFullscreenElement(document) && immersiveMode) {
+      setImmersiveMode(false, { syncBrowserFullscreen: false });
+    }
+  };
+  document.addEventListener("fullscreenchange", handleNativeFullscreenChange);
+  document.addEventListener("webkitfullscreenchange", handleNativeFullscreenChange);
   window.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
     const openOverlays = Array.from(

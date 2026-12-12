@@ -590,6 +590,20 @@ export class DisplayInputController {
 
   private handleKeyDown(e: KeyboardEvent): void {
     if (!this.host.isPlaying() || !this.host.isFocused()) return;
+    if (e.key === "Escape") {
+      if (document.documentElement.getAttribute("data-immersive") === "true") {
+        return;
+      }
+      const hasOpenOverlay = Array.from(
+        document.querySelectorAll<HTMLElement>(".modal-overlay"),
+      ).some(
+        (el) =>
+          el.style.display !== "none" && getComputedStyle(el).display !== "none",
+      );
+      if (hasOpenOverlay) {
+        return;
+      }
+    }
     const active = document.activeElement;
     if (
       active &&

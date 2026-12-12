@@ -54,9 +54,9 @@
 
       <div class="topbar-right">
         <span class="badge badge-metrics" id="metrics-badge" style="display:none;">--</span>
-        <button class="top-btn-immersive" id="btn-immersive" type="button" style="display:none;" title="进入沉浸全屏模式（隐藏全部控件，仅保留应用窗口）">
+        <button class="top-btn-immersive" id="btn-immersive" type="button" style="display:none;" title="进入全屏模式（隐藏全部控件，仅保留应用窗口）" aria-label="全屏模式">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/><rect x="8" y="8" width="8" height="8" rx="1.2"/></svg>
-          <span>沉浸全屏</span>
+          <span>全屏模式</span>
         </button>
         <button class="top-icon-btn muted" id="btn-theme" type="button" title="日间/夜间模式" aria-label="日间/夜间模式">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
@@ -269,9 +269,9 @@
   </div>
 
   <!-- Immersive Exit Top Hover Handle -->
-  <div class="immersive-exit-zone" id="immersive-exit-zone" style="display:none;" role="button" tabindex="0" title="点击退出沉浸全屏 (Esc)">
+  <div class="immersive-exit-zone" id="immersive-exit-zone" style="display:none;" role="button" tabindex="0" title="点击退出全屏模式 (Esc)">
     <div class="immersive-exit-handle" aria-hidden="true"></div>
-    <span class="immersive-exit-pill" id="immersive-exit-pill">退出沉浸全屏 (Esc)</span>
+    <span class="immersive-exit-pill" id="immersive-exit-pill">退出全屏模式 (Esc)</span>
   </div>
 
   <!-- Floating Phone Notification Banner -->
@@ -349,7 +349,7 @@
 
         <button class="cc-immersive-cta" id="btn-cc-immersive" type="button" disabled>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/><rect x="8" y="8" width="8" height="8" rx="1.2"/></svg>
-          <span id="cc-immersive-label">打开应用后可开启沉浸全屏</span>
+          <span id="cc-immersive-label">打开应用后可开启全屏模式</span>
         </button>
 
         <div class="cc-utils-row">
@@ -673,10 +673,10 @@
             </div>
 
             <div class="cockpit-guide-card">
-              <h3>4. 沉浸全屏与顶栏快捷入口</h3>
+              <h3>4. 全屏模式与顶栏快捷入口</h3>
               <ul>
-                <li><strong>沉浸全屏模式</strong>：已打开虚拟屏时，点击顶栏右上角 <strong>「沉浸全屏」</strong>（或控制中心内 <strong>「进入沉浸全屏」</strong>）可隐藏顶栏、左侧 Dock 与窗口工具栏；单横屏时自动全画面铺满。</li>
-                <li><strong>退出沉浸全屏</strong>：点按屏幕顶部居中悬停条 <strong>「退出沉浸全屏 (Esc)」</strong>，或外接键盘按 <code>Esc</code> 键即可恢复操作界面。</li>
+                <li><strong>全屏模式</strong>：已打开虚拟屏时，点击顶栏右上角 <strong>「全屏模式」</strong>（或控制中心内 <strong>「全屏模式」</strong>）将调用浏览器原生全屏并隐藏顶栏、左侧 Dock 与窗口工具栏；单横屏时自动全画面铺满。</li>
+                <li><strong>退出全屏模式</strong>：点按屏幕顶部居中悬停条 <strong>「退出全屏模式 (Esc)」</strong>，或按 <code>Esc</code> 键即可同步退出浏览器全屏并恢复操作界面。</li>
                 <li><strong>顶栏常驻控件</strong>：右侧依次提供实时延迟/帧率胶囊（投屏中显示）、<strong>日夜主题切换</strong>（夜间雪松深空 / 日间天光浅境）、<strong>手机通知中心（铃铛）</strong>、<strong>控制中心（滑块）</strong>，以及点击即可打开诊断面板的<strong>版本号胶囊</strong> <code>v...</code>。</li>
               </ul>
             </div>
@@ -1000,7 +1000,7 @@
         <!-- Tab 6: FAQ & Troubleshooting -->
         <div class="manual-panel" data-manual-panel="faq">
           <div class="manual-callout info">
-            想了解 App Launcher、左侧 Dock 固定/移除、多屏 1x/2x/横竖屏、沉浸全屏、控制中心与手机通知同步等操作，请切换查看 <strong>「车机界面与交互」</strong> 标签页。
+            想了解 App Launcher、左侧 Dock 固定/移除、多屏 1x/2x/横竖屏、全屏模式、控制中心与手机通知同步等操作，请切换查看 <strong>「车机界面与交互」</strong> 标签页。
             <div class="step-actions" style="margin-top:8px;">
               <button class="ghost-btn" data-jump-manual="cockpit" type="button">查看车机界面与多屏交互 →</button>
             </div>

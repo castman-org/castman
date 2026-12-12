@@ -299,12 +299,16 @@ export function initViewportLayout(onViewportChange?: () => void): () => void {
   window.addEventListener("orientationchange", update);
   window.visualViewport?.addEventListener("resize", update);
   window.visualViewport?.addEventListener("scroll", update);
+  document.addEventListener("fullscreenchange", update);
+  document.addEventListener("webkitfullscreenchange", update);
 
   return () => {
     window.removeEventListener("resize", update);
     window.removeEventListener("orientationchange", update);
     window.visualViewport?.removeEventListener("resize", update);
     window.visualViewport?.removeEventListener("scroll", update);
+    document.removeEventListener("fullscreenchange", update);
+    document.removeEventListener("webkitfullscreenchange", update);
   };
 }
 
@@ -319,8 +323,98 @@ export function getDeviceLabel(): string {
   return "Web-Client";
 }
 
+export interface FullscreenCapableDocument {
+  fullscreenElement?: Element | null;
+  webkitFullscreenElement?: Element | null;
+  exitFullscreen?: () => Promise<void> | void;
+  webkitExitFullscreen?: () => Promise<void> | void;
+}
+
+export interface FullscreenCapableElement {
+  requestFullscreen?: (options?: FullscreenOptions) => Promise<void> | void;
+  webkitRequestFullscreen?: () => Promise<void> | void;
+}
+
+export function getNativeFullscreenElement(
+  doc: FullscreenCapableDocument = document,
+): Element | null {
+  return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+}
+
+export function isNativeFullscreenSupported(
+  target: FullscreenCapableElement | null | undefined =
+    typeof document !== "undefined" ? document.documentElement : null,
+): boolean {
+  if (!target) return false;
+  return (
+    typeof target.requestFullscreen === "function" ||
+    typeof target.webkitRequestFullscreen === "function"
+  );
+}
+
+export async function requestNativeFullscreen(
+  target: FullscreenCapableElement | null | undefined =
+    typeof document !== "undefined" ? document.documentElement : null,
+  doc: FullscreenCapableDocument = document,
+): Promise<boolean> {
+  if (getNativeFullscreenElement(doc)) return true;
+  if (!target) return false;
+
+  if (typeof target.requestFullscreen === "function") {
+    try {
+      await target.requestFullscreen({ navigationUI: "hide" });
+      return true;
+    } catch {
+      try {
+        await target.requestFullscreen();
+        return true;
+      } catch {
+        // Fallback to WebKit-prefixed API below if available
+      }
+    }
+  }
+
+  if (typeof target.webkitRequestFullscreen === "function") {
+    try {
+      await target.webkitRequestFullscreen();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
+
+export async function exitNativeFullscreen(
+  doc: FullscreenCapableDocument = document,
+): Promise<boolean> {
+  if (!getNativeFullscreenElement(doc)) return false;
+
+  if (typeof doc.exitFullscreen === "function") {
+    try {
+      await doc.exitFullscreen();
+      return true;
+    } catch {
+      // Fallback to WebKit-prefixed exit if available
+    }
+  }
+
+  if (typeof doc.webkitExitFullscreen === "function") {
+    try {
+      await doc.webkitExitFullscreen();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
+
 export function setupCarFullscreenBanner(): void {
-  if (!isCarBrowser() || !document.documentElement.requestFullscreen) return;
+  const rootEl = document.documentElement as unknown as FullscreenCapableElement;
+  if (!isCarBrowser() || !isNativeFullscreenSupported(rootEl)) return;
   let banner: HTMLButtonElement | null = null;
   let timer: number | null = null;
 
@@ -331,14 +425,8 @@ export function setupCarFullscreenBanner(): void {
   };
 
   const enterFs = async () => {
-    try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
-      }
-      hide();
-    } catch {
-      // ignore if user gesture required
-    }
+    const ok = await requestNativeFullscreen(rootEl, document);
+    if (ok) hide();
   };
 
   const show = () => {
@@ -363,9 +451,15 @@ export function setupCarFullscreenBanner(): void {
     }, 1000);
   };
 
+  const handleFullscreenChange = () => {
+    if (getNativeFullscreenElement(document)) {
+      hide();
+    } else if (document.getElementById("cast-view")?.style.display === "none") {
+      show();
+    }
+  };
+
   show();
-  document.addEventListener("fullscreenchange", () => {
-    if (document.fullscreenElement) hide();
-    else show();
-  });
+  document.addEventListener("fullscreenchange", handleFullscreenChange);
+  document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
 }
