@@ -180,7 +180,7 @@ private fun PortraitScannerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0E151D)),
+            .background(Color(0xFF0A0A0A)),
     ) {
         if (hasCameraPerm) {
             AndroidView(
@@ -212,7 +212,7 @@ private fun PortraitScannerScreen(
                     .fillMaxSize()
                     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen),
             ) {
-                drawRect(color = Color(0xA60E151D))
+                drawRect(color = Color(0xA60A0A0A))
                 val rect = cutoutRect
                 if (rect != null && rect.width > 0f && rect.height > 0f) {
                     drawRoundRect(
@@ -266,7 +266,7 @@ private fun PortraitScannerScreen(
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(if (torchEnabled) Color(0x4D8BD5DF) else Color(0x24FFFFFF))
+                        .background(if (torchEnabled) Color(0x4D38BDF8) else Color(0x24FFFFFF))
                         .clickable(enabled = hasCameraPerm) {
                             val next = !torchEnabled
                             torchEnabled = next
@@ -282,7 +282,7 @@ private fun PortraitScannerScreen(
                         text = if (torchEnabled) "关闭照明" else "照明",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (torchEnabled) Color(0xFFB1E7EE) else Color.White,
+                        color = if (torchEnabled) Color(0xFF7DD3FC) else Color.White,
                     )
                 }
             }
@@ -302,7 +302,7 @@ private fun PortraitScannerScreen(
                             .clip(RoundedCornerShape(26.dp))
                             .border(
                                 width = 2.dp,
-                                color = Color(0xB38BD5DF),
+                                color = Color(0xB338BDF8),
                                 shape = RoundedCornerShape(26.dp),
                             ),
                     ) {
@@ -321,9 +321,9 @@ private fun PortraitScannerScreen(
                                     brush = Brush.horizontalGradient(
                                         listOf(
                                             Color.Transparent,
-                                            Color(0xFF8BD5DF),
-                                            Color(0xFFB1E7EE),
-                                            Color(0xFF8BD5DF),
+                                            Color(0xFF38BDF8),
+                                            Color(0xFF7DD3FC),
+                                            Color(0xFF38BDF8),
                                             Color.Transparent,
                                         ),
                                     ),
@@ -347,7 +347,7 @@ private fun PortraitScannerScreen(
                         Text(
                             text = "支持自动识别 NIO Cast 车机配对二维码",
                             fontSize = 12.sp,
-                            color = Color(0xFFA6B6C4),
+                            color = Color(0xFF94A3B8),
                             textAlign = TextAlign.Center,
                         )
                     }
@@ -360,7 +360,7 @@ private fun PortraitScannerScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp)
                         .clip(RoundedCornerShape(24.dp))
-                        .background(Color(0xFF1B2632))
+                        .background(Color(0xFF1A1D24))
                         .padding(24.dp),
                 ) {
                     Text(
@@ -373,15 +373,15 @@ private fun PortraitScannerScreen(
                     Text(
                         text = "NIO Cast 仅在扫码配对时使用相机，不会录制或上传影像。",
                         fontSize = 12.sp,
-                        color = Color(0xFFA6B6C4),
+                        color = Color(0xFF9AA0A6),
                         textAlign = TextAlign.Center,
                     )
                     Button(
                         onClick = { permLauncher.launch(Manifest.permission.CAMERA) },
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF8BD5DF),
-                            contentColor = Color(0xFF0B2830),
+                            containerColor = Color(0xFF38BDF8),
+                            contentColor = Color(0xFF082F49),
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     ) {

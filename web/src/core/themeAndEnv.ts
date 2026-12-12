@@ -37,13 +37,11 @@ export const THEME_STORAGE_KEY = "niocast_theme";
 export const SKIN_STORAGE_KEY = "niocast_skin";
 
 export type ThemeMode = "light" | "dark";
-export type ThemePreference = "auto" | ThemeMode;
-export type SkinId = "skyline" | "cedar-obsidian" | "cedar-natural" | "classic";
+export type SkinId = "cedar-obsidian" | "cedar-natural" | "classic";
 
-export const DEFAULT_SKIN: SkinId = "skyline";
+export const DEFAULT_SKIN: SkinId = "cedar-obsidian";
 
 const VALID_SKINS = new Set<SkinId>([
-  "skyline",
   "cedar-obsidian",
   "cedar-natural",
   "classic",
@@ -75,9 +73,7 @@ export function getSystemPreferredMode(): ThemeMode {
 }
 
 export function initAutoTheme(): {
-  setPreference: (preference: ThemePreference) => void;
-  getPreference: () => ThemePreference;
-  onChange: (listener: () => void) => void;
+  toggle: () => ThemeMode;
   setSkin: (skin: SkinId) => void;
   getSkin: () => SkinId;
   getMode: () => ThemeMode;
@@ -95,17 +91,16 @@ export function initAutoTheme(): {
     // ignore storage/location errors
   }
 
-  let preference: ThemePreference =
-    manualOverride === "light" || manualOverride === "dark" ? manualOverride : "auto";
-  let currentMode = getSystemPreferredMode();
-  let onChange: (() => void) | undefined;
+  let currentMode: ThemeMode =
+    manualOverride === "light" || manualOverride === "dark"
+      ? manualOverride
+      : getSystemPreferredMode();
   let currentSkin: SkinId = storedSkin ?? DEFAULT_SKIN;
 
   const applyMode = (theme: ThemeMode) => {
     currentMode = theme;
     document.documentElement.setAttribute("data-theme", theme);
     document.documentElement.setAttribute("data-mode", theme);
-    onChange?.();
   };
 
   const applySkin = (skin: SkinId) => {
@@ -114,39 +109,41 @@ export function initAutoTheme(): {
   };
 
   applySkin(currentSkin);
-  applyMode(preference === "auto" ? currentMode : preference);
+  applyMode(currentMode);
 
-  // Keep listening even when the page starts with a saved manual preference.
-  if (typeof window !== "undefined" && window.matchMedia) {
-    const media = (() => {
-      try {
-        return window.matchMedia("(prefers-color-scheme: light)");
-      } catch {
-        return undefined;
+  if (
+    manualOverride !== "light" &&
+    manualOverride !== "dark" &&
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function"
+  ) {
+    try {
+      const mql = window.matchMedia("(prefers-color-scheme: light)");
+      const onChange = (ev: MediaQueryListEvent) => {
+        if (manualOverride === "light" || manualOverride === "dark") return;
+        applyMode(ev.matches ? "light" : "dark");
+      };
+      if (typeof mql.addEventListener === "function") {
+        mql.addEventListener("change", onChange);
+      } else if (typeof mql.addListener === "function") {
+        mql.addListener(onChange);
       }
-    })();
-    const update = (event: MediaQueryListEvent) => {
-      if (preference === "auto") applyMode(event.matches ? "light" : "dark");
-    };
-    if (media?.addEventListener) media.addEventListener("change", update);
-    else media?.addListener?.(update);
+    } catch {
+      // ignore matchMedia listener error
+    }
   }
 
   return {
-    getPreference: () => preference,
-    onChange(listener) {
-      onChange = listener;
-      listener();
-    },
-    setPreference(next) {
-      preference = next;
+    toggle(): ThemeMode {
+      const next: ThemeMode = currentMode === "dark" ? "light" : "dark";
+      manualOverride = next;
       try {
-        if (next === "auto") localStorage.removeItem(THEME_STORAGE_KEY);
-        else localStorage.setItem(THEME_STORAGE_KEY, next);
+        localStorage.setItem(THEME_STORAGE_KEY, next);
       } catch {
-        // Storage is optional on embedded browsers.
+        // ignore
       }
-      applyMode(next === "auto" ? getSystemPreferredMode() : next);
+      applyMode(next);
+      return next;
     },
     setSkin(skin: SkinId): void {
       const resolved = normalizeSkin(skin) ?? DEFAULT_SKIN;

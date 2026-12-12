@@ -966,7 +966,7 @@ private fun ActivationStepIllustration(step: Int) {
     val onSurface = MaterialTheme.colorScheme.onSurface
     val primary = MaterialTheme.colorScheme.primary
     val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
-    val emerald = MaterialTheme.colorScheme.tertiary
+    val emerald = Color(0xFF16A34A)
 
     when (step) {
         1 -> {
@@ -1109,8 +1109,6 @@ private fun ActivationStepIllustration(step: Int) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsHubScreen(
-    appearance: Appearance,
-    onAppearanceChange: (Appearance) -> Unit,
     serverUrl: String,
     passcode: String,
     paired: Boolean,
@@ -1122,13 +1120,6 @@ internal fun SettingsHubScreen(
     onSaveServerConfig: (String, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var choosingAppearance by remember { mutableStateOf(false) }
-    if (choosingAppearance) {
-        AppearanceDialog(appearance, onSelect = {
-            onAppearanceChange(it)
-            choosingAppearance = false
-        }, onDismiss = { choosingAppearance = false })
-    }
     var draftUrl by remember(serverUrl) { mutableStateOf(serverUrl) }
     var draftPass by remember(passcode) { mutableStateOf(passcode) }
     var savedTip by remember { mutableStateOf("") }
@@ -1147,11 +1138,6 @@ internal fun SettingsHubScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        SettingsNavRow(
-            title = "日夜模式",
-            subtitle = if (appearance == Appearance.AUTO) "自动 · 跟随系统外观" else appearance.label,
-            onClick = { choosingAppearance = true },
-        )
         SettingsNavRow(
             title = "连接与热点诊断日志",
             subtitle = "ICE 候选路径、本地 IP、上传诊断日志",
@@ -1183,7 +1169,7 @@ internal fun SettingsHubScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "高级信令配置",
+                        text = "高级信令配置（已从首页收纳）",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -1286,68 +1272,18 @@ internal fun SettingsHubScreen(
 }
 
 @Composable
-private fun AppearanceDialog(
-    current: Appearance,
-    onSelect: (Appearance) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(16.dp), color = colors.surface) {
-            Column(Modifier.fillMaxWidth().padding(20.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("日夜模式", fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                    TextButton(onClick = onDismiss) { Text("关闭") }
-                }
-                Spacer(Modifier.height(12.dp))
-                for (mode in Appearance.entries) {
-                    val selected = mode == current
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) colors.primary.copy(alpha = .11f) else Color.Transparent)
-                            .clickable { onSelect(mode) }
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            mode.label,
-                            fontSize = 16.sp,
-                            color = if (selected) colors.primary else colors.onSurface,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (selected) PhoneIconCheck(size = 19.dp, tint = colors.primary)
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
-                val active = if (androidx.compose.foundation.isSystemInDarkTheme()) "夜间" else "日间"
-                Text(
-                    if (current == Appearance.AUTO) "跟随系统外观，当前为" + active + "模式。"
-                    else "已固定为" + current.label + "模式。",
-                    color = colors.onSurfaceVariant,
-                    fontSize = 13.sp,
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun SettingsNavRow(
     title: String,
     subtitle: String,
     onClick: () -> Unit,
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Row(
             modifier = Modifier
@@ -1362,7 +1298,7 @@ private fun SettingsNavRow(
             ) {
                 Text(
                     text = title,
-                    fontSize = 16.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )

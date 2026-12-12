@@ -18,7 +18,6 @@ import {
   computeBottomDockClearancePx,
   DEFAULT_CAR_BOTTOM_DOCK_PX,
   detectCarBrowserEnv,
-  initAutoTheme,
   THEME_STORAGE_KEY,
 } from "../src/core/themeAndEnv.ts";
 
@@ -288,59 +287,4 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
     false,
     "toggling audio route must not release steering-wheel media controls",
   );
-});
-
-test("Skyline restores manual mode, resumes system changes and preserves skin selection", () => {
-  const storage = new Map([[THEME_STORAGE_KEY, "dark"]]);
-  const attrs = new Map<string, string>();
-  let systemLight = true;
-  let update: ((event: { matches: boolean }) => void) | undefined;
-  const browser = {
-    location: { search: "" },
-    localStorage: {
-      getItem: (key: string) => storage.get(key) ?? null,
-      setItem: (key: string, value: string) => storage.set(key, value),
-      removeItem: (key: string) => storage.delete(key),
-    },
-    document: { documentElement: { setAttribute: (key: string, value: string) => attrs.set(key, value) } },
-    window: {
-      matchMedia: (query: string) => ({
-        matches: query.includes("light") === systemLight,
-        addEventListener: (_: string, handler: typeof update) => { update = handler; },
-      }),
-    },
-  };
-  const originals = Object.getOwnPropertyDescriptors(globalThis);
-  try {
-    for (const [key, value] of Object.entries(browser)) {
-      Object.defineProperty(globalThis, key, { configurable: true, value });
-    }
-    const theme = initAutoTheme();
-    const changes: string[] = [];
-    theme.onChange(() => changes.push(theme.getMode()));
-    assert.equal(attrs.get("data-skin"), "skyline");
-    assert.equal(attrs.get("data-theme"), "dark");
-    theme.setPreference("auto");
-    assert.equal(storage.has(THEME_STORAGE_KEY), false);
-    assert.equal(attrs.get("data-theme"), "light");
-    systemLight = false;
-    update!({ matches: false });
-    assert.equal(attrs.get("data-mode"), "dark");
-    theme.setPreference("light");
-    update!({ matches: false });
-    assert.equal(attrs.get("data-theme"), "light");
-    assert.equal(storage.get(THEME_STORAGE_KEY), "light");
-    assert.deepEqual(changes, ["dark", "light", "dark", "light"]);
-    browser.location.search = "?skin=classic&theme=auto";
-    const restored = initAutoTheme();
-    assert.equal(restored.getSkin(), "classic");
-    assert.equal(restored.getPreference(), "auto");
-    assert.equal(restored.getMode(), "dark");
-  } finally {
-    for (const key of Object.keys(browser)) {
-      const descriptor = Object.getOwnPropertyDescriptor(originals, key)?.value;
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else Reflect.deleteProperty(globalThis, key);
-    }
-  }
 });
