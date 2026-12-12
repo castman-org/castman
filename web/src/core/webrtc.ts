@@ -365,7 +365,11 @@ export class WebRtcManager {
     this.phoneWifiPrefixLength = prefixLength;
   }
 
+  private quietSamples = 0;
+
   onRemoteTelemetry(msg: StreamTelemetryMessage): void {
+    const peak = Math.max(0, ...msg.slots.map((slot) => slot.encodeFps));
+    this.quietSamples = peak > 0 && peak < 8 ? this.quietSamples + 1 : 0;
     this.latestRemoteTelemetry = msg;
   }
 
@@ -395,6 +399,17 @@ export class WebRtcManager {
       targetBitrateBps: state.aggregateBitrateBps,
       maxFps: state.maxFps,
     };
+  }
+
+  private lanCapable = false;
+  private lanAttempt: string | null = null;
+
+  private sendSessionSignal(signal: Extract<SignalingMessage, { type: "command" | "answer" | "candidate" }>): boolean {
+    if (this.lanAttempt && signal.negotiationId === this.lanAttempt) {
+      if (this.sendControl({ cmd: NC_CMD.LAN_SIGNAL, signal })) return true;
+      this.lanAttempt = null;
+    }
+    return this.signaling.send(signal);
   }
 
   requestNegotiation(iceRestart: boolean, recovering = false): boolean {
@@ -430,7 +445,8 @@ export class WebRtcManager {
       lastLocalIp: this.lastConnectedLocalIp,
       phoneWifiIp: this.phoneWifiIp,
     });
-    if (!this.signaling.send({
+    this.lanAttempt = reuse && this.lanCapable ? negotiation.id : null;
+    if (!this.sendSessionSignal({
       type: "command",
       cmdType: "session.negotiate",
       negotiationId: negotiation.id,
@@ -438,6 +454,13 @@ export class WebRtcManager {
     })) {
       this.triggerFatalDisconnect("协商请求发送失败，请等待信令重连后重试");
       return false;
+    }
+    if (this.lanAttempt) {
+      // An open SCTP channel may already be unreachable. Rebuild via cloud with a fresh ID.
+      window.setTimeout(() => {
+        if (this.negotiation === negotiation && !negotiation.offerReceived &&
+            this.callbacks.canRenegotiateViaSignaling()) this.requestNegotiation(false, true);
+      }, 2500);
     }
     this.armConnectWatchdog();
     return true;
@@ -746,6 +769,9 @@ export class WebRtcManager {
       this.pc = null;
     }
 
+    this.lanCapable = false;
+    this.lanAttempt = null;
+    this.signaling.setLanActive?.(false);
     this.controlChannel = null;
     this.videoChannels = [null, null, null];
     this.audioChannel = null;
@@ -780,6 +806,7 @@ export class WebRtcManager {
       this.lastSlotsSignature = "";
       this.lastSlotTargets.clear();
       this.rttHistory = [];
+      this.quietSamples = 0;
       this.latestRemoteTelemetry = null;
       this.prevSenderDaemonDrops = 0;
       this.prevSenderSendDrops = 0;
@@ -1473,7 +1500,7 @@ export class WebRtcManager {
     if (!isCurrent()) return;
     await pc.setLocalDescription(answer);
     if (!isCurrent()) return;
-    if (!pc.localDescription?.sdp || !this.signaling.send({
+    if (!pc.localDescription?.sdp || !this.sendSessionSignal({
         type: "answer",
         negotiationId: attempt.id,
         sdp: filterHotspotSdp(pc.localDescription.sdp),
@@ -1625,7 +1652,7 @@ export class WebRtcManager {
   }
 
   private sendLocalCandidate(candidate: RTCIceCandidate): void {
-    this.signaling.send({
+    this.sendSessionSignal({
       type: "candidate",
       negotiationId: this.negotiation?.id,
       candidate: candidate.candidate,
@@ -1676,17 +1703,31 @@ export class WebRtcManager {
       channel.onopen = () => this.checkChannelsReady();
       channel.onclose = () => {
         if (this.controlChannel !== channel || this.isClosing) return;
+        this.lanCapable = false;
+        this.signaling.setLanActive?.(false);
         if (this.hasEverConnected && this.pc) {
           this.handleDataPlaneIssue("channel_closed", this.pc);
         }
       };
       channel.onmessage = (ev) => {
+        if (this.controlChannel !== channel) return;
         try {
           const text =
             typeof ev.data === "string"
               ? ev.data
               : this.textDecoder.decode(new Uint8Array(ev.data as ArrayBuffer));
           const msg = JSON.parse(text) as ControlMessage;
+          if (msg.cmd === NC_CMD.LAN_SIGNAL) {
+            const signal = msg.signal;
+            if (!signal) {
+              this.lanCapable = true;
+              this.signaling.setLanActive?.(true);
+            } else if (this.lanAttempt && signal.negotiationId === this.lanAttempt &&
+                (signal.type === "offer" || signal.type === "candidate")) {
+              void this.handleSignal(signal);
+            }
+            return;
+          }
           if (msg.cmd === NC_CMD.STREAM_TELEMETRY) {
             this.onRemoteTelemetry(msg);
           }
@@ -1915,6 +1956,7 @@ export class WebRtcManager {
         senderBufferedBytes,
         senderDropsRecent,
         thermalStatus: telemetry?.device.thermalStatus,
+        lowActivity: this.quietSamples >= 10,
         wifiBand: telemetry?.device.wifiBand,
         nowMs,
       });

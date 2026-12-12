@@ -43,6 +43,8 @@ export const NC_CMD = {
   APPS_LIST_RES: "apps.list.res",
   APPS_ICON_REQ: "apps.icon.req",
   APPS_ICON_RES: "apps.icon.res",
+  SLOT_VISIBILITY: "slot.visibility",
+  LAN_SIGNAL: "session.lanSignal",
   SURFACE_OPEN: "surface.open",
   SURFACE_CLOSE: "surface.close",
   SURFACE_RELAUNCH: "surface.relaunch",
@@ -338,6 +340,8 @@ export interface SessionTerminateMessage {
 }
 
 export type ControlMessage =
+  | { cmd: typeof NC_CMD.SLOT_VISIBILITY; stageId: StageId; visible: boolean; policy: "light" | "deep" }
+  | { cmd: typeof NC_CMD.LAN_SIGNAL; signal?: Extract<SignalingMessage, { type: "command" | "offer" | "answer" | "candidate" }> }
   | InputPointerMessage
   | InputKeyMessage
   | InputTextMessage

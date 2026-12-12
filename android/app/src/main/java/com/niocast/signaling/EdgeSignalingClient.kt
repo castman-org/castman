@@ -43,9 +43,8 @@ interface SignalingListener {
  */
 class EdgeSignalingClient(private val listener: SignalingListener) {
 
-    // Dedicated WebSocket client: RFC 6455 ping every 15s detects half-open links quickly.
+    // Application ping/pong lets a live socket change cadence without rejoining the room.
     private val wsHttp = OkHttpClient.Builder()
-        .pingInterval(15, TimeUnit.SECONDS)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
@@ -89,6 +88,42 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         Thread(r, "signaling-reconnect").apply { isDaemon = true }
     }
     private var reconnectTask: ScheduledFuture<*>? = null
+
+    @Volatile var lanActive = false
+    @Volatile private var offline = false
+    @Volatile private var pendingPing: Long? = null
+    private var heartbeat: ScheduledFuture<*>? = null
+
+    @Synchronized
+    private fun schedulePing(ws: WebSocket, gen: Long) {
+        if (wsGen.get() != gen || !connected) return
+        heartbeat?.cancel(false)
+        heartbeat = reconnectExecutor.schedule({
+            if (wsGen.get() != gen || !connected) return@schedule
+            val ts = System.currentTimeMillis()
+            pendingPing = ts
+            if (!ws.send(JSONObject().put("type", "ping").put("ts", ts).toString())) {
+                ws.cancel()
+                return@schedule
+            }
+            reconnectExecutor.schedule({
+                if (wsGen.get() == gen && pendingPing == ts) ws.cancel()
+            }, 12L, TimeUnit.SECONDS)
+            schedulePing(ws, gen)
+        }, if (lanActive) 45L else 15L, TimeUnit.SECONDS)
+    }
+
+    @Synchronized
+    fun setOffline(value: Boolean) {
+        val wasOffline = offline
+        offline = value
+        if (value) {
+            reconnectTask?.cancel(false)
+        } else if (wasOffline && shouldReconnect && !connected && webSocket == null) {
+            reconnectAttempt = 0
+            openWebSocket()
+        }
+    }
 
     fun isConnected(): Boolean = connected
 
@@ -167,6 +202,7 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         }
     }
 
+    @Synchronized
     fun connect(
         baseUrl: String,
         roomId: String,
@@ -182,7 +218,7 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         this.currentPairEpoch = pairEpoch.coerceAtLeast(0)
         this.shouldReconnect = true
         this.reconnectAttempt = 0
-        openWebSocket()
+        if (!offline) openWebSocket()
     }
 
     private fun openWebSocket() {
@@ -214,6 +250,8 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
                 if (wsGen.get() != gen) return
                 connected = true
                 reconnectAttempt = 0
+                pendingPing = null
+                schedulePing(ws, gen)
                 listener.onSignalingConnected(currentRoomId)
             }
 
@@ -268,6 +306,7 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
                             msg.optJSONObject("payload"),
                             msg.optString("negotiationId").ifEmpty { null },
                         )
+                        "pong" -> if (msg.optLong("ts") == pendingPing) pendingPing = null
                         "ping" -> sendJson(
                             JSONObject().apply {
                                 put("type", "pong")
@@ -317,14 +356,16 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         })
     }
 
+    @Synchronized
     private fun scheduleReconnect() {
+        if (offline || !shouldReconnect) return
         reconnectTask?.cancel(false)
-        val delaysSec = longArrayOf(1L, 2L, 4L, 8L)
+        val delaysSec = longArrayOf(1L, 2L, 4L, 8L, 30L, 60L)
         val delaySec = delaysSec[minOf(reconnectAttempt, delaysSec.lastIndex)]
         reconnectAttempt++
         reconnectTask = reconnectExecutor.schedule({
-            if (shouldReconnect) {
-                openWebSocket()
+            synchronized(this) {
+                if (shouldReconnect && !offline && webSocket == null) openWebSocket()
             }
         }, delaySec, TimeUnit.SECONDS)
     }
@@ -375,7 +416,10 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         )
     }
 
+    @Synchronized
     fun disconnect() {
+        heartbeat?.cancel(false)
+        pendingPing = null
         shouldReconnect = false
         connected = false
         reconnectAttempt = 0

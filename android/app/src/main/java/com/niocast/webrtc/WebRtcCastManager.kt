@@ -5,6 +5,7 @@ import android.util.Log
 import com.niocast.network.DiagnosticLogStore
 import com.niocast.network.HotspotNetworkGuard
 import com.niocast.network.NetworkMismatchDiagnosis
+import com.niocast.protocol.NcCmd
 import com.niocast.protocol.DataChannels
 import com.niocast.protocol.NioCastProtocol
 import com.niocast.protocol.VideoFlags
@@ -91,7 +92,7 @@ class WebRtcCastManager(
 
     private val sessionGen = AtomicLong(0)
     private val candidateLock = Any()
-    private class OfferAttempt(val id: String?) {
+    private class OfferAttempt(val id: String?, var local: Boolean = false) {
         var offerSent = false
         var answerReceived = false
         var failed = false
@@ -198,7 +199,7 @@ class WebRtcCastManager(
 
     fun hasNegotiation(id: String): Boolean = negotiation?.id == id
 
-    fun startOffer(iceRestart: Boolean = false, negotiationId: String? = null) {
+    fun startOffer(iceRestart: Boolean = false, negotiationId: String? = null, local: Boolean = false) {
         ensureFactory()
         val attempt = OfferAttempt(negotiationId)
         val current = peerConnection
@@ -221,6 +222,7 @@ class WebRtcCastManager(
         localUdpCandidateCount.set(0)
 
         if (iceRestart && current != null && current.signalingState() == PeerConnection.SignalingState.STABLE) {
+            attempt.local = local
             synchronized(candidateLock) {
                 negotiation = attempt
                 remoteDescriptionSet = false
@@ -729,6 +731,7 @@ class WebRtcCastManager(
             videoChannels[0]?.state() != DataChannel.State.OPEN ||
             currentDisplayState() != "CONNECTED"
         ) return false
+        if (!hasEverConnected) sendControlJson(JSONObject().put("cmd", NcCmd.LAN_SIGNAL))
         hasEverConnected = true
         cancelLanConnectWatchdog()
         cancelFailureWatchdog()
@@ -930,10 +933,20 @@ class WebRtcCastManager(
         }
     }
 
+    private fun sendLanSignal(attempt: OfferAttempt, signal: JSONObject): Boolean =
+        attempt.local && sendControlJson(
+            JSONObject().put("cmd", NcCmd.LAN_SIGNAL)
+                .put("signal", signal.put("negotiationId", attempt.id)),
+        )
+
     private fun sendLocalCandidate(candidate: IceCandidate, attempt: OfferAttempt) {
         val ufrag = CANDIDATE_UFRAG.find(candidate.sdp)?.groupValues?.get(1)
         if (ufrag != null && attempt.localIceUfrags.isNotEmpty() && ufrag !in attempt.localIceUfrags) return
-        signaling.sendCandidate(candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex, attempt.id)
+        if (!sendLanSignal(attempt, JSONObject().put("type", "candidate")
+                .put("candidate", candidate.sdp).put("sdpMid", candidate.sdpMid)
+                .put("sdpMLineIndex", candidate.sdpMLineIndex))) {
+            signaling.sendCandidate(candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex, attempt.id)
+        }
     }
 
     private fun failNegotiation(attempt: OfferAttempt, detail: String) {
@@ -962,7 +975,8 @@ class WebRtcCastManager(
                         val sent = synchronized(candidateLock) {
                             if (sessionGen.get() != gen || negotiation !== attempt || attempt.failed) return
                             attempt.localIceUfrags = SDP_ICE_UFRAG.findAll(offer).map { it.groupValues[1] }.toSet()
-                            signaling.sendOffer(offer, attempt.id).also { accepted ->
+                            (sendLanSignal(attempt, JSONObject().put("type", "offer").put("sdp", offer)) ||
+                                signaling.sendOffer(offer, attempt.id)).also { accepted ->
                                 if (accepted) {
                                     attempt.offerSent = true
                                     attempt.localCandidates.forEach { sendLocalCandidate(it, attempt) }

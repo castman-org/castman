@@ -990,13 +990,12 @@ object HiddenApi {
      * Queries the requested screen orientation of the foreground activity on [displayId] (> 0).
      * Returns `true` for explicit landscape, `false` for explicit portrait, or `null` if unspecified.
      */
-    fun queryTopActivityRequestedLandscape(displayId: Int): Boolean? {
-        if (displayId <= 0) return null
+    fun windowDisplaySnapshot(): String? {
         return runCatching {
             val proc = Runtime.getRuntime().exec(arrayOf("dumpsys", "window", "displays"))
             val out = proc.inputStream.bufferedReader().readText()
             proc.waitFor()
-            parseRequestedLandscapeFromDumpsys(out, displayId)
+            out
         }.getOrNull()
     }
 

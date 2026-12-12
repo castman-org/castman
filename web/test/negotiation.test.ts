@@ -335,3 +335,34 @@ test("NIO UDP pre-roll and fast ICE re-roll limits match widened budget and stop
   assert.equal(h.mismatches.length, 1);
   assert.equal(h.timers.size, 0);
 });
+
+test("live ICE restart prefers negotiated LAN signaling and falls back with a fresh ID", async (t) => {
+  const h = setup(t);
+  const id = h.start();
+  await h.manager.handleSignal({ ...offer, negotiationId: id });
+  const peer = h.peers[0];
+  peer.iceConnectionState = "connected";
+  peer.oniceconnectionstatechange?.();
+  const local: string[] = [];
+  const channel = {
+    label: "nc.control", readyState: "open",
+    send: (raw: string) => local.push(raw),
+    onmessage: (_event: { data: string }) => {},
+  };
+  peer.ondatachannel?.({ channel });
+  peer.ondatachannel?.({ channel: { label: "nc.video.0", readyState: "open" } });
+  channel.onmessage({ data: JSON.stringify({ cmd: "session.lanSignal" }) });
+  const before = h.sent.length;
+  assert.equal(h.manager.requestNegotiation(true), true);
+  assert.equal(h.sent.length, before);
+  const request = JSON.parse(local.at(-1)!).signal;
+  assert.equal(request.cmdType, "session.negotiate");
+  assert.equal(request.payload.iceRestart, true);
+  const timeout = [...h.timers.values()].find((timer) => timer.delay === 2500);
+  assert.ok(timeout);
+  timeout.callback();
+  const fallback = h.sent.at(-1);
+  assert.ok(fallback?.type === "command" && fallback.cmdType === "session.negotiate");
+  assert.notEqual(fallback.negotiationId, request.negotiationId);
+  assert.equal(fallback.payload?.iceRestart, false);
+});

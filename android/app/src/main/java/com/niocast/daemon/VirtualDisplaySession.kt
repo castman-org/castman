@@ -217,14 +217,14 @@ class VirtualDisplaySession(
                 // a null Surface (which would transition Display.STATE_OFF -> STATE_ON and trigger
                 // hot-start splash ads in active apps).
                 val (newCodec, newSurface) = swapEncoderKeepingDisplayOn(
-                    hasVirtualDisplay = vd != null,
+                    hasVirtualDisplay = vd != null && !detached,
                     acquirePlaceholder = { createPlaceholderReader() },
                     setDisplaySurface = { reader -> runCatching { vd?.setSurface(reader?.surface) } },
                     releaseOldEncoder = { detach -> stopAndReleaseEncoderLocked(detachVirtualDisplay = detach) },
                     createNewEncoder = { createAndStartEncoder(alignedW, alignedH) },
                     attachNewSurface = { (_, replacementSurface) ->
                         if (vd != null) {
-                            vd.setSurface(replacementSurface)
+                            vd.setSurface(if (detached) null else replacementSurface)
                         }
                     },
                     releasePlaceholder = { reader -> runCatching { reader.close() } },
@@ -336,14 +336,14 @@ class VirtualDisplaySession(
 
             return try {
                 val (newCodec, newSurface) = swapEncoderKeepingDisplayOn(
-                    hasVirtualDisplay = vd != null,
+                    hasVirtualDisplay = vd != null && !detached,
                     acquirePlaceholder = { createPlaceholderReader() },
                     setDisplaySurface = { reader -> runCatching { vd?.setSurface(reader?.surface) } },
                     releaseOldEncoder = { detach -> stopAndReleaseEncoderLocked(detachVirtualDisplay = detach) },
                     createNewEncoder = { createAndStartEncoder(actualWidth, actualHeight) },
                     attachNewSurface = { (_, replacementSurface) ->
                         if (vd != null) {
-                            vd.setSurface(replacementSurface)
+                            vd.setSurface(if (detached) null else replacementSurface)
                         }
                     },
                     releasePlaceholder = { reader -> runCatching { reader.close() } },
@@ -375,7 +375,44 @@ class VirtualDisplaySession(
         }
     }
 
+    @Volatile var hidden = false
+        private set
+    private var detached = false
+    fun isDeeplySuspended() = detached
+
+    fun setVisibility(visible: Boolean, deep: Boolean) = synchronized(resizeLock) {
+        if (visible == !hidden) return@synchronized
+        Log.i(TAG, "[$stageId] visibility=$visible deep=$deep")
+        if (!visible) {
+            hidden = true
+            detached = deep && virtualDisplay != null &&
+                runCatching { virtualDisplay!!.setSurface(null) }.isSuccess
+            suspendEncoder(true)
+        } else {
+            if (detached) {
+                runCatching { virtualDisplay?.setSurface(inputSurface) }.onFailure {
+                    Log.w(TAG, "[$stageId] failed to restore surface", it)
+                    detached = false
+                    reconfigureEncoder()
+                }
+            }
+            detached = false
+            hidden = false
+            suspendEncoder(false)
+            requestKeyFrame()
+        }
+    }
+
+    private fun suspendEncoder(suspendInput: Boolean) {
+        runCatching {
+            codec?.setParameters(android.os.Bundle().apply {
+                putInt(MediaCodec.PARAMETER_KEY_SUSPEND, if (suspendInput) 1 else 0)
+            })
+        }.onFailure { Log.w(TAG, "[$stageId] encoder suspend=$suspendInput failed", it) }
+    }
+
     fun requestKeyFrame() {
+        if (hidden) return
         val mc = codec ?: return
         try {
             val params = Bundle().apply {
@@ -589,6 +626,7 @@ class VirtualDisplaySession(
     }
 
     private fun startDrainThread(mc: MediaCodec) {
+        if (hidden) suspendEncoder(true)
         val flag = AtomicBoolean(true)
         drainRunning = flag
         encoderThread = Thread({ drainLoop(mc, flag) }, "enc-$stageId").apply {
@@ -614,7 +652,7 @@ class VirtualDisplaySession(
         val info = MediaCodec.BufferInfo()
         while (running.get() && loopFlag.get()) {
             try {
-                val outIdx = mc.dequeueOutputBuffer(info, DEQUEUE_TIMEOUT_US)
+                val outIdx = mc.dequeueOutputBuffer(info, if (hidden) 100_000L else DEQUEUE_TIMEOUT_US)
                 if (outIdx >= 0) {
                     val buf = mc.getOutputBuffer(outIdx)
                     if (buf != null && info.size > 0) {
@@ -644,7 +682,7 @@ class VirtualDisplaySession(
                         }
                         encodedBytesCounter.addAndGet(payload.size.toLong())
 
-                        onEncodedFrame(slotIndex, payload, info.presentationTimeUs, frameFlags)
+                        if (!hidden) onEncodedFrame(slotIndex, payload, info.presentationTimeUs, frameFlags)
                     }
                     mc.releaseOutputBuffer(outIdx, false)
                 }
@@ -669,7 +707,7 @@ class VirtualDisplaySession(
         const val FPS_RECONFIG_HYSTERESIS_MS = 8_000L
         const val FPS_RECONFIG_DELTA_THRESHOLD = 10
         private const val I_FRAME_INTERVAL_SEC = 3
-        private const val REPEAT_FRAME_AFTER_US = 200_000
+        private const val REPEAT_FRAME_AFTER_US = 750_000
         private const val DEQUEUE_TIMEOUT_US = 10_000L
         private const val MAX_LOGICAL_EDGE = 3600.0
 

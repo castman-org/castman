@@ -477,21 +477,45 @@ object DisplayHostDaemon {
         // explicitly requested via NcCmd.AUDIO_OUTPUT { route: "car" }.
 
         val lastTelemetryMs = AtomicLong(SystemClock.elapsedRealtime())
-        val orientationCheckTick = AtomicLong(0L)
+        // The daemon's main looper is prepared but does not loop. Deliver callbacks on a
+        // dedicated handler and coalesce display changes before querying activity requests.
+        val orientationDirty = AtomicBoolean(false)
+        val displayThread = android.os.HandlerThread("display-events").apply { start() }
+        val listener = object : android.hardware.display.DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = onDisplayChanged(displayId)
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (sessions.values.any { it.displayId == displayId }) orientationDirty.set(true)
+            }
+        }
+        val manager = runCatching {
+            HiddenApi.getShellContext()?.getSystemService(android.hardware.display.DisplayManager::class.java)
+                ?.also { it.registerDisplayListener(listener, android.os.Handler(displayThread.looper)) }
+        }.getOrNull()
+        var lastOrientationMs = 0L
+        var previouslyActive = false
         val telemetryTask: ScheduledFuture<*> = telemetryExecutor.scheduleAtFixedRate({
             if (!clientAlive.get()) return@scheduleAtFixedRate
             try {
                 val now = SystemClock.elapsedRealtime()
+                val active = sessions.values.any { !it.hidden }
+                if (!active && !previouslyActive && now - lastTelemetryMs.get() < 4_900L) {
+                    return@scheduleAtFixedRate
+                }
                 val elapsed = (now - lastTelemetryMs.getAndSet(now)).coerceAtLeast(100L)
                 val payload = buildDaemonTelemetryJson(elapsed, scheduler, audioCapture)
                 scheduler.enqueueControlOrTelemetry(
                     LoopbackStreamType.DAEMON_TELEMETRY,
                     payload.toString().toByteArray(Charsets.UTF_8),
                 )
-                val tick = orientationCheckTick.incrementAndGet()
-                if (tick % 2L == 0L) {
+                // Fixed rotation can suppress display events for app orientation requests.
+                // Keep one shared, low-rate fallback even on devices with a working listener.
+                if (active && (orientationDirty.getAndSet(false) || !previouslyActive ||
+                        now - lastOrientationMs >= 10_000L)) {
+                    lastOrientationMs = now
                     checkVirtualDisplayOrientations(scheduler)
                 }
+                previouslyActive = active
             } catch (t: Throwable) {
                 Log.w(TAG, "telemetry emit failed: ${t.message}")
             }
@@ -518,6 +542,8 @@ object DisplayHostDaemon {
         } finally {
             clientAlive.set(false)
             telemetryTask.cancel(false)
+            runCatching { manager?.unregisterDisplayListener(listener) }
+            displayThread.quitSafely()
             audioCapture.stop()
             scheduler.close()
             writerThread.interrupt()
@@ -547,6 +573,7 @@ object DisplayHostDaemon {
             slotsArr.put(
                 JSONObject().apply {
                     put("slot", slotIdx)
+                    put("active", session != null && !session.hidden)
                     put("encodeFps", ((enc?.encodeFps ?: 0.0) * 10.0).roundToInt() / 10.0)
                     put("encodeBitrateBps", enc?.encodeBitrateBps ?: 0L)
                     put("daemonDrops", scheduler.snapshotVideoDrops(slotIdx))
@@ -583,6 +610,13 @@ object DisplayHostDaemon {
                     Log.i(TAG, "Audio output -> car/web (starting REMOTE_SUBMIX)")
                     audioCapture.start()
                 }
+            }
+            NcCmd.SLOT_VISIBILITY -> {
+                val stage = cmd.optString("stageId")
+                val visible = cmd.optBoolean("visible", true)
+                val session = sessions[stage] ?: return
+                session.setVisibility(visible, cmd.optString("policy") == "deep")
+                if (!visible) scheduler.resetSlotState(session.slotIndex)
             }
             NcCmd.SURFACE_OPEN -> {
                 val stageId = cmd.optString("stageId", "stage-0")
@@ -829,16 +863,20 @@ object DisplayHostDaemon {
         )
         sessions[stageId] = session
         session.start()
+        if (old?.hidden == true && old.packageName == pkg) {
+            session.setVisibility(false, old.isDeeplySuspended())
+        }
         invalidateDisplaySizeCache(session.displayId)
     }
 
     private fun checkVirtualDisplayOrientations(scheduler: DaemonOutboundScheduler) {
-        if (sessions.isEmpty()) return
+        val snapshot by lazy { HiddenApi.windowDisplaySnapshot() }
         for ((stageId, session) in sessions) {
+            if (session.hidden) continue
             if (session.packageName == NioCastProtocol.HOME_SCREEN_TARGET) continue
             val dId = session.displayId
             if (dId <= 0) continue
-            val requestedLandscape = HiddenApi.queryTopActivityRequestedLandscape(dId) ?: continue
+            val requestedLandscape = HiddenApi.parseRequestedLandscapeFromDumpsys(snapshot ?: return, dId) ?: continue
             val (w, h) = session.getResolution()
             val changedTo = orientationTracker.recordAndDetectChange(
                 stageId = stageId,

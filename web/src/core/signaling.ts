@@ -511,7 +511,7 @@ export class SignalingClient {
         ev.code !== WS_CLOSE_CODE.PAIRING_REVOKED &&
         !isFatalRoomCloseCode(ev.code)
       ) {
-        const delays = [1000, 2500, 5000, 8000];
+        const delays = [1000, 2500, 5000, 8000, 30000, 60000];
         const delayMs =
           delays[Math.min(this.reconnectAttempt, delays.length - 1)];
         this.reconnectAttempt++;
@@ -520,6 +520,14 @@ export class SignalingClient {
         }, delayMs);
       }
     };
+  }
+
+  private lanActive = false;
+
+  setLanActive(active: boolean): void {
+    if (active === this.lanActive) return;
+    this.lanActive = active;
+    if (this.isConnected()) this.startHeartbeat();
   }
 
   private startHeartbeat(): void {
@@ -540,7 +548,7 @@ export class SignalingClient {
           }
         }, WS_PONG_TIMEOUT_MS);
       }
-    }, WS_HEARTBEAT_INTERVAL_MS);
+    }, this.lanActive ? 45_000 : WS_HEARTBEAT_INTERVAL_MS);
   }
 
   private clearConnectTimeout(): void {

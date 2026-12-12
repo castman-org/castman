@@ -47,7 +47,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -150,10 +150,10 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
     val updateManager = remember { AppUpdateManager.getInstance(context) }
     val scope = rememberCoroutineScope()
 
-    val serviceState by NioCastSessionService.state.collectAsState()
-    val pairingState by WirelessPairingService.state.collectAsState()
-    val updateState by updateManager.state.collectAsState()
-    val autoCheckEnabled by updateManager.autoCheckEnabled.collectAsState()
+    val serviceState by NioCastSessionService.state.collectAsStateWithLifecycle()
+    val pairingState by WirelessPairingService.state.collectAsStateWithLifecycle()
+    val updateState by updateManager.state.collectAsStateWithLifecycle()
+    val autoCheckEnabled by updateManager.autoCheckEnabled.collectAsStateWithLifecycle()
 
     var routeStack by remember { mutableStateOf(listOf<NavRoute>(NavRoute.Home)) }
     val currentRoute = routeStack.lastOrNull() ?: NavRoute.Home
@@ -1127,6 +1127,12 @@ private fun HomeCockpitScreen(
                                     color = semantic.dangerText,
                                 )
                             }
+
+                            Text(
+                                text = "可退回桌面或按手机电源键锁屏省电",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
 
                             // Segmented Pill Audio Route Switch
                             Surface(

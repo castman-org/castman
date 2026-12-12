@@ -41,7 +41,7 @@ import {
 } from "./core/connectionPolicy.ts";
 import { DisplaySlot } from "./core/displaySlot.ts";
 import { AppIconCache } from "./core/iconCache.ts";
-import { SteeringWheelMediaController } from "./core/mediaKey.ts";
+import { isCinemaApp, SteeringWheelMediaController } from "./core/mediaKey.ts";
 import {
   buildNotificationDismissCommand,
   createNotificationItemElement,
@@ -648,8 +648,32 @@ function setImmersiveMode(enabled: boolean): void {
   }
 }
 
+const sentVisibility = new Map<DisplaySlot, string>();
+function syncSlotVisibility(): void {
+  if (document.hidden || carView !== "stage") webrtc.cancelFirstFrameWatchdog();
+  const full = slots.find((s) => s.isPlaying && s.isFullscreen);
+  for (const slot of slots) {
+    if (!slot.isPlaying) {
+      sentVisibility.delete(slot);
+      continue;
+    }
+    const visible = !document.hidden && carView === "stage" && (!full || full === slot);
+    const key = slot.packageName + ":" + visible;
+    if (sentVisibility.get(slot) === key) continue;
+    if (webrtc.sendControl({
+      cmd: NC_CMD.SLOT_VISIBILITY,
+      stageId: slot.stageId,
+      visible,
+      policy: isCinemaApp(slot.packageName) ? "deep" : "light",
+    })) sentVisibility.set(slot, key);
+  }
+}
+
+document.addEventListener("visibilitychange", syncSlotVisibility);
+
 function setCarView(next: "launcher" | "stage"): void {
   carView = next;
+  syncSlotVisibility();
   if (carView === "launcher" && immersiveMode) {
     immersiveMode = false;
     document.documentElement.setAttribute("data-immersive", "false");
@@ -868,6 +892,7 @@ const webrtc = new WebRtcManager(signaling, {
   onChannelsReady: () => {
     clearConnectionUiState();
     diagMismatchAlert.style.display = "none";
+    sentVisibility.clear();
     enterCastView();
     refreshActiveCastIndicator();
     webrtc.sendControl({ cmd: NC_CMD.APPS_LIST_REQ });
@@ -1154,6 +1179,8 @@ function initDisplaySlots(): void {
 }
 
 function relayoutSlots(): void {
+  // surface.open is sent after synchronous layout measurements.
+  queueMicrotask(syncSlotVisibility);
   for (const s of slots) {
     if (!s.isPlaying) {
       s.rootEl.style.display = "none";
@@ -3736,7 +3763,7 @@ function bindUI(): void {
   $<HTMLButtonElement>("btn-ice-restart").addEventListener("click", () => {
     clearConnectionUiState();
     diagMismatchAlert.style.display = "none";
-    if (webrtc.requestNegotiation(false)) {
+    if (webrtc.requestNegotiation(true)) {
       showToast("已触发热点 LAN 重新协商", "info");
     }
   });

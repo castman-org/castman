@@ -182,6 +182,18 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         }
     }
 
+    private val connectivity by lazy { getSystemService(android.net.ConnectivityManager::class.java) }
+    private val defaultNetwork = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) {
+            signaling.setOffline(false)
+            networkGuard.refresh()
+        }
+        override fun onLost(network: android.net.Network) {
+            signaling.setOffline(connectivity?.activeNetwork == null)
+            networkGuard.refresh()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
@@ -190,6 +202,10 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         appCatalog = AppCatalogManager(this)
         networkGuard = HotspotNetworkGuard(this)
         signaling = EdgeSignalingClient(this)
+        runCatching {
+            connectivity?.registerDefaultNetworkCallback(defaultNetwork)
+            signaling.setOffline(connectivity?.activeNetwork == null)
+        }.onFailure { Log.w(TAG, "Default network monitoring unavailable", it) }
         webrtc = WebRtcCastManager(this, signaling, networkGuard, this)
         ensureNotificationChannel()
         registerThermalListener()
@@ -347,6 +363,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     override fun onDestroy() {
         if (activeInstance === this) activeInstance = null
         CastNotificationListenerService.removeObserver(notificationObserver)
+        runCatching { connectivity?.unregisterNetworkCallback(defaultNetwork) }
         unregisterThermalListener()
         stopAllInternal(notifyRemote = !stopping)
         webrtc.shutdown()
@@ -811,7 +828,16 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         } catch (t: Throwable) {
             Log.w(TAG, "wakeLock acquire failed: ${t.message}")
         }
+        activateMediaSession()
+    }
+
+    @Synchronized
+    private fun updateWifiLock(active: Boolean) {
         try {
+            if (!active || !_state.value.casting || stopping) {
+                if (wifiLock?.isHeld == true) wifiLock?.release()
+                return
+            }
             if (wifiLock == null) {
                 val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
                 val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -828,6 +854,9 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         } catch (t: Throwable) {
             Log.w(TAG, "wifiLock acquire failed: ${t.message}")
         }
+    }
+
+    private fun activateMediaSession() {
         try {
             if (mediaSession == null) {
                 mediaSession = MediaSession(this, "NioCastSession").apply {
@@ -844,7 +873,9 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         }
     }
 
+    @Synchronized
     private fun releaseKeepAliveLocks() {
+        signaling.lanActive = false
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
         runCatching {
@@ -1133,6 +1164,10 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     override fun onCommandMessage(cmdType: String, payload: JSONObject?, negotiationId: String?) {
+        handleSessionCommand(cmdType, payload, negotiationId, local = false)
+    }
+
+    private fun handleSessionCommand(cmdType: String, payload: JSONObject?, negotiationId: String?, local: Boolean) {
         when (cmdType) {
             "device.probe" -> publishReadiness()
             "session.negotiate" -> scope.launch(sessionCommands) {
@@ -1140,7 +1175,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 if (negotiationId != null && webrtc.hasNegotiation(negotiationId)) return@launch
                 clearPendingCastRequest()
                 val iceRestart = payload?.optBoolean("iceRestart", false) == true
-                DiagnosticLogStore.info("SIG", "recv session.negotiate", mapOf("negId" to (negotiationId?.take(8) ?: "-"), "iceRestart" to iceRestart))
+                DiagnosticLogStore.info("SIG", "recv session.negotiate", mapOf("negId" to (negotiationId?.take(8) ?: "-"), "iceRestart" to iceRestart, "local" to local))
                 networkGuard.acquireWifiHold()
                 acquireKeepAliveLocks()
                 val wifi = networkGuard.refresh()
@@ -1173,7 +1208,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                     signaling.sendCommand("session.unavailable", JSONObject().put("detail", detail), negotiationId)
                     return@launch
                 }
-                webrtc.startOffer(iceRestart, negotiationId)
+                webrtc.startOffer(iceRestart, negotiationId, local)
             }
             "network.mismatch" -> scope.launch(sessionCommands) {
                 if (stopping || webrtc.isDataPlaneActive()) return@launch
@@ -1222,6 +1257,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     // --- WebRtcCastListener ---
 
     override fun onConnectionState(state: String) {
+        signaling.lanActive = state == "CONNECTED"
         clearPendingCastRequest()
         val isCastingNow = webrtc.isDataPlaneActive() || state == "CONNECTED" || state == "CONNECTING"
         _state.update {
@@ -1292,6 +1328,17 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     override fun onControlMessage(json: JSONObject) {
         when (json.optString("cmd")) {
+            NcCmd.LAN_SIGNAL -> {
+                val signal = json.optJSONObject("signal") ?: return
+                val id = signal.optString("negotiationId").takeIf { it.isNotBlank() } ?: return
+                when (val type = signal.optString("type")) {
+                    "command" -> if (signal.optString("cmdType") == "session.negotiate" &&
+                        signal.optJSONObject("payload")?.optBoolean("iceRestart") == true) {
+                        handleSessionCommand("session.negotiate", signal.optJSONObject("payload"), id, local = true)
+                    }
+                    "answer", "candidate" -> if (webrtc.hasNegotiation(id)) onSignalMessage(type, signal)
+                }
+            }
             NcCmd.APPS_LIST_REQ -> scope.launch {
                 val resp = JSONObject().apply {
                     put("cmd", NcCmd.APPS_LIST_RES)
@@ -1456,7 +1503,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         try {
             val daemonJson = JSONObject(String(daemonPayload, Charsets.UTF_8))
             val dcStats = webrtc.collectChannelStats()
-            val wifi = networkGuard.refresh()
+            val wifi = networkGuard.snapshot.value
 
             val inSlots = daemonJson.optJSONArray("slots") ?: JSONArray()
             val outSlots = JSONArray()
@@ -1469,7 +1516,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 val slotIdx = s.optInt("slot", i).coerceIn(0, 2)
                 val encFps = s.optDouble("encodeFps", 0.0)
                 val encBps = s.optLong("encodeBitrateBps", 0L)
-                if (encFps > 0.0 || encBps > 0L) {
+                if (s.optBoolean("active", encFps > 0.0 || encBps > 0L)) {
                     activeSlots++
                     if (encFps > peakFps) peakFps = encFps
                     totalBps += encBps
@@ -1486,6 +1533,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 )
             }
 
+            updateWifiLock(activeSlots > 0)
             _state.update {
                 it.copy(
                     liveMetrics = it.liveMetrics.copy(

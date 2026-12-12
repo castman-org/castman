@@ -79,6 +79,8 @@ object NcCmd {
     const val APPS_LIST_RES = "apps.list.res"
     const val APPS_ICON_REQ = "apps.icon.req"
     const val APPS_ICON_RES = "apps.icon.res"
+    const val SLOT_VISIBILITY = "slot.visibility"
+    const val LAN_SIGNAL = "session.lanSignal"
     const val SURFACE_OPEN = "surface.open"
     const val SURFACE_CLOSE = "surface.close"
     const val SURFACE_RELAUNCH = "surface.relaunch"
