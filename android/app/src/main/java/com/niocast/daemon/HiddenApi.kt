@@ -568,6 +568,7 @@ object HiddenApi {
         }
     }
 
+    @android.annotation.SuppressLint("BlockedPrivateApi", "DiscouragedPrivateApi")
     private fun loadNativeLibraryIntoClass(clazz: Class<*>, libName: String) {
         val runtime = Runtime.getRuntime()
         val rtClass = Runtime::class.java
