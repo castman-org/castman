@@ -79,7 +79,7 @@ class HiddenApiFlagsTest {
         val cmd = HiddenApi.buildLaunchAppShellCommand(
             packageName = "com.autonavi.minimap",
             displayId = 42,
-            forceFullscreenWindowingMode = true,
+            windowingMode = HiddenApi.resolveTargetWindowingMode("com.autonavi.minimap", sdkInt = 34),
         )
 
         assertTrue(cmd.contains("am display move-stack \"\$TASK_ID\" 42"))
@@ -96,7 +96,7 @@ class HiddenApiFlagsTest {
         val cmd = HiddenApi.buildLaunchAppShellCommand(
             packageName = "com.autonavi.minimap",
             displayId = 42,
-            forceFullscreenWindowingMode = false,
+            windowingMode = HiddenApi.resolveTargetWindowingMode("com.autonavi.minimap", sdkInt = 27),
         )
 
         assertTrue(cmd.contains("am start --display 42 -f 0x10000000 "))
@@ -104,17 +104,37 @@ class HiddenApiFlagsTest {
     }
 
     @Test
-    fun wechatLaunchUsesClearTaskToAvoidStaleDisplayZeroInsets() {
+    fun wechatUsesMultiWindowModeOnAndroid11PlusWithoutClearingTask() {
+        assertEquals(
+            HiddenApi.WINDOWING_MODE_MULTI_WINDOW,
+            HiddenApi.resolveTargetWindowingMode("com.tencent.mm", sdkInt = 34),
+        )
+        assertEquals(
+            HiddenApi.WINDOWING_MODE_MULTI_WINDOW,
+            HiddenApi.resolveTargetWindowingMode("com.tencent.mm", sdkInt = 30),
+        )
+        assertEquals(
+            HiddenApi.WINDOWING_MODE_FULLSCREEN,
+            HiddenApi.resolveTargetWindowingMode("com.tencent.mm", sdkInt = 29),
+        )
+        assertNull(HiddenApi.resolveTargetWindowingMode("com.tencent.mm", sdkInt = 27))
+        assertEquals(
+            HiddenApi.WINDOWING_MODE_FULLSCREEN,
+            HiddenApi.resolveTargetWindowingMode("com.autonavi.minimap", sdkInt = 34),
+        )
+
         val cmd = HiddenApi.buildLaunchAppShellCommand(
             packageName = "com.tencent.mm",
             displayId = 42,
-            forceFullscreenWindowingMode = true,
+            windowingMode = HiddenApi.resolveTargetWindowingMode("com.tencent.mm", sdkInt = 34),
+            skipLegacyStackMove = true,
         )
 
-        assertTrue(cmd.contains("am display move-stack \"\$TASK_ID\" 42"))
+        assertFalse(cmd.contains("am display move-stack"))
+        assertFalse(cmd.contains("0x10008000"))
         assertTrue(
             cmd.contains(
-                "am start --display 42 --windowingMode 1 -f 0x10008000 " +
+                "am start --display 42 --windowingMode 6 -f 0x10000000 " +
                     "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\"",
             ),
         )
@@ -160,7 +180,7 @@ class HiddenApiFlagsTest {
         val cmd = HiddenApi.buildLaunchAppShellCommand(
             packageName = "com.ss.android.ugc.aweme",
             displayId = 42,
-            forceFullscreenWindowingMode = true,
+            windowingMode = HiddenApi.WINDOWING_MODE_FULLSCREEN,
             skipLegacyStackMove = true,
         )
 

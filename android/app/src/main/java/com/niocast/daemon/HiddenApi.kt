@@ -37,18 +37,19 @@ object HiddenApi {
 
     internal const val DISPLAY_IME_POLICY_LOCAL = 0
     internal const val WINDOWING_MODE_FULLSCREEN = 1
+    internal const val WINDOWING_MODE_MULTI_WINDOW = 6
 
     private const val FLAG_ACTIVITY_NEW_TASK = "0x10000000"
-    private const val FLAG_ACTIVITY_NEW_AND_CLEAR_TASK = "0x10008000"
 
     /**
-     * Apps whose root Activity handles display/config changes in-place without recreating, leaving
-     * stale Display-0 status-bar insets when moved onto a virtual display via `move-stack`
-     * (e.g. WeChat `LauncherUI` showing duplicated ActionBar + TaskBar headers).
-     * Passing `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK` recreates the root Activity on
-     * the target virtual display without killing the app process.
+     * Apps whose header layout caches Display-0's `status_bar_height` when `isInMultiWindowMode()`
+     * is false (e.g. WeChat `LauncherUI` stacking its `ActionBar` at `WindowInsets.top = 0` above
+     * its `TaskBarContainer` at cached `~46dp`). Running their virtual display in generic
+     * `WINDOWING_MODE_MULTI_WINDOW` (Android 11+ / API 30+) sets `isInMultiWindowMode() = true`
+     * so both headers align at `0dp` while still filling the display edge-to-edge without any
+     * freeform window caption or shadow.
      */
-    private val RECREATE_ACTIVITY_ON_MOVE_PACKAGES = setOf(
+    private val MULTI_WINDOW_MODE_PACKAGES = setOf(
         "com.tencent.mm",
     )
 
@@ -643,9 +644,16 @@ object HiddenApi {
                     }
                 }
                 // Pin the virtual display to fullscreen (Android 10+) so phones with forced desktop
-                // mode or OEM freeform secondary-display defaults keep casted apps edge-to-edge.
-                if (displayId > 0 && Build.VERSION.SDK_INT >= 29) {
-                    setDisplayWindowingMode(displayId, WINDOWING_MODE_FULLSCREEN)
+                // mode or OEM freeform secondary-display defaults keep casted apps edge-to-edge,
+                // except apps in MULTI_WINDOW_MODE_PACKAGES which use generic multi-window (mode 6)
+                // on Android 11+ to suppress stale Display-0 status-bar header offsets.
+                val targetWindowingMode = resolveTargetWindowingMode(packageName, Build.VERSION.SDK_INT)
+                if (displayId > 0 && targetWindowingMode != null && Build.VERSION.SDK_INT >= 29) {
+                    if (!setDisplayWindowingMode(displayId, targetWindowingMode) &&
+                        targetWindowingMode != WINDOWING_MODE_FULLSCREEN
+                    ) {
+                        setDisplayWindowingMode(displayId, WINDOWING_MODE_FULLSCREEN)
+                    }
                 }
                 val movedViaBinder = if (displayId > 0 && Build.VERSION.SDK_INT >= 29) {
                     moveExistingTaskToDisplay(packageName, displayId)
@@ -658,7 +666,7 @@ object HiddenApi {
                     buildLaunchAppShellCommand(
                         packageName = packageName,
                         displayId = displayId,
-                        forceFullscreenWindowingMode = Build.VERSION.SDK_INT >= 28,
+                        windowingMode = targetWindowingMode,
                         skipLegacyStackMove = movedViaBinder,
                     ),
                 )
@@ -745,26 +753,34 @@ object HiddenApi {
         }
     }
 
+    internal fun resolveTargetWindowingMode(
+        packageName: String,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+    ): Int? {
+        if (sdkInt < 28) return null
+        if (packageName in MULTI_WINDOW_MODE_PACKAGES && sdkInt >= 30) {
+            return WINDOWING_MODE_MULTI_WINDOW
+        }
+        return WINDOWING_MODE_FULLSCREEN
+    }
+
     /**
      * Builds the shell snippet that moves an already-running task onto [displayId] and starts the
      * app's launcher activity there.
      *
-     * `--windowingMode 1` is `WINDOWING_MODE_FULLSCREEN`; `am` only accepts the flag on Android 9+.
-     * Passing it ensures moved/launched tasks stay fullscreen even when the phone defaults
-     * secondary/virtual displays to freeform desktop mode.
+     * `--windowingMode` is only accepted by `am` on Android 9+ (API 28+). Standard apps use `1`
+     * (`WINDOWING_MODE_FULLSCREEN`) so phones defaulting secondary displays to freeform desktop
+     * mode keep casted apps edge-to-edge; [MULTI_WINDOW_MODE_PACKAGES] use `6`
+     * (`WINDOWING_MODE_MULTI_WINDOW`, Android 11+) so `isInMultiWindowMode()` is true without
+     * freeform window captions or bounds shrinkage.
      */
     internal fun buildLaunchAppShellCommand(
         packageName: String,
         displayId: Int,
-        forceFullscreenWindowingMode: Boolean,
+        windowingMode: Int?,
         skipLegacyStackMove: Boolean = false,
     ): String {
-        val windowingModeArg = if (forceFullscreenWindowingMode) "--windowingMode 1 " else ""
-        val launchFlags = if (packageName in RECREATE_ACTIVITY_ON_MOVE_PACKAGES) {
-            FLAG_ACTIVITY_NEW_AND_CLEAR_TASK
-        } else {
-            FLAG_ACTIVITY_NEW_TASK
-        }
+        val windowingModeArg = if (windowingMode != null) "--windowingMode $windowingMode " else ""
         val legacyMovePrefix = if (skipLegacyStackMove) {
             ""
         } else {
@@ -774,7 +790,7 @@ object HiddenApi {
         return legacyMovePrefix +
             "COMP=\$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER $packageName | tail -n 1); " +
             "if [ -n \"\$COMP\" ] && [ \"\$COMP\" != \"No activity found\" ]; then " +
-            "am start --display $displayId ${windowingModeArg}-f $launchFlags -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\"; fi"
+            "am start --display $displayId ${windowingModeArg}-f $FLAG_ACTIVITY_NEW_TASK -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\"; fi"
     }
 
     /**
