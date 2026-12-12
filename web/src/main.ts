@@ -85,6 +85,7 @@ import {
   setupCarFullscreenBanner,
 } from "./core/themeAndEnv.ts";
 import { WebRtcManager, type TransportDiagnostics } from "./core/webrtc.ts";
+import { formatMetricsBadgeText } from "./core/videoDecoder.ts";
 import { webDiagLog } from "./core/diagLog.ts";
 
 const $ = <T extends HTMLElement>(id: string): T =>
@@ -2131,8 +2132,8 @@ function updateDiagnosticsUI(diag: TransportDiagnostics): void {
           ? "热点 LAN (直连)"
           : "热点协商中";
 
-  const shownFps = diag.decodedFps > 0 ? diag.decodedFps : diag.maxFps;
-  metricsBadge.textContent = `${diag.rttMs}ms · ${shownFps}fps`;
+  const hasActiveSlot = slots.some((s) => s.isPlaying);
+  metricsBadge.textContent = formatMetricsBadgeText(diag.rttMs, diag.decodedFps, hasActiveSlot);
   diagTileSub.textContent = `${diag.rttMs}ms · ${pathLabel}`;
 
   const protoDetail = diag.tcpType

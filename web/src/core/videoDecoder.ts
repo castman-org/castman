@@ -43,7 +43,7 @@ const INTERACTIVE_HOLD_MS = 1_800;
 const CINEMA_IDLE_THRESHOLD_MS = 3_000;
 const CINEMA_JITTER_THRESHOLD_MS = 15;
 const SMOOTH_RAMP_MS = 250;
-const MAX_PREDECODE_QUEUE = 12;
+const MAX_PREDECODE_QUEUE = 24;
 const CLOCK_SKEW_WINDOW_SEC = 20;
 const CLOCK_SKEW_SLEW_MS_PER_SEC = 0.2; // ~0.02%/s absorbs 20-100 ppm crystal drift
 
@@ -163,6 +163,46 @@ function concatBytes(chunks: Uint8Array[]): Uint8Array {
 export function computeIdrThrottleMs(rttMs: number): number {
   const safeRtt = Number.isFinite(rttMs) && rttMs > 0 ? rttMs : 20;
   return clamp(Math.round(safeRtt * 3), 250, 600);
+}
+
+const AVC_CODEC_RE = /^avc1\.([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i;
+
+/**
+ * Returns true only when `VideoDecoder` actually needs to be reconfigured for a stream SPS.
+ * An already-configured higher-level decoder of the same AVC profile (e.g. `avc1.64002a`
+ * High L4.2 vs `avc1.640029` High L4.1) decodes lower levels natively without wiping references.
+ */
+export function shouldReconfigureAvcCodec(
+  currentCodec: string,
+  spsCodec: string,
+): boolean {
+  const curNorm = currentCodec.trim().toLowerCase();
+  const nextNorm = spsCodec.trim().toLowerCase();
+  if (!nextNorm || curNorm === nextNorm) return false;
+  const curMatch = AVC_CODEC_RE.exec(curNorm);
+  const nextMatch = AVC_CODEC_RE.exec(nextNorm);
+  if (curMatch && nextMatch && curMatch[1] === nextMatch[1]) {
+    const curLevel = Number.parseInt(curMatch[3], 16);
+    const nextLevel = Number.parseInt(nextMatch[3], 16);
+    if (curLevel >= nextLevel) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Formats the top-bar metrics badge without masking `0fps` decoder stalls with `maxFps`.
+ */
+export function formatMetricsBadgeText(
+  rttMs: number,
+  decodedFps: number,
+  hasActiveSlot: boolean,
+): string {
+  const safeRtt = Number.isFinite(rttMs) ? Math.max(0, Math.round(rttMs)) : 0;
+  if (!hasActiveSlot) return `${safeRtt}ms`;
+  const safeFps = Number.isFinite(decodedFps) ? Math.max(0, Math.round(decodedFps)) : 0;
+  return `${safeRtt}ms · ${safeFps}fps`;
 }
 
 export interface MultiSlotBudgetInput {
@@ -364,29 +404,27 @@ export class HotspotAbrController {
 
     const severelyCongested =
       rttMs > 140 ||
-      peakRttMs > 220 ||
       drops > 8 ||
       expired > 2 ||
       senderDrops > 3;
 
     const congested =
       severelyCongested ||
-      rttMs > 60 ||
-      peakRttMs > 110 ||
+      rttMs > 65 ||
       drops > 2 ||
       gaps > 0 ||
       expired > 0 ||
-      senderBuf > 128_000 ||
+      senderBuf > 384_000 ||
       senderDrops > 0;
 
     const clean =
       !congested &&
       rttMs <= 35 &&
-      peakRttMs <= 70 &&
+      peakRttMs <= 90 &&
       drops === 0 &&
       gaps === 0 &&
       expired === 0 &&
-      senderBuf < 64_000 &&
+      senderBuf < 128_000 &&
       senderDrops === 0 &&
       thermal < 2;
 
@@ -645,6 +683,7 @@ export class SlotVideoDecoder {
 
   // Pacing, clock-skew PLL & 1-slot rAF VSync
   private preDecodeQueue: QueuedEncodedChunk[] = [];
+  private lastKeyframeChunk: { timestampUs: number; data: Uint8Array } | null = null;
   private pendingFrame: VideoFrame | null = null;
   private rafId: number | null = null;
   private lastActivityMs = 0;
@@ -831,6 +870,7 @@ export class SlotVideoDecoder {
         chunkBytes = normalized;
       }
       this.hasKeyFrame = true;
+      this.lastKeyframeChunk = { timestampUs, data: chunkBytes };
     } else {
       chunkBytes = normalized;
     }
@@ -909,6 +949,7 @@ export class SlotVideoDecoder {
       this.pendingFrame = null;
     }
     this.preDecodeQueue = [];
+    this.lastKeyframeChunk = null;
     if (this.decoder) {
       try {
         if (this.decoder.state !== "closed") {
@@ -1003,7 +1044,7 @@ export class SlotVideoDecoder {
 
   private maybeAdaptCodecFromSps(spsData: Uint8Array): void {
     const spsCodec = extractAvcCodecFromSps(spsData);
-    if (!spsCodec || spsCodec === this.configuredCodec) return;
+    if (!spsCodec || !shouldReconfigureAvcCodec(this.configuredCodec, spsCodec)) return;
     const epoch = this.initEpoch;
     if (typeof VideoDecoder !== "undefined" && VideoDecoder.isConfigSupported) {
       void VideoDecoder.isConfigSupported({
@@ -1017,6 +1058,17 @@ export class SlotVideoDecoder {
           }
           if (res.supported) {
             this.reconfigureCodec(spsCodec, true);
+            if (this.lastKeyframeChunk) {
+              this.hasKeyFrame = true;
+              this.decodeCompressedChunk(
+                "key",
+                this.lastKeyframeChunk.timestampUs,
+                this.lastKeyframeChunk.data,
+              );
+            } else {
+              this.lastKeyFrameReqMs = 0;
+              this.requestKeyFrameThrottled();
+            }
           }
         })
         .catch(() => {});
@@ -1136,12 +1188,8 @@ export class SlotVideoDecoder {
       const next = this.preDecodeQueue[0];
       if (next.releaseAtMs > nowMs) break;
       if (this.decoder.decodeQueueSize > maxQueue && next.type !== "key") {
-        this.droppedByBacklog += 1;
-        this.totalDroppedByBacklog += 1;
-        this.hasKeyFrame = false;
-        this.preDecodeQueue = [];
-        this.requestKeyFrameThrottled();
-        return;
+        // Defer delta frames to the next rAF tick instead of wiping the buffer & GOP
+        break;
       }
       this.preDecodeQueue.shift();
       this.decodeCompressedChunk(next.type, next.timestampUs, next.data);

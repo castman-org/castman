@@ -13,6 +13,8 @@ import {
   HOTSPOT_ABR_START_BPS,
   HotspotAbrController,
   scanH264NalTypes,
+  shouldReconfigureAvcCodec,
+  formatMetricsBadgeText,
 } from "../src/core/videoDecoder.ts";
 
 test("scanH264NalTypes and extractAvcCodecFromSps parse SPS, PPS, and IDR accurately", () => {
@@ -249,4 +251,61 @@ test("auto limits quiet displays to 30fps and recovers with hysteresis", () => {
   assert.equal(abr.step({ ...input, nowMs: 4000 }).maxFps, 30);
   assert.equal(abr.step({ ...input, nowMs: 12000 }).maxFps, 60);
   assert.equal(abr.step({ ...input, nowMs: 13000, preset: "hd", lowActivity: true }).maxFps, 60);
+});
+
+test("HotspotAbrController does not repeatedly decay bitrate on a resolved historical RTT spike", () => {
+  const abr = new HotspotAbrController();
+  const singleSlot = [{ stageId: "stage-0" as const, isFocused: true }];
+
+  let t = 10_000;
+  abr.step({ preset: "auto", rttMs: 8, peakRttMs: 8, activeSlots: singleSlot, nowMs: t });
+  const afterSpike = abr.step({
+    preset: "auto",
+    rttMs: 180,
+    peakRttMs: 180,
+    activeSlots: singleSlot,
+    nowMs: (t += 1_000),
+  });
+  const expectedPostSpike = afterSpike.aggregateBitrateBps;
+  assert.ok(expectedPostSpike < HOTSPOT_ABR_START_BPS);
+
+  // Subsequent ticks with normal current RTT (8ms) must NOT decay again even while peakRttMs stays 180
+  for (let i = 0; i < 6; i++) {
+    const steady = abr.step({
+      preset: "auto",
+      rttMs: 8,
+      peakRttMs: 180,
+      activeSlots: singleSlot,
+      nowMs: (t += 1_000),
+    });
+    assert.equal(steady.congested, false);
+    assert.equal(steady.aggregateBitrateBps, expectedPostSpike);
+  }
+
+  // Once peakRttMs clears <= 90, 3 clean ticks resume additive ramp-up
+  for (let i = 0; i < 2; i++) {
+    abr.step({ preset: "auto", rttMs: 8, peakRttMs: 25, activeSlots: singleSlot, nowMs: (t += 1_000) });
+  }
+  const resumed = abr.step({
+    preset: "auto",
+    rttMs: 8,
+    peakRttMs: 25,
+    activeSlots: singleSlot,
+    nowMs: (t += 1_000),
+  });
+  assert.ok(resumed.aggregateBitrateBps > expectedPostSpike);
+});
+
+test("shouldReconfigureAvcCodec skips redundant resets for same-profile lower levels", () => {
+  assert.equal(shouldReconfigureAvcCodec("avc1.64002a", "avc1.640029"), false);
+  assert.equal(shouldReconfigureAvcCodec("avc1.64002a", "avc1.640028"), false);
+  assert.equal(shouldReconfigureAvcCodec("avc1.64002a", "avc1.64002a"), false);
+  assert.equal(shouldReconfigureAvcCodec("avc1.640029", "avc1.64002a"), true);
+  assert.equal(shouldReconfigureAvcCodec("avc1.64002a", "avc1.4d4029"), true);
+});
+
+test("formatMetricsBadgeText exposes 0fps stalls instead of masking with maxFps", () => {
+  assert.equal(formatMetricsBadgeText(8, 0, true), "8ms · 0fps");
+  assert.equal(formatMetricsBadgeText(8, 59.4, true), "8ms · 59fps");
+  assert.equal(formatMetricsBadgeText(8, 0, false), "8ms");
 });

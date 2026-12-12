@@ -1,14 +1,14 @@
-# `android-screen-cast`（NIO Cast）技术调研总览与工程决策索引（第 8–15 项）
+# `android-screen-cast`（NIO Cast）技术调研总览与工程决策索引（第 8–16 项）
 
-> **文档定位**：面向 `android-screen-cast` 项目开发者的 8 项技术调研总入口、核心结论速查矩阵与跨议题 P0/P1/P2 落地路线图。  
-> **调研覆盖范围**：性能优化与延迟/流畅度权衡（R1 / 第 8 项）、主流安卓机型适配与用户手册更新（R2 / 第 9–10 项）、激活方式对比与手机热点卡顿排查（R3 / 第 11–12 项）、国内公网穿透（R4 / 第 13 项）、Apple CarPlay 可行性（R5 / 第 14 项）、竞品 `castvehicle`（官网+APK）实证剖析与免“无限制”锁屏保活机制（R6 / 第 15 项 + 2026-12-10 两次追问）。  
+> **文档定位**：面向 `android-screen-cast` 项目开发者的 9 项技术调研总入口、核心结论速查矩阵与跨议题 P0/P1/P2 落地路线图。  
+> **调研覆盖范围**：性能优化与延迟/流畅度权衡（R1 / 第 8 项）、主流安卓机型适配与用户手册更新（R2 / 第 9–10 项）、激活方式对比与手机热点卡顿排查（R3 / 第 11–12 项）、国内公网穿透（R4 / 第 13 项）、Apple CarPlay 可行性（R5 / 第 14 项）、竞品 `castvehicle`（官网+APK）实证剖析与免“无限制”锁屏保活机制（R6 / 第 15 项 + 2026-12-10 两次追问）、`libwebrtc` 原生音视频轨全量迁移架构设计（第 16 项）。  
 > **代码核验基线**：仓库当前工作树（`shared/`、`worker/`、`web/`、`android/`，`minSdk = 26` / `compileSdk = 35` / `targetSdk = 35`）。
 
 ---
 
 ## 1. 调研总览与文档导航
 
-本次调研共交付 **7 份深度技术报告**（均位于 `docs/research/`）及 **1 组面向终端车主的用户手册与自动化守护测试更新**（第 10 项）：
+本次调研共交付 **8 份深度技术报告**（均位于 `docs/research/`）及 **1 组面向终端车主的用户手册与自动化守护测试更新**（第 10 项）：
 
 | 编号 / 需求 | 交付文档 / 文件 | 标题 / 定位 | 核心覆盖内容 | 核验行数 |
 | :---: | :--- | :--- | :--- | ---: |
@@ -20,10 +20,11 @@
 | **第 13 项（R4）** | [`13-china-network-traversal.md`](./13-china-network-traversal.md) | 国内公网穿透与中继方案调研报告（Item 13 / R4） | Cloudflare 现网链路瓶颈定量分析、自建国内 BGP `coturn`（`hybrid-turn`）vs 商业 RTC / Overlay / FRP 对比、零代码部署配置与成本测算 | 423 |
 | **第 14 项（R5）** | [`14-apple-carplay-feasibility.md`](./14-apple-carplay-feasibility.md) | Apple CarPlay 支持可行性调研报告（Item 14 / R5） | CarPlay 接收端（MFi / USB / Wi-Fi / HAP）与 iPhone 发送端（沙盒 / ReplayKit / ScreenCaptureKit）双重可行性否定论证、iOS 替代硬件避坑指引 | 230 |
 | **第 15 项（R6 + 两次追问）** | [`15-castvehicle-analysis.md`](./15-castvehicle-analysis.md) | 竞品 `castvehicle`（网页+APK）实证架构剖析、车机热点 LAN 投屏、免“无限制”锁屏保活与性能对比调研 | 官网 `https://www.castvehicle.com/` 前端与 `com.tpzk.mobile` v3.2 APK（含未加密 `scrcpy-server.jar` 176 类）只读静态实证、车机热点纯 LAN 机制、UID-2000 免“无限制”保活机制与多维性能对比 | 369 |
+| **第 16 项（演进架构）** | [`16-libwebrtc-native-media-migration-architecture.md`](./16-libwebrtc-native-media-migration-architecture.md) | `libwebrtc` 原生音视频轨（SRTP `VideoTrack` + `AudioTrack`）全量迁移详细架构设计 | 两阶段协商（解决蔚来车机 UDP `60000–60050` Pre-roll 与 `ontrack` 时序）、Android `UID 2000` 跨进程零拷贝视频（Binder `Surface` / 透传 `EncodedImage`）、无 3A 立体声 `REMOTE_SUBMIX`、车机 `<video>` 与 `playoutDelayHint` 及功耗/性能账单 | — |
 
 ---
 
-## 2. 8 项调研核心结论总览（Items 8–15）
+## 2. 9 项调研核心结论总览（Items 8–16）
 
 | 调研项 | 核心结论 | 关键依据（代码 / 实证） | 推荐行动 |
 | :--- | :--- | :--- | :--- |
@@ -35,6 +36,7 @@
 | **第 13 项（R4）**<br>[国内公网穿透方案](./13-china-network-traversal.md) | 公网体验瓶颈在**跨海媒体中继（Cloudflare TURN 80–250 ms+）**而非信令控制面。综合性能、成本与合规最优解：**保留 CF Workers/DO 控制面 + 在国内 BGP 轻量云自建 `coturn` 启用 `hybrid-turn`**（**零代码改动**，RTT 降至 **15–45 ms**，个人月成本 ¥3–45，3478/5349 免 ICP 备案，CF TURN 留作 443 与故障兜底）。商业 RTC 需重写且贵 2–7.5×；Tailscale/EasyTier 需车机装 TUN 客户端不可用；FRP 无法代理动态 UDP TURN。 | `worker/src/turn.ts:38–44, 75–99, 208–299` 已原生预埋逗号多 URL `CUSTOM_TURN_URL`、coturn HMAC-SHA1 `CUSTOM_TURN_SECRET` 与 `hybrid-turn` 排序；国内云按出向计费（2 Mbps ≈ `0.90 GB/h`）；发现 `videoDecoder.ts:94, 104–107` 存在 `relay` 1.8 Mbps 写死封顶与 `80<rttMs<=140` `maxFps=45` 倒挂。 | **P0 零代码落地**：部署国内 BGP 轻量云 `coturn`（配 `external-ip` + `denied-peer-ip`）并 `wrangler secret put` 注入 `CUSTOM_TURN_URL`/`CUSTOM_TURN_SECRET`/`ACCESS_PASSCODE`；**P1** 低 RTT（`<60 ms`）国内 `relay` 放宽 ABR 至 `2.6–3.0 Mbps`；**P2** 多地域 `coturn` + 备案后 EdgeOne/ESA。 |
 | **第 14 项（R5）**<br>[Apple CarPlay 可行性](./14-apple-carplay-feasibility.md) | **明确不可行**：纯车机内置浏览器既不能充当 Apple CarPlay 接收端，iPhone 也无法作为本项目对等发送端（强行妥协仅能实现单屏亮屏“只看不可控”+ DRM 黑屏 + $99/年审核）。 | 全仓零 iOS/CarPlay/MFi 代码；CarPlay 接收端硬性依赖 MFi Auth IC（Apple 仅授权车厂/Tier-1/合规硬件商）、USB Role Switch/NCM 或 5 GHz SoftAP + mDNS + HAP/FairPlay，WICG WebUSB 仅 Host 且禁受保护类；iOS 沙盒严禁跨 App 触控注入、后台多虚拟屏与熄屏录屏（即使 iOS 27+ `ScreenCaptureKit` 解除旧版 ReplayKit ~50 MB 扩展内存墙，仍无法反控或突破 DRM）。 | **坚决不立项 CarPlay 接收端，放弃 iOS 对等开发**；采纳**路径 (a)+(c)**：聚焦 Android 差异化护城河，在 README/手册明示仅支持 Android 8.0+，并为 iPhone 车主按车型提供硬件盒子避坑指引（原厂 CarPlay/CarLife 口选常规 MFi 盒子 ¥100–350；蔚来/特斯拉封闭浏览器车机仅可用 T2C 类网页推流盒子 ¥300–600）。 |
 | **第 15 项（R6 + 两次追问）**<br>[竞品 `castvehicle` 实证剖析](./15-castvehicle-analysis.md) | 与本项目协议高度同源（同 `0xAA55`+`0xFB`、`avc1.640029`、`decodeQueueSize>5`、40 Hz WAV 锚点），闭源商业（免费 1 路/VIP 3 路，`targetSdk=29`）。<br>• **车机热点 LAN 机制**：**无手机端本地 HTTP/WS 服务**，而是云端 Socket.IO 信令 + **零 TURN** + 无 2.5 s 截断 `getUserMedia({audio:true})` mDNS 解掩码 + 严格 `typ host`-only 过滤 + `CHANGE_NETWORK_STATE`/`CHANGE_WIFI_MULTICAST_STATE`。<br>• **免“无限制”锁屏保活**：未加密 `scrcpy-server.jar` 调用 UID-2000 **`IDeviceIdleController.addPowerSaveWhitelistApp`**（加白 App + `shell`）+ UID-2000 **`IPowerManager.acquireWakeLock(FULL_WAKE_LOCK 0x1a)`** + `SurfaceControl` 熄屏 + `targetSdk=29`（激进 OEM 仍留 10 品牌排障引导）。<br>• **性能对比**：竞品凭零 TURN 抢跑 + Binder `Surface` 零拷贝 + 原生 WebRTC `AudioTrack`(NetEQ) 在纯 LAN 体感更稳；本项目赢在开源 3 屏免费、4G/5G 公网穿透与 `targetSdk=35` 合规。 | 只读实证抓取 `https://www.castvehicle.com/`（`main-DFfnLUAl.js`、`webusbActivate-CiJ_J9YP.js`）与 `com.tpzk.mobile` v3.2（`versionCode=25`, `SHA-256: 15872774...4da`, `targetSdk=29`）及未加密 `assets/scrcpy-server.jar`（176 类：`DeviceIdleController.java:23–43`、`PowerManager.java:59–90`、`CarlifeScrcpy.java:165–169, 236, 525`、`OpenGLControler`、`Workarounds.isOppoFamily`）；`com.wq.phonewebrtc.*` 严守合规边界标注 `[受限于百度加固未直接观测]`。本项目其实**已有** `unmaskLocalIpCandidates`，但被 `2_500 ms` 截断锁死 + 无 Host-First 窗致 TURN 抢跑。 | **切勿降 `targetSdk=29` 或删 TURN**。<br>**P0** `CastDaemon` 引入 UID-2000 Doze 加白 + `PARTIAL_WAKE_LOCK`；`CastForegroundService` 移除 `dataSync`；WebRTC 加 **1.5–2.0 s Host-First 窗** + 修 `unmaskLocalIpCandidates` 锁死 + 补双网权限。<br>**P1** 移植 OPPO 音频适配与 `isAllZero()` 静音门控、评估回迁原生 WebRTC `AudioTrack`(NetEQ)。<br>**P2** 评估 Binder `Surface` 零拷贝 IPC。 |
+| **第 16 项（演进架构）**<br>[原生音视频轨全量迁移架构](./16-libwebrtc-native-media-migration-architecture.md) | 形成可直接立项评审的全量 SRTP 迁移蓝图：**两阶段协商**（阶段一 471B 纯 DataChannel 极速锁死 `60000–60050` UDP 端口，阶段二经 `nc.control` 带内升轨复用同一 `max-bundle` 端口与 `pc.ontrack`），配合 **Binder 跨进程硬件 `Surface`（或透传 `EncodedImage`）** 与 **无 3A 128 kbps 立体声 `AudioTrack`**；车机 CPU 降 `20%–35%`、延迟降 `8–20 ms`，刷视频功耗基本打平，静态导航/待机功耗增 `10%–20%`（靠 `usedtx=1`/静音门控补偿）。 | 现网 [`webrtc.ts:1324–1435`](../../web/src/core/webrtc.ts#L1324-L1435) `preRollNioPeerConnection`（`50×8` 并发/`150 ms` 超时/复用获胜 `pc`）与 [`VirtualDisplaySession.kt`](../../android/app/src/main/java/com/niocast/daemon/VirtualDisplaySession.kt) 跨进程 `Surface` 约束分析；现网 `LAN_SIGNAL` 带内信令已具备阶段二升级基础。 | 先行落地 P0/P1 修复现网抖音冻结等 Bug；待 NioBrowser 3 路 `<video>` 硬解与 `playoutDelayHint` 门禁实测通过后按 M1–M3 分阶段实施并保留双栈开关。 |
 
 ---
 

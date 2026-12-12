@@ -432,4 +432,13 @@ class VirtualDisplayMetricsTest {
             events,
         )
     }
+
+    @Test
+    fun syncFrameSequenceAndStalledIdrFallbackBehaveDeterministically() {
+        assertArrayEquals(intArrayOf(-1, 0), VirtualDisplaySession.syncFrameParameterSequence())
+        assertFalse(VirtualDisplaySession.shouldForceReconfigureForStalledIdr(0L, 5_000L))
+        assertFalse(VirtualDisplaySession.shouldForceReconfigureForStalledIdr(4_000L, 5_199L))
+        assertTrue(VirtualDisplaySession.shouldForceReconfigureForStalledIdr(4_000L, 5_200L))
+        assertTrue(VirtualDisplaySession.shouldForceReconfigureForStalledIdr(4_000L, 6_000L))
+    }
 }

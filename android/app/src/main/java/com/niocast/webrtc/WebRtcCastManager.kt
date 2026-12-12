@@ -1,6 +1,7 @@
 package com.niocast.webrtc
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import com.niocast.network.DiagnosticLogStore
 import com.niocast.network.HotspotNetworkGuard
@@ -71,13 +72,14 @@ class WebRtcCastManager(
         private const val TAG = "WebRtcCastManager"
         private val SDP_ICE_UFRAG = Regex("^a=ice-ufrag:([^\\s]+)", RegexOption.MULTILINE)
         private val CANDIDATE_UFRAG = Regex("(?:^|\\s)ufrag\\s+([^\\s]+)")
-        private const val VIDEO_PFRAME_BUFFERED_LIMIT = 96 * 1024L
-        private const val VIDEO_IDR_BUFFERED_LIMIT = 384 * 1024L
+        private const val VIDEO_PFRAME_BUFFERED_LIMIT = 256 * 1024L
+        private const val VIDEO_IDR_BUFFERED_LIMIT = 1024 * 1024L
+        private const val IDR_DRAIN_GRACE_MS = 350L
         private const val AUDIO_BUFFERED_LIMIT = 4 * 1024L
         private const val IDR_PACING_CHUNK_THRESHOLD = 6
         private const val IDR_PACING_BURST_CHUNKS = 5
         private const val IDR_PACING_PAUSE_NANOS = 500_000L // 500 us
-        private const val MAX_PENDING_VIDEO_TASKS_PER_SLOT = 4
+        private const val MAX_PENDING_VIDEO_TASKS_PER_SLOT = 8
         private const val SLOT_IDR_COOLDOWN_MS = 300L
 
         @Volatile
@@ -126,6 +128,10 @@ class WebRtcCastManager(
     private class VideoSendQueue {
         val pending = AtomicInteger()
         var lastSentSeq: Int? = null
+        @Volatile
+        var lastIdrSentElapsedMs: Long = 0L
+        @Volatile
+        var lastIdrBytes: Long = 0L
     }
 
     @Volatile
@@ -524,7 +530,15 @@ class WebRtcCastManager(
                     }
 
                     val buffered = activeDc.bufferedAmount()
-                    val limit = if (isKeyOrConfig) VIDEO_IDR_BUFFERED_LIMIT else VIDEO_PFRAME_BUFFERED_LIMIT
+                    val limit = WebRtcSessionPolicy.computeEffectiveVideoBufferedLimit(
+                        isKeyOrConfig = isKeyOrConfig,
+                        nowElapsedMs = SystemClock.elapsedRealtime(),
+                        lastIdrSentElapsedMs = queue.lastIdrSentElapsedMs,
+                        lastIdrBytes = queue.lastIdrBytes,
+                        basePFrameLimit = VIDEO_PFRAME_BUFFERED_LIMIT,
+                        idrLimit = VIDEO_IDR_BUFFERED_LIMIT,
+                        idrDrainGraceMs = IDR_DRAIN_GRACE_MS,
+                    )
                     if (buffered > limit) {
                         triggerVideoSlotShed(
                             slotIndex,
@@ -555,7 +569,11 @@ class WebRtcCastManager(
                         }
                     }
                     queue.lastSentSeq = frameSeq
-                    if (isKey) slotAwaitingIdr[slotIndex].set(false)
+                    if (isKey) {
+                        queue.lastIdrBytes = h264.size.toLong()
+                        queue.lastIdrSentElapsedMs = SystemClock.elapsedRealtime()
+                        slotAwaitingIdr[slotIndex].set(false)
+                    }
                     if (isConfig && !isKey && (previousSeq == null || gap)) {
                         slotAwaitingIdr[slotIndex].set(true)
                     }

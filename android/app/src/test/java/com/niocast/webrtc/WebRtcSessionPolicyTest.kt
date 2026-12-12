@@ -206,4 +206,62 @@ class WebRtcSessionPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun effectiveVideoBufferedLimitAllowsPostIdrPFramesAndRevertsAfterGraceWindow() {
+        val baseP = 256 * 1024L
+        val idrMax = 1024 * 1024L
+
+        assertEquals(
+            idrMax,
+            WebRtcSessionPolicy.computeEffectiveVideoBufferedLimit(
+                isKeyOrConfig = true,
+                nowElapsedMs = 5_000L,
+                lastIdrSentElapsedMs = 0L,
+                lastIdrBytes = 0L,
+                basePFrameLimit = baseP,
+                idrLimit = idrMax,
+            ),
+        )
+
+        val idrBytes = 420 * 1024L
+        assertEquals(
+            idrBytes + baseP,
+            WebRtcSessionPolicy.computeEffectiveVideoBufferedLimit(
+                isKeyOrConfig = false,
+                nowElapsedMs = 5_016L,
+                lastIdrSentElapsedMs = 5_000L,
+                lastIdrBytes = idrBytes,
+                basePFrameLimit = baseP,
+                idrLimit = idrMax,
+                idrDrainGraceMs = 350L,
+            ),
+        )
+
+        assertEquals(
+            idrMax,
+            WebRtcSessionPolicy.computeEffectiveVideoBufferedLimit(
+                isKeyOrConfig = false,
+                nowElapsedMs = 5_016L,
+                lastIdrSentElapsedMs = 5_000L,
+                lastIdrBytes = 900 * 1024L,
+                basePFrameLimit = baseP,
+                idrLimit = idrMax,
+                idrDrainGraceMs = 350L,
+            ),
+        )
+
+        assertEquals(
+            baseP,
+            WebRtcSessionPolicy.computeEffectiveVideoBufferedLimit(
+                isKeyOrConfig = false,
+                nowElapsedMs = 5_351L,
+                lastIdrSentElapsedMs = 5_000L,
+                lastIdrBytes = idrBytes,
+                basePFrameLimit = baseP,
+                idrLimit = idrMax,
+                idrDrainGraceMs = 350L,
+            ),
+        )
+    }
 }

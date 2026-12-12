@@ -1884,12 +1884,17 @@ export class WebRtcManager {
       const rttMs = Math.round(rttSec * 1000);
       this.rttHistory.push({ ts: nowMs, rttMs });
       const cutoff = nowMs - 10_000;
+      const abrCutoff = nowMs - 4_000;
       while (this.rttHistory.length > 0 && this.rttHistory[0].ts < cutoff) {
         this.rttHistory.shift();
       }
       let peakRttMs = rttMs;
+      let abrPeakRttMs = rttMs;
       for (const sample of this.rttHistory) {
         if (sample.rttMs > peakRttMs) peakRttMs = sample.rttMs;
+        if (sample.ts >= abrCutoff && sample.rttMs > abrPeakRttMs) {
+          abrPeakRttMs = sample.rttMs;
+        }
       }
       this.callbacks.onRttUpdate?.(rttMs);
 
@@ -1945,51 +1950,71 @@ export class WebRtcManager {
       this.prevSenderDaemonDrops = totalDaemonDrops;
       this.prevSenderSendDrops = totalSendDrops;
 
-      const abrDecision = this.abr.step({
-        preset: this.qualityPreset,
-        rttMs,
-        peakRttMs,
-        activeSlots,
-        droppedFramesRecent,
-        assemblerGapsRecent,
-        assemblerExpiredRecent,
-        senderBufferedBytes,
-        senderDropsRecent,
-        thermalStatus: telemetry?.device.thermalStatus,
-        lowActivity: this.quietSamples >= 10,
-        wifiBand: telemetry?.device.wifiBand,
-        nowMs,
-      });
+      const isPageHidden =
+        !forceSend && typeof document !== "undefined" && document.hidden;
 
-      this.lastSlotTargets.clear();
-      for (const slotTarget of abrDecision.slots) {
-        this.lastSlotTargets.set(slotTarget.stageId, slotTarget);
-      }
+      let targetBitrateBps = this.lastBitrateSentBps || 4_500_000;
+      let aggregateBitrateBps = targetBitrateBps;
+      let maxFps: 24 | 30 | 60 =
+        this.lastFpsSent === 24 || this.lastFpsSent === 30 ? this.lastFpsSent : 60;
 
-      const slotsSig = abrDecision.slots
-        .map((s) => `${s.stageId}:${Math.round(s.bitrateBps / 100_000)}:${s.maxFps}`)
-        .join("|");
-      const bitrateChanged =
-        Math.abs(abrDecision.targetBitrateBps - this.lastBitrateSentBps) > 250_000 ||
-        abrDecision.maxFps !== this.lastFpsSent ||
-        slotsSig !== this.lastSlotsSignature;
-
-      // Fix ABR cache overwrite bug: ONLY update cached lastSent* if sendControl() actually succeeded!
-      if (forceSend || bitrateChanged) {
-        const sent = this.sendControl({
-          cmd: NC_CMD.STREAM_QUALITY,
-          bitrateBps: abrDecision.targetBitrateBps,
-          maxFps: abrDecision.maxFps,
+      if (!isPageHidden) {
+        const abrDecision = this.abr.step({
           preset: this.qualityPreset,
-          transportPath,
           rttMs,
-          slots: abrDecision.slots,
+          peakRttMs: abrPeakRttMs,
+          activeSlots,
+          droppedFramesRecent,
+          assemblerGapsRecent,
+          assemblerExpiredRecent,
+          senderBufferedBytes,
+          senderDropsRecent,
+          thermalStatus: telemetry?.device.thermalStatus,
+          lowActivity: this.quietSamples >= 10,
+          wifiBand: telemetry?.device.wifiBand,
+          nowMs,
         });
-        if (sent) {
-          this.lastBitrateSentBps = abrDecision.targetBitrateBps;
-          this.lastFpsSent = abrDecision.maxFps;
-          this.lastSlotsSignature = slotsSig;
+
+        targetBitrateBps = abrDecision.targetBitrateBps;
+        aggregateBitrateBps = abrDecision.aggregateBitrateBps;
+        maxFps = abrDecision.maxFps;
+
+        this.lastSlotTargets.clear();
+        for (const slotTarget of abrDecision.slots) {
+          this.lastSlotTargets.set(slotTarget.stageId, slotTarget);
         }
+
+        const slotsSig = abrDecision.slots
+          .map((s) => `${s.stageId}:${Math.round(s.bitrateBps / 100_000)}:${s.maxFps}`)
+          .join("|");
+        const bitrateChanged =
+          Math.abs(abrDecision.targetBitrateBps - this.lastBitrateSentBps) > 250_000 ||
+          abrDecision.maxFps !== this.lastFpsSent ||
+          slotsSig !== this.lastSlotsSignature;
+
+        // Fix ABR cache overwrite bug: ONLY update cached lastSent* if sendControl() actually succeeded!
+        if (forceSend || bitrateChanged) {
+          const sent = this.sendControl({
+            cmd: NC_CMD.STREAM_QUALITY,
+            bitrateBps: abrDecision.targetBitrateBps,
+            maxFps: abrDecision.maxFps,
+            preset: this.qualityPreset,
+            transportPath,
+            rttMs,
+            slots: abrDecision.slots,
+          });
+          if (sent) {
+            this.lastBitrateSentBps = abrDecision.targetBitrateBps;
+            this.lastFpsSent = abrDecision.maxFps;
+            this.lastSlotsSignature = slotsSig;
+          }
+        }
+      } else if (this.lastSlotTargets.size > 0) {
+        let sum = 0;
+        for (const slotTarget of this.lastSlotTargets.values()) {
+          sum += slotTarget.bitrateBps;
+        }
+        if (sum > 0) aggregateBitrateBps = sum;
       }
 
       const focusedSnapshot =
@@ -2028,9 +2053,9 @@ export class WebRtcManager {
         rttMs,
         peakRttMs,
         actualRecvBps,
-        targetBitrateBps: abrDecision.targetBitrateBps,
-        aggregateBitrateBps: abrDecision.aggregateBitrateBps,
-        maxFps: abrDecision.maxFps,
+        targetBitrateBps,
+        aggregateBitrateBps,
+        maxFps,
         decodedFps,
         isHardwareAccelerated,
         pacingMode,

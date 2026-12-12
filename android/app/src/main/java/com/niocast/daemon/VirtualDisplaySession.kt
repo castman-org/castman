@@ -86,6 +86,11 @@ class VirtualDisplaySession(
     @Volatile
     private var lastLogicalDensityDpi: Int? = null
 
+    private val firstUnansweredIdrReqMs = AtomicLong(0L)
+
+    @Volatile
+    private var pendingReconfigureOnShow = false
+
     private fun isHomeScreenMirror(): Boolean = packageName == NioCastProtocol.HOME_SCREEN_TARGET
 
     fun start() {
@@ -300,6 +305,14 @@ class VirtualDisplaySession(
         val prevFps = targetMaxFps
         val nowMs = SystemClock.elapsedRealtime()
         val elapsedSinceLast = nowMs - lastFpsReconfigMs
+        if (hidden) {
+            if (shouldHotSwapFps(prevFps, clampedFps, elapsedSinceLast)) {
+                targetMaxFps = clampedFps
+                pendingReconfigureOnShow = true
+            }
+            return
+        }
+
         if (shouldHotSwapFps(prevFps, clampedFps, elapsedSinceLast)) {
             targetMaxFps = clampedFps
             if (reconfigureEncoder()) {
@@ -312,13 +325,14 @@ class VirtualDisplaySession(
 
         val mc = codec ?: return
         try {
-            val params = Bundle().apply {
-                putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, clampedBitrate)
-                if (requestIdr) {
-                    putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+            if (requestIdr) {
+                requestSyncFrameCompat(mc, clampedBitrate)
+            } else {
+                val params = Bundle().apply {
+                    putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, clampedBitrate)
                 }
+                mc.setParameters(params)
             }
-            mc.setParameters(params)
         } catch (_: Throwable) {
         }
     }
@@ -389,6 +403,15 @@ class VirtualDisplaySession(
                 runCatching { virtualDisplay!!.setSurface(null) }.isSuccess
             suspendEncoder(true)
         } else {
+            hidden = false
+            if (pendingReconfigureOnShow) {
+                pendingReconfigureOnShow = false
+                detached = false
+                if (reconfigureEncoder()) {
+                    lastFpsReconfigMs = SystemClock.elapsedRealtime()
+                    return@synchronized
+                }
+            }
             if (detached) {
                 runCatching { virtualDisplay?.setSurface(inputSurface) }.onFailure {
                     Log.w(TAG, "[$stageId] failed to restore surface", it)
@@ -397,7 +420,6 @@ class VirtualDisplaySession(
                 }
             }
             detached = false
-            hidden = false
             suspendEncoder(false)
             requestKeyFrame()
         }
@@ -411,14 +433,40 @@ class VirtualDisplaySession(
         }.onFailure { Log.w(TAG, "[$stageId] encoder suspend=$suspendInput failed", it) }
     }
 
+    private fun requestSyncFrameCompat(mc: MediaCodec, bitrateBps: Int? = null) {
+        // Work around Qualcomm Codec2 CCodecConfig caching `coding.request-sync-frame.value = 1`
+        // after the first sync request: reset with `-1` (`uint32_t(false)` -> 0) before `0` (-> 1).
+        val seq = syncFrameParameterSequence()
+        for (idx in seq.indices) {
+            val value = seq[idx]
+            val isLast = idx == seq.lastIndex
+            val bundle = Bundle().apply {
+                if (isLast && bitrateBps != null) {
+                    putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrateBps)
+                }
+                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, value)
+            }
+            if (isLast) {
+                mc.setParameters(bundle)
+            } else {
+                runCatching { mc.setParameters(bundle) }
+            }
+        }
+    }
+
     fun requestKeyFrame() {
         if (hidden) return
+        val now = SystemClock.elapsedRealtime()
+        firstUnansweredIdrReqMs.compareAndSet(0L, now)
+        if (shouldForceReconfigureForStalledIdr(firstUnansweredIdrReqMs.get(), now)) {
+            firstUnansweredIdrReqMs.set(0L)
+            Log.w(TAG, "[$stageId] stalled IDR > ${STALLED_IDR_RECONFIG_MS}ms; reconfiguring encoder")
+            reconfigureEncoder()
+            return
+        }
         val mc = codec ?: return
         try {
-            val params = Bundle().apply {
-                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
-            }
-            mc.setParameters(params)
+            requestSyncFrameCompat(mc)
         } catch (_: Throwable) {
         }
     }
@@ -626,6 +674,7 @@ class VirtualDisplaySession(
     }
 
     private fun startDrainThread(mc: MediaCodec) {
+        firstUnansweredIdrReqMs.set(0L)
         if (hidden) suspendEncoder(true)
         val flag = AtomicBoolean(true)
         drainRunning = flag
@@ -663,6 +712,9 @@ class VirtualDisplaySession(
 
                         val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                         val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                        if (isKey) {
+                            firstUnansweredIdrReqMs.set(0L)
+                        }
                         var frameFlags = LoopbackFlags.NONE
                         if (isKey) frameFlags = frameFlags or LoopbackFlags.KEYFRAME
                         if (isConfig) frameFlags = frameFlags or LoopbackFlags.CODEC_CONFIG
@@ -706,10 +758,21 @@ class VirtualDisplaySession(
         const val MAX_BITRATE_BPS = 10_000_000
         const val FPS_RECONFIG_HYSTERESIS_MS = 8_000L
         const val FPS_RECONFIG_DELTA_THRESHOLD = 10
-        private const val I_FRAME_INTERVAL_SEC = 3
-        private const val REPEAT_FRAME_AFTER_US = 750_000
+        const val STALLED_IDR_RECONFIG_MS = 1_200L
+        private const val I_FRAME_INTERVAL_SEC = 1
+        private const val REPEAT_FRAME_AFTER_US = 300_000
         private const val DEQUEUE_TIMEOUT_US = 10_000L
         private const val MAX_LOGICAL_EDGE = 3600.0
+
+        internal fun syncFrameParameterSequence(): IntArray = intArrayOf(-1, 0)
+
+        internal fun shouldForceReconfigureForStalledIdr(
+            firstUnansweredReqMs: Long,
+            nowMs: Long,
+            thresholdMs: Long = STALLED_IDR_RECONFIG_MS,
+        ): Boolean {
+            return firstUnansweredReqMs > 0L && (nowMs - firstUnansweredReqMs) >= thresholdMs
+        }
 
         internal fun shouldHotSwapFps(
             currentFps: Int,

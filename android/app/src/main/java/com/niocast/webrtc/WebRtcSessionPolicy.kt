@@ -238,4 +238,28 @@ object WebRtcSessionPolicy {
             }
         }
     }
+
+    /**
+     * Computes the effective DataChannel `bufferedAmount` shedding threshold so a large IDR
+     * frame (~350–500 KB) draining over a short grace window never causes the immediately
+     * following P-frame to self-shed against the base P-frame watermark and deadlock the GOP.
+     */
+    fun computeEffectiveVideoBufferedLimit(
+        isKeyOrConfig: Boolean,
+        nowElapsedMs: Long,
+        lastIdrSentElapsedMs: Long,
+        lastIdrBytes: Long,
+        basePFrameLimit: Long = 256 * 1024L,
+        idrLimit: Long = 1024 * 1024L,
+        idrDrainGraceMs: Long = 350L,
+    ): Long {
+        if (isKeyOrConfig) return idrLimit
+        if (lastIdrBytes > 0L && lastIdrSentElapsedMs > 0L) {
+            val elapsed = nowElapsedMs - lastIdrSentElapsedMs
+            if (elapsed in 0L..idrDrainGraceMs) {
+                return (lastIdrBytes + basePFrameLimit).coerceIn(basePFrameLimit, idrLimit)
+            }
+        }
+        return basePFrameLimit
+    }
 }
