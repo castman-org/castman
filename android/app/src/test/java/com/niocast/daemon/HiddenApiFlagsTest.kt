@@ -1,8 +1,10 @@
 package com.niocast.daemon
 
 import com.niocast.privilege.PrivilegeManager
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -14,11 +16,11 @@ class HiddenApiFlagsTest {
 
         assertEquals(0, flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS)
         assertEquals(0, flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT)
+        assertEquals(0, flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL)
         assertTrue((flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_PUBLIC) != 0)
         assertTrue((flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY) != 0)
         assertTrue((flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP) != 0)
         assertTrue((flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH) != 0)
-        assertTrue((flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL) != 0)
         assertTrue((flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_TRUSTED) != 0)
         assertTrue((flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED) != 0)
     }
@@ -28,6 +30,7 @@ class HiddenApiFlagsTest {
         val flags = HiddenApi.buildLegacyIndependentVirtualDisplayFlags()
 
         assertEquals(0, flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS)
+        assertEquals(0, flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL)
         assertTrue((flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY) != 0)
         assertTrue((flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH) != 0)
         assertTrue((flags and HiddenApi.VIRTUAL_DISPLAY_FLAG_TRUSTED) != 0)
@@ -112,6 +115,60 @@ class HiddenApiFlagsTest {
         assertTrue(
             cmd.contains(
                 "am start --display 42 --windowingMode 1 -f 0x10008000 " +
+                    "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\"",
+            ),
+        )
+    }
+
+    @Test
+    fun getTasksArgsMatchAndroid10Through16Signatures() {
+        assertArrayEquals(
+            arrayOf<Any?>(50),
+            HiddenApi.buildGetTasksArgs(arrayOf(Int::class.javaPrimitiveType!!)),
+        )
+        assertArrayEquals(
+            arrayOf<Any?>(50, false, false),
+            HiddenApi.buildGetTasksArgs(
+                arrayOf(
+                    Int::class.javaPrimitiveType!!,
+                    Boolean::class.javaPrimitiveType!!,
+                    Boolean::class.javaPrimitiveType!!,
+                ),
+            ),
+        )
+        assertArrayEquals(
+            arrayOf<Any?>(50, false, false, -1),
+            HiddenApi.buildGetTasksArgs(
+                arrayOf(
+                    Int::class.javaPrimitiveType!!,
+                    Boolean::class.javaPrimitiveType!!,
+                    Boolean::class.javaPrimitiveType!!,
+                    Int::class.javaPrimitiveType!!,
+                ),
+            ),
+        )
+        assertNull(HiddenApi.buildGetTasksArgs(arrayOf(String::class.java)))
+        assertNull(
+            HiddenApi.buildGetTasksArgs(
+                arrayOf(Int::class.javaPrimitiveType!!, String::class.java),
+            ),
+        )
+    }
+
+    @Test
+    fun appLaunchSkipsLegacyStackMoveWhenBinderAlreadyMovedTask() {
+        val cmd = HiddenApi.buildLaunchAppShellCommand(
+            packageName = "com.ss.android.ugc.aweme",
+            displayId = 42,
+            forceFullscreenWindowingMode = true,
+            skipLegacyStackMove = true,
+        )
+
+        assertFalse(cmd.contains("am stack list"))
+        assertFalse(cmd.contains("am display move-stack"))
+        assertTrue(
+            cmd.contains(
+                "am start --display 42 --windowingMode 1 -f 0x10000000 " +
                     "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\"",
             ),
         )

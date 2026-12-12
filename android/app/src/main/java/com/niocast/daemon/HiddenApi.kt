@@ -339,12 +339,14 @@ object HiddenApi {
     ): Int {
         // Intentionally omit VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT so portrait-locked apps
         // never rotate a landscape fullscreen virtual display 90° sideways on the car browser.
+        // Also omit VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL so VirtualDisplay.release()
+        // falls back to REMOVE_MODE_MOVE_CONTENT_TO_PRIMARY, sending tasks to the primary display's
+        // background instead of finishing/destroying activities.
         // Independent app cast displays (ownContentOnly = true) also omit
         // VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS so Android does not draw a
         // redundant top status bar inside app cast windows (only the main screen mirror keeps it).
         var flags = VIRTUAL_DISPLAY_FLAG_PUBLIC or
             VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH or
-            VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL or
             VIRTUAL_DISPLAY_FLAG_TRUSTED or
             VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED
         if (showSystemDecorations) {
@@ -360,7 +362,6 @@ object HiddenApi {
         return VIRTUAL_DISPLAY_FLAG_PUBLIC or
             VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
             VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH or
-            VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL or
             VIRTUAL_DISPLAY_FLAG_TRUSTED
     }
 
@@ -646,6 +647,11 @@ object HiddenApi {
                 if (displayId > 0 && Build.VERSION.SDK_INT >= 29) {
                     setDisplayWindowingMode(displayId, WINDOWING_MODE_FULLSCREEN)
                 }
+                val movedViaBinder = if (displayId > 0 && Build.VERSION.SDK_INT >= 29) {
+                    moveExistingTaskToDisplay(packageName, displayId)
+                } else {
+                    false
+                }
                 val moveCmd = arrayOf(
                     "sh",
                     "-c",
@@ -653,6 +659,7 @@ object HiddenApi {
                         packageName = packageName,
                         displayId = displayId,
                         forceFullscreenWindowingMode = Build.VERSION.SDK_INT >= 28,
+                        skipLegacyStackMove = movedViaBinder,
                     ),
                 )
                 val proc = Runtime.getRuntime().exec(moveCmd)
@@ -664,6 +671,78 @@ object HiddenApi {
                 Log.e(TAG, "launchAppOnDisplay failed: ${t.message}")
             }
         }, "launch-$packageName").start()
+    }
+
+    internal fun buildGetTasksArgs(
+        paramTypes: Array<Class<*>>,
+        maxNum: Int = 50,
+    ): Array<Any?>? {
+        if (paramTypes.isEmpty()) return null
+        if (paramTypes[0] != Int::class.javaPrimitiveType && paramTypes[0] != Int::class.javaObjectType) {
+            return null
+        }
+        val args = arrayOfNulls<Any?>(paramTypes.size)
+        args[0] = maxNum
+        for (i in 1 until paramTypes.size) {
+            args[i] = when (paramTypes[i]) {
+                Boolean::class.javaPrimitiveType, Boolean::class.javaObjectType -> false
+                Int::class.javaPrimitiveType, Int::class.javaObjectType -> -1 // Display.INVALID_DISPLAY
+                else -> return null
+            }
+        }
+        return args
+    }
+
+    private fun moveExistingTaskToDisplay(packageName: String, displayId: Int): Boolean {
+        if (displayId <= 0 || packageName.isBlank()) return false
+        return try {
+            val smClass = Class.forName("android.os.ServiceManager")
+            val binder = smClass.getMethod("getService", String::class.java)
+                .invoke(null, "activity_task") as? IBinder ?: return false
+            val stubClass = Class.forName("android.app.IActivityTaskManager\$Stub")
+            val atm = stubClass.getMethod("asInterface", IBinder::class.java)
+                .invoke(null, binder) ?: return false
+
+            val getTasksCandidates = atm.javaClass.methods
+                .filter { it.name == "getTasks" }
+                .sortedByDescending { it.parameterTypes.size }
+            val tasks = getTasksCandidates.firstNotNullOfOrNull { method ->
+                val args = buildGetTasksArgs(method.parameterTypes) ?: return@firstNotNullOfOrNull null
+                method.invoke(atm, *args) as? List<*>
+            } ?: return false
+
+            val moveMethod = atm.javaClass.methods.firstOrNull { m ->
+                (m.name == "moveRootTaskToDisplay" || m.name == "moveStackToDisplay") &&
+                    m.parameterTypes.size == 2 &&
+                    m.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                    m.parameterTypes[1] == Int::class.javaPrimitiveType
+            } ?: return false
+
+            for (item in tasks) {
+                val taskInfo = item as? android.app.ActivityManager.RunningTaskInfo ?: continue
+                val matches = taskInfo.baseActivity?.packageName == packageName ||
+                    taskInfo.topActivity?.packageName == packageName ||
+                    (Build.VERSION.SDK_INT >= 29 && taskInfo.baseIntent?.component?.packageName == packageName)
+                if (!matches) continue
+
+                @Suppress("DEPRECATION")
+                val taskId = if (Build.VERSION.SDK_INT >= 29) taskInfo.taskId else taskInfo.id
+                if (taskId <= 0) continue
+
+                val currentDisplayId = runCatching {
+                    taskInfo.javaClass.getField("displayId").getInt(taskInfo)
+                }.getOrNull()
+                if (currentDisplayId == displayId) return true
+
+                moveMethod.invoke(atm, taskId, displayId)
+                Log.i(TAG, "Moved existing task $taskId ($packageName) -> display $displayId via ${moveMethod.name}")
+                return true
+            }
+            false
+        } catch (t: Throwable) {
+            Log.w(TAG, "moveExistingTaskToDisplay($packageName -> d=$displayId) failed: ${t.cause?.message ?: t.message}")
+            false
+        }
     }
 
     /**
@@ -678,6 +757,7 @@ object HiddenApi {
         packageName: String,
         displayId: Int,
         forceFullscreenWindowingMode: Boolean,
+        skipLegacyStackMove: Boolean = false,
     ): String {
         val windowingModeArg = if (forceFullscreenWindowingMode) "--windowingMode 1 " else ""
         val launchFlags = if (packageName in RECREATE_ACTIVITY_ON_MOVE_PACKAGES) {
@@ -685,8 +765,13 @@ object HiddenApi {
         } else {
             FLAG_ACTIVITY_NEW_TASK
         }
-        return "TASK_ID=\$(am stack list | grep ' $packageName/' | head -n 1 | sed -n 's/.*taskId=\\([0-9]*\\):.*/\\1/p'); " +
-            "if [ -n \"\$TASK_ID\" ]; then am display move-stack \"\$TASK_ID\" $displayId; fi; " +
+        val legacyMovePrefix = if (skipLegacyStackMove) {
+            ""
+        } else {
+            "TASK_ID=\$(am stack list | grep ' $packageName/' | head -n 1 | sed -n 's/.*taskId=\\([0-9]*\\):.*/\\1/p'); " +
+                "if [ -n \"\$TASK_ID\" ]; then am display move-stack \"\$TASK_ID\" $displayId; fi; "
+        }
+        return legacyMovePrefix +
             "COMP=\$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER $packageName | tail -n 1); " +
             "if [ -n \"\$COMP\" ] && [ \"\$COMP\" != \"No activity found\" ]; then " +
             "am start --display $displayId ${windowingModeArg}-f $launchFlags -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"\$COMP\"; fi"
