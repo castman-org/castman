@@ -58,10 +58,10 @@ flowchart LR
 
   subgraph Car["蔚来车机浏览器 (NioBrowser / Web)"]
     PC_W["RTCPeerConnection\n(Two-Stage Pre-roll 锁定端口)"]
-    VE0["<video playsinline muted> stage-0"]
-    VE1["<video playsinline muted> stage-1"]
-    VE2["<video playsinline muted> stage-2"]
-    AE["<audio> + AudioOutput / Focus Anchor"]
+    VE0["video (playsinline muted) stage-0"]
+    VE1["video (playsinline muted) stage-1"]
+    VE2["video (playsinline muted) stage-2"]
+    AE["audio + AudioOutput / Focus Anchor"]
     CTRL["JS 主线程 (仅控制面)\n触控坐标 / 通知 / 品质策略"]
     PC_W -->|Hardware Overlay| VE0
     PC_W -->|Hardware Overlay| VE1
