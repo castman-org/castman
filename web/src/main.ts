@@ -171,8 +171,6 @@ const controlCenterModal = $<HTMLElement>("control-center-modal");
 const qualityPills = $<HTMLElement>("quality-pills");
 const btnAudioRoute = $<HTMLButtonElement>("btn-audio-route");
 const audioRouteSub = $<HTMLElement>("audio-route-sub");
-const btnScreenToggle = $<HTMLButtonElement>("btn-screen-toggle");
-const screenToggleSub = $<HTMLElement>("screen-toggle-sub");
 const btnCcTheme = $<HTMLButtonElement>("btn-cc-theme");
 const ccThemeIcon = document.getElementById("cc-theme-icon") as SVGElement | null;
 const ccThemeSub = $<HTMLElement>("cc-theme-sub");
@@ -262,7 +260,6 @@ let lastRoomProbedId = "";
 let regeneratingRoom = false;
 let autoRegenerateCount = 0;
 let phoneOnline = false;
-let phoneScreenOn = true;
 let audioRouteTarget: AudioOutputRoute = "device";
 let phoneReadiness: DeviceReadinessPayload | null = null;
 let allApps: AppEntry[] = [];
@@ -1410,9 +1407,6 @@ function exitCastView(): void {
   btnAudioRoute.style.display = "none";
   ccMuteRow.style.display = "none";
   btnMuteAudio.textContent = "静音";
-  phoneScreenOn = true;
-  btnScreenToggle.classList.remove("active");
-  screenToggleSub.textContent = "当前亮屏";
   btnNotifCenter.style.display = "none";
   btnControlCenter.style.display = "none";
   btnStopCast.style.display = "none";
@@ -1966,23 +1960,6 @@ function handleControlMessage(msg: ControlMessage): void {
       phoneNotifications = [...(msg.notifications ?? [])].slice(0, 40);
       unreadNotifCount = phoneNotifications.length;
       updateNotificationBadgesAndViews();
-      break;
-    }
-    case NC_CMD.DEVICE_SCREEN_POWER_ACK: {
-      if (msg.applied) {
-        phoneScreenOn = msg.poweredOn;
-        btnScreenToggle.classList.toggle("active", !phoneScreenOn);
-        screenToggleSub.textContent = phoneScreenOn ? "当前亮屏" : "已熄屏投屏";
-        showToast(
-          msg.poweredOn ? "手机屏幕已恢复亮屏" : "手机已进入熄屏投屏",
-          "success",
-        );
-      } else {
-        showToast(
-          "当前手机系统限制未能切换物理屏幕电源，投屏画面不受影响",
-          "warn",
-        );
-      }
       break;
     }
     case NC_CMD.STREAM_TELEMETRY: {
@@ -3333,20 +3310,7 @@ function bindUI(): void {
     openDownloadModal();
   });
 
-  // Screen power, Diagnostics, WebUSB, APK, Manual, Text Input inside Control Center
-  btnScreenToggle.addEventListener("click", () => {
-    const wantOn = !phoneScreenOn;
-    const sent = webrtc.sendControl({
-      cmd: NC_CMD.DEVICE_SCREEN_POWER,
-      poweredOn: wantOn,
-    });
-    if (sent) {
-      showToast(wantOn ? "已请求恢复手机亮屏…" : "已请求手机熄屏投屏…", "info");
-    } else {
-      showToast("请先开始投屏", "warn");
-    }
-  });
-
+  // Diagnostics, WebUSB, APK, Manual, Text Input inside Control Center
   btnCcTextInput.addEventListener("click", () => {
     const active = getOrderedActiveSlots();
     const target = active.find((s) => s.isFocused) ?? active[0];

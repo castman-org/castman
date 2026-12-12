@@ -241,6 +241,8 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
     "utf8",
   );
   assert.equal(indexHtml.includes("diag-turn-provider"), false, "TURN row must be removed");
+  assert.equal(indexHtml.includes("btn-screen-toggle"), false, "screen-off tile must be removed");
+  assert.equal(indexHtml.includes("手机熄屏"), false, "screen-off UI copy must be removed");
   assert.match(indexHtml, /<title>NIO Cast[^<]*<\/title>/);
   assert.match(
     indexHtml,
@@ -274,6 +276,7 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
   }
 
   const mainTs = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+  assert.equal(mainTs.includes("DEVICE_SCREEN_POWER"), false, "web must not send or handle screen-off command");
   assert.match(mainTs, /let audioRouteTarget:\s*AudioOutputRoute\s*=\s*"device";/);
   assert.match(mainTs, /function enterCastView\(\): void \{[\s\S]*?audioRouteTarget = "device";/);
   assert.match(mainTs, /signaling\.stopReconnect\(\)/);
