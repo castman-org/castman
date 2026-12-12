@@ -18,6 +18,9 @@ Run real-runtime visual and interaction checks after every UI/UX edit. Never dec
 - Check live channel availability before testing:
   - **Web**: local Vite dev server (`npm --prefix web run dev -- --host 127.0.0.1 --port 5173 --strictPort`) or deployed URL (`https://nio-cast.wnli.cc/`), inspected with the `browser` subagent / Chrome Remote Debugging. (On Windows, a local server intended for the user's browser or external access must run with `BypassSandbox: true`.)
   - **Android**: run `adb devices` to confirm a physical device or emulator is `device` (online).
+    If `adb` is not on `PATH` on Windows or `adb devices` is empty, probe common SDK/emulator binaries before reporting a missing device:
+    - Android SDK: `%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe`
+    - MuMu Emulator: `C:\Program Files\Netease\MuMu\nx_main\adb.exe` and `MuMuManager.exe info -v all` (if `is_android_started` is `true`, read `adb_port` such as `16384` and run `adb connect 127.0.0.1:<adb_port>`).
 
 ## 2. Web Live Verification (Browser / Chrome Remote Debugging)
 
@@ -47,6 +50,19 @@ Run real-runtime visual and interaction checks after every UI/UX edit. Never dec
    - **Never** run `adb exec-out screencap -p > file.png` in Windows PowerShell 5.1 (`>` encodes stdout as UTF-16LE and corrupts the PNG binary).
    - Inspect every pulled PNG directly with `read_file` to verify layout, typography, contrast, theme tokens, alignment, and state changes.
    - Clean up temporary `/sdcard/*.png` files afterward if appropriate.
+5. **Cross-device notification sync E2E checks (when modifying notification forwarding/dismissal)**:
+   - Grant permissions & listener access:
+     ```powershell
+     adb -s <serial> shell pm grant com.niocast.cloud android.permission.POST_NOTIFICATIONS
+     adb -s <serial> shell cmd notification allow_listener com.niocast.cloud/com.niocast.service.CastNotificationListenerService
+     ```
+   - Post test notifications, inspect live Android shade records, expand the shade for screenshot inspection, and check service logs after Web actions:
+     ```powershell
+     adb -s <serial> shell cmd notification post -S bigtext -t "TestContact1" "niocast_e2e_1" "First test notification"
+     adb -s <serial> shell dumpsys notification --noredact
+     adb -s <serial> shell cmd statusbar expand-notifications
+     adb -s <serial> logcat -d -s NioCastSvc
+     ```
 
 ## 4. Blockers & Post-Fix Re-Verification
 
