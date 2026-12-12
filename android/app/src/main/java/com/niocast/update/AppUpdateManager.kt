@@ -37,6 +37,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -93,6 +94,8 @@ class AppUpdateManager private constructor(context: Context) {
     private val _autoCheckEnabled = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CHECK, true))
     val autoCheckEnabled: StateFlow<Boolean> = _autoCheckEnabled
 
+    private val checkLock = Any()
+
     @Volatile
     private var checkJob: Job? = null
 
@@ -101,6 +104,14 @@ class AppUpdateManager private constructor(context: Context) {
 
     @Volatile
     private var activeCall: Call? = null
+
+    @Volatile
+    private var activeCheckCall: Call? = null
+
+    @Volatile
+    private var checkInFlight: Boolean = false
+
+    private val checkGeneration = AtomicLong(0L)
 
     @Volatile
     private var hasCompletedAutoCheckThisProcess: Boolean = false
@@ -195,37 +206,56 @@ class AppUpdateManager private constructor(context: Context) {
      * Checks `GET <serverUrl>/api/app/latest` for a newer APK release.
      */
     fun checkForUpdates(serverUrl: String, manual: Boolean, isCasting: Boolean) {
-        val current = _state.value
-        if (current is UpdateState.Downloading || current is UpdateState.Verifying) {
-            return
-        }
-        if (!manual && (current is UpdateState.Checking || current is UpdateState.ReadyToInstall)) {
-            return
-        }
-
         val effectiveUrl = serverUrl.trim().ifBlank { BuildConfig.DEFAULT_SERVER_URL }
         val apiUrl = AppUpdatePolicy.resolveApiLatestUrl(effectiveUrl, forceFresh = true)
         if (apiUrl == null) {
             if (manual) {
-                _state.value = UpdateState.Error("请先在上方填写有效的 Cloudflare Worker 服务地址（https://...）")
+                synchronized(checkLock) {
+                    val live = _state.value
+                    if (live !is UpdateState.Downloading && live !is UpdateState.Verifying) {
+                        _state.value = UpdateState.Error("请先在上方填写有效的 Cloudflare Worker 服务地址（https://...）")
+                    }
+                }
             }
             return
         }
 
-        val priorState = current
-        lastServerUrl = effectiveUrl
-        checkJob?.cancel()
-        checkJob = scope.launch {
+        val priorState: UpdateState
+        val gen: Long
+        synchronized(checkLock) {
+            val current = _state.value
+            if (current is UpdateState.Downloading || current is UpdateState.Verifying) {
+                return
+            }
+            if (!manual && (checkInFlight || current is UpdateState.Checking || current is UpdateState.ReadyToInstall)) {
+                return
+            }
+            priorState = current
+            lastServerUrl = effectiveUrl
+            gen = checkGeneration.incrementAndGet()
+            checkInFlight = true
+            activeCheckCall?.cancel()
+            activeCheckCall = null
+            checkJob?.cancel()
             if (manual || priorState !is UpdateState.UpdateAvailable) {
                 _state.value = UpdateState.Checking(manual = manual)
             }
+        }
+
+        checkJob = scope.launch {
             try {
                 val reqBuilder = Request.Builder()
                     .url(apiUrl)
                     .header("Accept", "application/json")
                     .cacheControl(CacheControl.FORCE_NETWORK)
 
-                val release = http.newCall(reqBuilder.build()).execute().use { resp ->
+                val call = http.newCall(reqBuilder.build())
+                synchronized(checkLock) {
+                    if (gen != checkGeneration.get()) return@launch
+                    activeCheckCall = call
+                }
+
+                val release = call.execute().use { resp ->
                     if (!resp.isSuccessful) {
                         throw IOException("HTTP ${resp.code}")
                     }
@@ -233,68 +263,128 @@ class AppUpdateManager private constructor(context: Context) {
                     parseLatestRelease(bodyStr)
                 }
 
-                val nowMs = System.currentTimeMillis()
-                prefs.edit().putLong(KEY_LAST_CHECK_MS, nowMs).apply()
-                hasCompletedAutoCheckThisProcess = true
+                coroutineContext.ensureActive()
+                if (gen != checkGeneration.get()) return@launch
 
+                val nowMs = System.currentTimeMillis()
                 if (release == null) {
-                    _state.value = if (manual) {
-                        UpdateState.UpToDate(
-                            currentVersionName = BuildConfig.VERSION_NAME,
-                            currentVersionCode = BuildConfig.VERSION_CODE,
-                            checkedAtMs = nowMs,
-                            serverHasRelease = false,
-                        )
-                    } else {
-                        UpdateState.Idle
+                    synchronized(checkLock) {
+                        if (gen != checkGeneration.get()) return@launch
+                        val liveState = _state.value
+                        if (liveState is UpdateState.Downloading ||
+                            liveState is UpdateState.Verifying ||
+                            liveState is UpdateState.ReadyToInstall
+                        ) {
+                            return@launch
+                        }
+                        prefs.edit().putLong(KEY_LAST_CHECK_MS, nowMs).apply()
+                        hasCompletedAutoCheckThisProcess = true
+                        _state.value = if (manual) {
+                            UpdateState.UpToDate(
+                                currentVersionName = BuildConfig.VERSION_NAME,
+                                currentVersionCode = BuildConfig.VERSION_CODE,
+                                checkedAtMs = nowMs,
+                                serverHasRelease = false,
+                            )
+                        } else {
+                            UpdateState.Idle
+                        }
                     }
                     return@launch
                 }
 
                 val skippedCode = prefs.getInt(KEY_SKIPPED_VERSION_CODE, 0)
-                when (
-                    val evaluation = AppUpdatePolicy.evaluateUpdate(
-                        currentVersionCode = BuildConfig.VERSION_CODE,
-                        currentVersionName = BuildConfig.VERSION_NAME,
-                        remote = release,
-                        skippedVersionCode = skippedCode,
-                    )
-                ) {
+                val evaluation = AppUpdatePolicy.evaluateUpdate(
+                    currentVersionCode = BuildConfig.VERSION_CODE,
+                    currentVersionName = BuildConfig.VERSION_NAME,
+                    remote = release,
+                    skippedVersionCode = skippedCode,
+                )
+                val cachedFile = when (evaluation) {
                     is UpdateAvailability.UpToDate -> {
                         cleanupObsoleteApksInternal()
-                        _state.value = UpdateState.UpToDate(
-                            currentVersionName = BuildConfig.VERSION_NAME,
-                            currentVersionCode = BuildConfig.VERSION_CODE,
-                            checkedAtMs = nowMs,
-                            serverHasRelease = true,
-                        )
+                        null
+                    }
+                    is UpdateAvailability.Available -> findVerifiedCachedApk(evaluation.release)
+                }
+
+                coroutineContext.ensureActive()
+                synchronized(checkLock) {
+                    if (gen != checkGeneration.get()) return@launch
+                    val liveState = _state.value
+                    if (liveState is UpdateState.Downloading ||
+                        liveState is UpdateState.Verifying ||
+                        liveState is UpdateState.ReadyToInstall
+                    ) {
+                        return@launch
                     }
 
-                    is UpdateAvailability.Available -> {
-                        val cachedFile = findVerifiedCachedApk(evaluation.release)
-                        val sameExistingVersion = priorState is UpdateState.UpdateAvailable &&
-                            priorState.release.versionCode == evaluation.release.versionCode
-                        val showDialog = when {
-                            manual -> true
-                            sameExistingVersion -> priorState.showDialog
-                            else -> !evaluation.skipped && !isCasting
+                    prefs.edit().putLong(KEY_LAST_CHECK_MS, nowMs).apply()
+                    hasCompletedAutoCheckThisProcess = true
+
+                    when (evaluation) {
+                        is UpdateAvailability.UpToDate -> {
+                            _state.value = UpdateState.UpToDate(
+                                currentVersionName = BuildConfig.VERSION_NAME,
+                                currentVersionCode = BuildConfig.VERSION_CODE,
+                                checkedAtMs = nowMs,
+                                serverHasRelease = true,
+                            )
                         }
-                        _state.value = UpdateState.UpdateAvailable(
-                            release = evaluation.release,
-                            mandatory = evaluation.mandatory,
-                            showDialog = showDialog,
-                            cachedApkReady = cachedFile != null,
-                        )
+
+                        is UpdateAvailability.Available -> {
+                            val showDialog = AppUpdatePolicy.resolveShowUpdateDialog(
+                                manual = manual,
+                                isCasting = isCasting,
+                                skipped = evaluation.skipped,
+                                releaseVersionCode = evaluation.release.versionCode,
+                                priorState = priorState,
+                                liveState = liveState,
+                            )
+                            _state.value = UpdateState.UpdateAvailable(
+                                release = evaluation.release,
+                                mandatory = evaluation.mandatory,
+                                showDialog = showDialog,
+                                cachedApkReady = cachedFile != null,
+                            )
+                        }
                     }
                 }
             } catch (e: CancellationException) {
+                synchronized(checkLock) {
+                    if (gen == checkGeneration.get() && _state.value is UpdateState.Checking) {
+                        _state.value = if (priorState is UpdateState.UpdateAvailable) {
+                            priorState
+                        } else {
+                            UpdateState.Idle
+                        }
+                    }
+                }
                 throw e
             } catch (t: Throwable) {
                 Log.w(TAG, "Update check failed (manual=$manual): ${t.message}")
-                _state.value = when {
-                    manual -> UpdateState.Error("检查更新失败：${readableError(t)}")
-                    priorState is UpdateState.UpdateAvailable -> priorState
-                    else -> UpdateState.Idle
+                synchronized(checkLock) {
+                    if (gen != checkGeneration.get()) return@launch
+                    val liveState = _state.value
+                    if (liveState is UpdateState.Downloading ||
+                        liveState is UpdateState.Verifying ||
+                        liveState is UpdateState.ReadyToInstall
+                    ) {
+                        return@launch
+                    }
+                    _state.value = when {
+                        manual -> UpdateState.Error("检查更新失败：${readableError(t)}")
+                        liveState is UpdateState.UpdateAvailable -> liveState
+                        priorState is UpdateState.UpdateAvailable -> priorState
+                        else -> UpdateState.Idle
+                    }
+                }
+            } finally {
+                synchronized(checkLock) {
+                    if (gen == checkGeneration.get()) {
+                        checkInFlight = false
+                        activeCheckCall = null
+                    }
                 }
             }
         }

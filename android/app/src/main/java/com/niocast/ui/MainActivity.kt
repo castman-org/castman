@@ -395,7 +395,6 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
 
     LaunchedEffect(Unit) {
         updateManager.cleanupObsoleteApksAsync()
-        updateManager.autoCheckIfNeeded(serverUrl, isCasting = serviceState.casting, isColdLaunch = true)
         val initialPairing = pairingStore.loadPairing()
         persistedPairing = initialPairing
         if (initialPairing != null) {

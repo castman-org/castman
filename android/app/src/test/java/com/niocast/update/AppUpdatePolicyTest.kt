@@ -217,4 +217,109 @@ class AppUpdatePolicyTest {
         assertEquals("500 KB/s", AppUpdatePolicy.formatSpeed(500 * 1024L))
         assertEquals("2.5 MB/s", AppUpdatePolicy.formatSpeed((2.5 * 1024 * 1024).toLong()))
     }
+
+    @Test
+    fun resolveShowUpdateDialogPreservesLiveDialogStateAndManualOverride() {
+        val rel105 = sampleRelease(versionName = "1.0.5", versionCode = 105)
+        val rel106 = sampleRelease(versionName = "1.0.6", versionCode = 106)
+        val hidden105 = UpdateState.UpdateAvailable(
+            release = rel105,
+            mandatory = false,
+            showDialog = false,
+            cachedApkReady = false,
+        )
+        val shown105 = hidden105.copy(showDialog = true)
+
+        // Manual check always shows dialog
+        assertTrue(
+            AppUpdatePolicy.resolveShowUpdateDialog(
+                manual = true,
+                isCasting = true,
+                skipped = true,
+                releaseVersionCode = 105,
+                priorState = hidden105,
+                liveState = hidden105,
+            ),
+        )
+
+        // In-flight reopenDialog (liveState.showDialog = true) must not be clobbered by priorState.showDialog = false
+        assertTrue(
+            AppUpdatePolicy.resolveShowUpdateDialog(
+                manual = false,
+                isCasting = false,
+                skipped = false,
+                releaseVersionCode = 105,
+                priorState = hidden105,
+                liveState = shown105,
+            ),
+        )
+
+        // In-flight dismissDialog (liveState.showDialog = false) must be respected
+        assertFalse(
+            AppUpdatePolicy.resolveShowUpdateDialog(
+                manual = false,
+                isCasting = false,
+                skipped = false,
+                releaseVersionCode = 105,
+                priorState = shown105,
+                liveState = hidden105,
+            ),
+        )
+
+        // When liveState is Checking, fall back to priorState.showDialog for same version
+        assertFalse(
+            AppUpdatePolicy.resolveShowUpdateDialog(
+                manual = false,
+                isCasting = false,
+                skipped = false,
+                releaseVersionCode = 105,
+                priorState = hidden105,
+                liveState = UpdateState.Checking(manual = false),
+            ),
+        )
+        assertTrue(
+            AppUpdatePolicy.resolveShowUpdateDialog(
+                manual = false,
+                isCasting = false,
+                skipped = false,
+                releaseVersionCode = 105,
+                priorState = shown105,
+                liveState = UpdateState.Checking(manual = false),
+            ),
+        )
+
+        // Newer release ignores prior version's hidden dialog and evaluates skipped/casting flags
+        assertTrue(
+            AppUpdatePolicy.resolveShowUpdateDialog(
+                manual = false,
+                isCasting = false,
+                skipped = false,
+                releaseVersionCode = 106,
+                priorState = hidden105,
+                liveState = hidden105,
+            ),
+        )
+        assertFalse(
+            AppUpdatePolicy.resolveShowUpdateDialog(
+                manual = false,
+                isCasting = false,
+                skipped = true,
+                releaseVersionCode = 106,
+                priorState = UpdateState.Idle,
+                liveState = UpdateState.Idle,
+            ),
+        )
+        assertFalse(
+            AppUpdatePolicy.resolveShowUpdateDialog(
+                manual = false,
+                isCasting = true,
+                skipped = false,
+                releaseVersionCode = 106,
+                priorState = UpdateState.Idle,
+                liveState = UpdateState.Idle,
+            ),
+        )
+        // Unused variable check guard: ensure rel106 referenced cleanly
+        assertEquals(106, rel106.versionCode)
+    }
 }

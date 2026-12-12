@@ -112,6 +112,28 @@ object AppUpdatePolicy {
     }
 
     /**
+     * Resolves whether the update prompt dialog should be shown when an update check reports an
+     * available release, preserving any in-flight user interaction on [liveState] (such as
+     * reopening or dismissing the dialog while a background check was running).
+     */
+    fun resolveShowUpdateDialog(
+        manual: Boolean,
+        isCasting: Boolean,
+        skipped: Boolean,
+        releaseVersionCode: Int,
+        priorState: UpdateState,
+        liveState: UpdateState,
+    ): Boolean {
+        if (manual) return true
+        val existing = (liveState as? UpdateState.UpdateAvailable)
+            ?: (priorState as? UpdateState.UpdateAvailable)
+        if (existing != null && existing.release.versionCode == releaseVersionCode) {
+            return existing.showDialog
+        }
+        return !skipped && !isCasting
+    }
+
+    /**
      * Compares two semantic version strings (e.g. `1.2.10` vs `v1.2.3`, handling optional `-pre` tags).
      */
     fun compareSemver(a: String, b: String): Int {

@@ -75,6 +75,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import com.niocast.BuildConfig
 import com.niocast.network.DiagnosticLogStore
@@ -1916,6 +1917,10 @@ internal fun UpdatePromptDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = !state.mandatory,
+            dismissOnClickOutside = false,
+        ),
         title = { Text(title) },
         text = {
             Column(
