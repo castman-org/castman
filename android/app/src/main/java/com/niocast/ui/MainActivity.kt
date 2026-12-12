@@ -80,6 +80,7 @@ import com.niocast.privilege.ActivationSnapshot
 import com.niocast.privilege.PrivilegeManager
 import com.niocast.service.CastNotificationListenerService
 import com.niocast.service.CastServiceState
+import com.niocast.service.CastStartRequestPolicy
 import com.niocast.service.NioCastSessionService
 import com.niocast.service.WirelessPairingService
 import com.niocast.signaling.EdgeSignalingClient
@@ -1179,24 +1180,26 @@ private fun HomeCockpitScreen(
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                             }
+                            val showPendingRequest = CastStartRequestPolicy.shouldShowPendingCastRequest(serviceState)
                             if (!serviceState.lastError.isNullOrBlank()) {
                                 Text(
                                     text = serviceState.lastError,
                                     fontSize = 12.sp,
                                     color = semantic.dangerText,
                                 )
-                            } else if (serviceState.signalingStatus.contains("发起投屏")) {
+                            } else if (showPendingRequest) {
                                 Text(
-                                    text = serviceState.signalingStatus,
+                                    text = "已向车机发起投屏请求…",
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                             }
 
-                            val canStartCast = serviceState.webOnline && isActivatedReady
+                            val canStartCast = serviceState.webOnline && isActivatedReady && !serviceState.castRequestPending
                             val startLabel = when {
                                 !serviceState.webOnline -> "等待车机上线后开始"
                                 !isActivatedReady -> "请先完成上方激活"
+                                serviceState.castRequestPending -> "正在发起投屏…"
                                 else -> "开始投屏"
                             }
 

@@ -68,4 +68,12 @@ object CastStartRequestPolicy {
             pairEpoch = effectiveEpoch,
         )
     }
+
+    fun shouldShowPendingCastRequest(state: CastServiceState): Boolean {
+        return state.paired &&
+            state.webOnline &&
+            !state.casting &&
+            state.castRequestPending &&
+            state.lastError.isNullOrBlank()
+    }
 }

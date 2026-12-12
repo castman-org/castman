@@ -5,6 +5,7 @@ import com.niocast.signaling.PairedCarInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -189,5 +190,39 @@ class CastStartRequestPolicyTest {
         assertEquals("room_1", finalState.roomId)
         assertEquals("Chrome 浏览器", finalState.browserLabel)
         assertTrue(finalState.wifi.wifiConnected)
+    }
+
+    @Test
+    fun hidesPendingCastRequestBannerInIdleStandbyEvenWithLegacySignalingStatusText() {
+        val state = CastServiceState(
+            running = true,
+            paired = true,
+            roomId = "room_1",
+            webOnline = true,
+            casting = false,
+            castRequestPending = false,
+            signalingStatus = "已向车机发起投屏请求…",
+            lastError = null,
+        )
+        assertFalse(CastStartRequestPolicy.shouldShowPendingCastRequest(state))
+    }
+
+    @Test
+    fun showsPendingCastRequestBannerOnlyWhenPairedOnlineNotCastingPendingAndNoError() {
+        val pending = CastServiceState(
+            running = true,
+            paired = true,
+            roomId = "room_1",
+            webOnline = true,
+            casting = false,
+            castRequestPending = true,
+            lastError = null,
+        )
+        assertTrue(CastStartRequestPolicy.shouldShowPendingCastRequest(pending))
+
+        assertFalse(CastStartRequestPolicy.shouldShowPendingCastRequest(pending.copy(casting = true)))
+        assertFalse(CastStartRequestPolicy.shouldShowPendingCastRequest(pending.copy(webOnline = false)))
+        assertFalse(CastStartRequestPolicy.shouldShowPendingCastRequest(pending.copy(paired = false)))
+        assertFalse(CastStartRequestPolicy.shouldShowPendingCastRequest(pending.copy(lastError = "车机暂未响应")))
     }
 }
