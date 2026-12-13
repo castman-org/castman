@@ -1123,18 +1123,35 @@ object HiddenApi {
         }
     }
 
+    @android.annotation.SuppressLint("PrivateApi", "BlockedPrivateApi", "DiscouragedPrivateApi")
+    private fun getDeviceIdleController(): Any? = runCatching {
+        val smClass = Class.forName("android.os.ServiceManager")
+        val binder = smClass.getMethod("getService", String::class.java)
+            .invoke(null, "deviceidle") as? IBinder ?: return@runCatching null
+        val stubClass = Class.forName("android.os.IDeviceIdleController\$Stub")
+        stubClass.getMethod("asInterface", IBinder::class.java)
+            .invoke(null, binder)
+    }.getOrNull()
+
+    /**
+     * Queries whether [packageName] is currently on the system Doze power-save whitelist.
+     * Returns null when the Binder query is unavailable.
+     */
+    fun isPowerSaveWhitelisted(packageName: String): Boolean? {
+        return runCatching {
+            val controller = getDeviceIdleController() ?: return@runCatching null
+            controller.javaClass.getMethod("isPowerSaveWhitelistApp", String::class.java)
+                .invoke(controller, packageName) as? Boolean
+        }.getOrNull()
+    }
+
     /**
      * Adds [packageName] to the system Doze power-save whitelist using UID-2000 shell privileges
      * via `IDeviceIdleController.addPowerSaveWhitelistApp`, falling back to `dumpsys deviceidle`.
      */
     fun addPowerSaveWhitelistApp(packageName: String): Boolean {
         val binderOk = runCatching {
-            val smClass = Class.forName("android.os.ServiceManager")
-            val binder = smClass.getMethod("getService", String::class.java)
-                .invoke(null, "deviceidle") as? IBinder ?: return@runCatching false
-            val stubClass = Class.forName("android.os.IDeviceIdleController\$Stub")
-            val controller = stubClass.getMethod("asInterface", IBinder::class.java)
-                .invoke(null, binder) ?: return@runCatching false
+            val controller = getDeviceIdleController() ?: return@runCatching false
             controller.javaClass.getMethod("addPowerSaveWhitelistApp", String::class.java)
                 .invoke(controller, packageName)
             Log.i(TAG, "Whitelisted $packageName in Doze via IDeviceIdleController")
@@ -1155,6 +1172,141 @@ object HiddenApi {
             Log.w(TAG, "dumpsys deviceidle whitelist failed: ${t.message}")
             false
         }
+    }
+
+    /**
+     * Removes [packageName] from the system Doze power-save whitelist using UID-2000 shell privileges
+     * via `IDeviceIdleController.removePowerSaveWhitelistApp`, falling back to `dumpsys deviceidle`.
+     */
+    fun removePowerSaveWhitelistApp(packageName: String): Boolean {
+        val binderOk = runCatching {
+            val controller = getDeviceIdleController() ?: return@runCatching false
+            controller.javaClass.getMethod("removePowerSaveWhitelistApp", String::class.java)
+                .invoke(controller, packageName)
+            Log.i(TAG, "Removed $packageName from Doze whitelist via IDeviceIdleController")
+            true
+        }.getOrElse { t ->
+            Log.w(TAG, "IDeviceIdleController remove whitelist failed: ${t.cause?.message ?: t.message}")
+            false
+        }
+        if (binderOk) return true
+        return runCatching {
+            val proc = Runtime.getRuntime().exec(
+                arrayOf("dumpsys", "deviceidle", "whitelist", "-$packageName"),
+            )
+            val code = proc.waitFor()
+            Log.i(TAG, "Removed $packageName from Doze whitelist via dumpsys deviceidle (exit=$code)")
+            code == 0
+        }.getOrElse { t ->
+            Log.w(TAG, "dumpsys deviceidle remove whitelist failed: ${t.message}")
+            false
+        }
+    }
+
+    /**
+     * Grants [packageName] a temporary Doze/background power-save whitelist lease ([durationMs])
+     * so OEM background controllers keep the active cast app unfrozen even during muted/static scenes.
+     */
+    @android.annotation.SuppressLint("PrivateApi", "BlockedPrivateApi", "DiscouragedPrivateApi")
+    fun addPowerSaveTempWhitelistApp(packageName: String, durationMs: Long = 300_000L): Boolean {
+        val binderOk = runCatching {
+            val controller = getDeviceIdleController() ?: return@runCatching false
+            val methods = controller.javaClass.methods.filter { it.name == "addPowerSaveTempWhitelistApp" }
+            for (m in methods) {
+                val p = m.parameterTypes
+                val args: Array<Any?>? = when {
+                    p.size == 5 &&
+                        p[0] == String::class.java &&
+                        p[1] == Long::class.javaPrimitiveType &&
+                        p[2] == Int::class.javaPrimitiveType &&
+                        p[3] == Int::class.javaPrimitiveType &&
+                        p[4] == String::class.java ->
+                        arrayOf(packageName, durationMs, 0, 0, "niocast")
+                    p.size == 4 &&
+                        p[0] == String::class.java &&
+                        p[1] == Long::class.javaPrimitiveType &&
+                        p[2] == Int::class.javaPrimitiveType &&
+                        p[3] == String::class.java ->
+                        arrayOf(packageName, durationMs, 0, "niocast")
+                    else -> null
+                }
+                if (args != null) {
+                    m.invoke(controller, *args)
+                    return@runCatching true
+                }
+            }
+            false
+        }.getOrElse { t ->
+            Log.w(TAG, "IDeviceIdleController tempwhitelist failed: ${t.cause?.message ?: t.message}")
+            false
+        }
+        if (binderOk) return true
+        return runCatching {
+            val proc = Runtime.getRuntime().exec(
+                arrayOf("cmd", "deviceidle", "tempwhitelist", "-u", "0", "-d", durationMs.toString(), packageName),
+            )
+            proc.waitFor() == 0
+        }.getOrDefault(false)
+    }
+
+    internal fun buildSetStandbyBucketArgs(
+        paramTypes: Array<Class<*>>,
+        packageName: String,
+        bucket: Int,
+        userId: Int = 0,
+    ): Array<Any?>? {
+        return when {
+            paramTypes.size == 3 &&
+                paramTypes[0] == String::class.java &&
+                paramTypes[1] == Int::class.javaPrimitiveType &&
+                paramTypes[2] == Int::class.javaPrimitiveType ->
+                arrayOf(packageName, bucket, userId)
+            paramTypes.size == 2 &&
+                paramTypes[0] == String::class.java &&
+                paramTypes[1] == Int::class.javaPrimitiveType ->
+                arrayOf(packageName, bucket)
+            else -> null
+        }
+    }
+
+    /**
+     * Promotes [packageName] to `STANDBY_BUCKET_ACTIVE` (10) so OEM thermal/freezer daemons
+     * do not classify an active virtual-display app as `RARE` (40).
+     */
+    @android.annotation.SuppressLint("PrivateApi", "BlockedPrivateApi", "DiscouragedPrivateApi")
+    fun setAppStandbyBucketActive(packageName: String): Boolean {
+        val binderOk = runCatching {
+            val smClass = Class.forName("android.os.ServiceManager")
+            val binder = smClass.getMethod("getService", String::class.java)
+                .invoke(null, "usagestats") as? IBinder ?: return@runCatching false
+            val stubClass = Class.forName("android.app.usage.IUsageStatsManager\$Stub")
+            val mgr = stubClass.getMethod("asInterface", IBinder::class.java)
+                .invoke(null, binder) ?: return@runCatching false
+            val methods = mgr.javaClass.methods.filter { it.name == "setAppStandbyBucket" }
+            for (m in methods) {
+                val args = buildSetStandbyBucketArgs(
+                    paramTypes = m.parameterTypes,
+                    packageName = packageName,
+                    bucket = 10,
+                    userId = 0,
+                )
+                if (args != null) {
+                    m.invoke(mgr, *args)
+                    return@runCatching true
+                }
+            }
+            false
+        }.getOrElse { t ->
+            Log.w(TAG, "IUsageStatsManager.setAppStandbyBucket failed: ${t.cause?.message ?: t.message}")
+            false
+        }
+        if (binderOk) return true
+        return runCatching {
+            val proc = Runtime.getRuntime().exec(
+                arrayOf("am", "set-standby-bucket", packageName, "active"),
+            )
+            proc.waitFor() == 0
+        }.getOrDefault(false)
     }
 
     /**
@@ -1212,6 +1364,35 @@ object HiddenApi {
         }.getOrElse { t ->
             Log.w(TAG, "acquireShellScreenDimWakeLock failed: ${t.cause?.message ?: t.message}")
             null
+        }
+    }
+
+    /**
+     * Pulses a short `ACQUIRE_CAUSES_WAKEUP` wake lock when Display 0 is asleep (e.g. after Power
+     * key or idle timeout) so `PowerManager` transitions interactive before SurfaceControl turns
+     * the physical panel back on.
+     */
+    @Suppress("DEPRECATION")
+    @android.annotation.SuppressLint("WakelockTimeout", "Wakelock")
+    fun wakeUpPhysicalDisplay(
+        tag: String = "niocast:screen_wake_pulse",
+        pulseMs: Long = 250L,
+    ): Boolean {
+        return runCatching {
+            val pm = getShellContext()?.getSystemService(android.os.PowerManager::class.java)
+                ?: return@runCatching false
+            val wasInteractive = pm.isInteractive
+            val wl = pm.newWakeLock(
+                android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                tag,
+            )
+            wl.setReferenceCounted(false)
+            wl.acquire(pulseMs.coerceAtLeast(100L))
+            Log.i(TAG, "Pulsed UID-2000 wakeup lock ($tag, wasInteractive=$wasInteractive, pulseMs=$pulseMs)")
+            true
+        }.getOrElse { t ->
+            Log.w(TAG, "wakeUpPhysicalDisplay failed: ${t.cause?.message ?: t.message}")
+            false
         }
     }
 

@@ -1,6 +1,9 @@
 package com.niocast.daemon
 
+import android.content.Intent
 import com.niocast.privilege.PrivilegeManager
+import com.niocast.service.NioCastSessionService
+import com.niocast.service.NioCastSessionService.ScreenReceiverDecision
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -274,5 +277,135 @@ class HiddenApiFlagsTest {
     fun physicalScreenPowerFallsBackSafelyWithoutFrameworkClassesOnJvm() {
         assertFalse(HiddenApi.setPhysicalScreenPower(false))
         assertFalse(HiddenApi.setPhysicalScreenPower(true))
+    }
+
+    @Test
+    fun standbyBucketArgsMatchAndroidApiVariants() {
+        assertArrayEquals(
+            arrayOf<Any?>("com.xingin.xhs", 10, 0),
+            HiddenApi.buildSetStandbyBucketArgs(
+                arrayOf(String::class.java, Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!),
+                "com.xingin.xhs",
+                10,
+                0,
+            ),
+        )
+        assertArrayEquals(
+            arrayOf<Any?>("com.xingin.xhs", 10),
+            HiddenApi.buildSetStandbyBucketArgs(
+                arrayOf(String::class.java, Int::class.javaPrimitiveType!!),
+                "com.xingin.xhs",
+                10,
+                0,
+            ),
+        )
+        assertNull(HiddenApi.buildSetStandbyBucketArgs(arrayOf(String::class.java), "com.xingin.xhs", 10, 0))
+    }
+
+    @Test
+    fun screenReceiverHandlesPowerWakeAndIdleSleepDuringCast() {
+        // Synthetic ACTION_SCREEN_ON / ACTION_SCREEN_OFF immediately after hardware screen-off are ignored.
+        assertEquals(
+            ScreenReceiverDecision.NONE,
+            NioCastSessionService.decideScreenReceiverAction(
+                action = Intent.ACTION_SCREEN_ON,
+                casting = true,
+                stopping = false,
+                daemonScreenPoweredOff = true,
+                screenPowerUnsupported = false,
+                sinceScreenOffMs = 500L,
+                sinceRestoreMs = 10_000L,
+            ),
+        )
+        assertEquals(
+            ScreenReceiverDecision.NONE,
+            NioCastSessionService.decideScreenReceiverAction(
+                action = Intent.ACTION_SCREEN_OFF,
+                casting = true,
+                stopping = false,
+                daemonScreenPoweredOff = true,
+                screenPowerUnsupported = false,
+                sinceScreenOffMs = 500L,
+                sinceRestoreMs = 10_000L,
+            ),
+        )
+
+        // Later user wake-up / Power key while hardware screen-off is active -> restore physical panel power.
+        assertEquals(
+            ScreenReceiverDecision.RESTORE_POWER_ON,
+            NioCastSessionService.decideScreenReceiverAction(
+                action = Intent.ACTION_SCREEN_ON,
+                casting = true,
+                stopping = false,
+                daemonScreenPoweredOff = true,
+                screenPowerUnsupported = false,
+                sinceScreenOffMs = 3_000L,
+                sinceRestoreMs = 10_000L,
+            ),
+        )
+        assertEquals(
+            ScreenReceiverDecision.RESTORE_POWER_ON,
+            NioCastSessionService.decideScreenReceiverAction(
+                action = Intent.ACTION_SCREEN_OFF,
+                casting = true,
+                stopping = false,
+                daemonScreenPoweredOff = true,
+                screenPowerUnsupported = false,
+                sinceScreenOffMs = 2_000L,
+                sinceRestoreMs = 10_000L,
+            ),
+        )
+
+        // Screen off via Power key / timeout while casting with panel on -> re-engage stay-awake hardware screen-off.
+        assertEquals(
+            ScreenReceiverDecision.ENGAGE_STAY_AWAKE_OFF,
+            NioCastSessionService.decideScreenReceiverAction(
+                action = Intent.ACTION_SCREEN_OFF,
+                casting = true,
+                stopping = false,
+                daemonScreenPoweredOff = false,
+                screenPowerUnsupported = false,
+                sinceScreenOffMs = 20_000L,
+                sinceRestoreMs = 2_000L,
+            ),
+        )
+
+        // Do not bounce immediately after restore, when unsupported, or in standby.
+        assertEquals(
+            ScreenReceiverDecision.NONE,
+            NioCastSessionService.decideScreenReceiverAction(
+                action = Intent.ACTION_SCREEN_OFF,
+                casting = true,
+                stopping = false,
+                daemonScreenPoweredOff = false,
+                screenPowerUnsupported = false,
+                sinceScreenOffMs = 20_000L,
+                sinceRestoreMs = 400L,
+            ),
+        )
+        assertEquals(
+            ScreenReceiverDecision.NONE,
+            NioCastSessionService.decideScreenReceiverAction(
+                action = Intent.ACTION_SCREEN_OFF,
+                casting = true,
+                stopping = false,
+                daemonScreenPoweredOff = false,
+                screenPowerUnsupported = true,
+                sinceScreenOffMs = 20_000L,
+                sinceRestoreMs = 5_000L,
+            ),
+        )
+        assertEquals(
+            ScreenReceiverDecision.NONE,
+            NioCastSessionService.decideScreenReceiverAction(
+                action = Intent.ACTION_SCREEN_OFF,
+                casting = false,
+                stopping = false,
+                daemonScreenPoweredOff = false,
+                screenPowerUnsupported = false,
+                sinceScreenOffMs = 20_000L,
+                sinceRestoreMs = 5_000L,
+            ),
+        )
     }
 }

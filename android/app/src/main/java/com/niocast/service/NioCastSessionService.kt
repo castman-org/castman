@@ -122,6 +122,47 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         fun captureIceStatsForUpload() {
             activeInstance?.webrtc?.captureIceStatsSnapshot("manual_upload")
         }
+
+        enum class ScreenReceiverDecision {
+            NONE,
+            RESTORE_POWER_ON,
+            ENGAGE_STAY_AWAKE_OFF,
+        }
+
+        internal fun decideScreenReceiverAction(
+            action: String,
+            casting: Boolean,
+            stopping: Boolean,
+            daemonScreenPoweredOff: Boolean,
+            screenPowerUnsupported: Boolean,
+            sinceScreenOffMs: Long,
+            sinceRestoreMs: Long,
+        ): ScreenReceiverDecision {
+            if (stopping) return ScreenReceiverDecision.NONE
+            return when (action) {
+                Intent.ACTION_SCREEN_ON -> {
+                    if (daemonScreenPoweredOff && sinceScreenOffMs >= 2_500L) {
+                        ScreenReceiverDecision.RESTORE_POWER_ON
+                    } else {
+                        ScreenReceiverDecision.NONE
+                    }
+                }
+                Intent.ACTION_SCREEN_OFF -> {
+                    if (daemonScreenPoweredOff) {
+                        if (sinceScreenOffMs >= 1_200L) {
+                            ScreenReceiverDecision.RESTORE_POWER_ON
+                        } else {
+                            ScreenReceiverDecision.NONE
+                        }
+                    } else if (casting && !screenPowerUnsupported && sinceRestoreMs >= 1_500L) {
+                        ScreenReceiverDecision.ENGAGE_STAY_AWAKE_OFF
+                    } else {
+                        ScreenReceiverDecision.NONE
+                    }
+                }
+                else -> ScreenReceiverDecision.NONE
+            }
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -169,25 +210,53 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     @Volatile
     private var daemonScreenOffAtMs: Long = 0L
+
+    @Volatile
+    private var daemonScreenRestoreAtMs: Long = 0L
+
+    @Volatile
+    private var screenPowerUnsupported: Boolean = false
     private var screenReceiverRegistered: Boolean = false
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action ?: return
-            if (!daemonScreenPoweredOff) return
-            if (action == Intent.ACTION_SCREEN_ON &&
-                SystemClock.elapsedRealtime() - daemonScreenOffAtMs < 2_500L
-            ) {
-                return
-            }
-            Log.i(TAG, "System $action while daemonScreenPoweredOff=true; restoring physical screen power")
-            daemonScreenPoweredOff = false
-            forwardControlToDaemon(
-                JSONObject().apply {
-                    put("cmd", NcCmd.DEVICE_SCREEN_POWER)
-                    put("poweredOn", true)
-                },
+            val now = SystemClock.elapsedRealtime()
+            val sinceOff = if (daemonScreenOffAtMs == 0L) Long.MAX_VALUE else now - daemonScreenOffAtMs
+            val sinceRestore = if (daemonScreenRestoreAtMs == 0L) Long.MAX_VALUE else now - daemonScreenRestoreAtMs
+            val decision = decideScreenReceiverAction(
+                action = action,
+                casting = !stopping && (webrtc.isDataPlaneActive() || _state.value.casting),
+                stopping = stopping,
+                daemonScreenPoweredOff = daemonScreenPoweredOff,
+                screenPowerUnsupported = screenPowerUnsupported,
+                sinceScreenOffMs = sinceOff,
+                sinceRestoreMs = sinceRestore,
             )
+            when (decision) {
+                ScreenReceiverDecision.NONE -> return
+                ScreenReceiverDecision.RESTORE_POWER_ON -> {
+                    Log.i(TAG, "System $action while daemonScreenPoweredOff=true; restoring physical screen power")
+                    daemonScreenPoweredOff = false
+                    daemonScreenRestoreAtMs = now
+                    forwardControlToDaemon(
+                        JSONObject().apply {
+                            put("cmd", NcCmd.DEVICE_SCREEN_POWER)
+                            put("poweredOn", true)
+                        },
+                    )
+                }
+                ScreenReceiverDecision.ENGAGE_STAY_AWAKE_OFF -> {
+                    Log.i(TAG, "System $action while casting with screen on; keeping session awake via hardware screen-off")
+                    daemonScreenOffAtMs = now
+                    forwardControlToDaemon(
+                        JSONObject().apply {
+                            put("cmd", NcCmd.DEVICE_SCREEN_POWER)
+                            put("poweredOn", false)
+                        },
+                    )
+                }
+            }
         }
     }
 
@@ -950,6 +1019,9 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
         runCatching { if (highPerfWifiLock?.isHeld == true) highPerfWifiLock?.release() }
         daemonScreenPoweredOff = false
+        daemonScreenOffAtMs = 0L
+        daemonScreenRestoreAtMs = 0L
+        screenPowerUnsupported = false
         runCatching {
             mediaSession?.isActive = false
             mediaSession?.release()
@@ -1246,6 +1318,10 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 if (stopping) return@launch
                 if (negotiationId != null && webrtc.hasNegotiation(negotiationId)) return@launch
                 clearPendingCastRequest()
+                daemonScreenPoweredOff = false
+                daemonScreenOffAtMs = 0L
+                daemonScreenRestoreAtMs = 0L
+                screenPowerUnsupported = false
                 val iceRestart = payload?.optBoolean("iceRestart", false) == true
                 DiagnosticLogStore.info("SIG", "recv session.negotiate", mapOf("negId" to (negotiationId?.take(8) ?: "-"), "iceRestart" to iceRestart, "local" to local))
                 networkGuard.acquireWifiHold()
@@ -1475,6 +1551,17 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 }
                 forwardControlToDaemon(json)
             }
+            NcCmd.DEVICE_SCREEN_POWER -> {
+                val poweredOn = json.optBoolean("poweredOn", true)
+                val now = SystemClock.elapsedRealtime()
+                if (poweredOn) {
+                    daemonScreenPoweredOff = false
+                    daemonScreenRestoreAtMs = now
+                } else {
+                    daemonScreenOffAtMs = now
+                }
+                forwardControlToDaemon(json)
+            }
             else -> forwardControlToDaemon(json)
         }
     }
@@ -1543,13 +1630,20 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                     LoopbackStreamType.CONTROL_JSON -> {
                         runCatching {
                             val json = JSONObject(String(frame.payload, Charsets.UTF_8))
-                            if (json.optString("cmd") == NcCmd.DEVICE_SCREEN_POWER_ACK &&
-                                json.optBoolean("applied", false)
-                            ) {
+                            if (json.optString("cmd") == NcCmd.DEVICE_SCREEN_POWER_ACK) {
+                                val applied = json.optBoolean("applied", false)
                                 val off = !json.optBoolean("poweredOn", true)
-                                daemonScreenPoweredOff = off
-                                if (off) {
-                                    daemonScreenOffAtMs = SystemClock.elapsedRealtime()
+                                val now = SystemClock.elapsedRealtime()
+                                if (applied) {
+                                    daemonScreenPoweredOff = off
+                                    if (off) {
+                                        daemonScreenOffAtMs = now
+                                    } else {
+                                        daemonScreenRestoreAtMs = now
+                                    }
+                                } else if (off) {
+                                    screenPowerUnsupported = true
+                                    daemonScreenPoweredOff = false
                                 }
                             }
                             webrtc.sendControlJson(json)

@@ -244,13 +244,15 @@ test("computeVideoPacingTarget switches cleanly across interactive, smooth, and 
   assert.equal(noLipSync.mode, "smooth");
 });
 
-test("auto limits quiet displays to 30fps and recovers with hysteresis", () => {
+test("auto preserves 60fps on quiet displays without thermal throttle and recovers from thermal cap with hysteresis", () => {
   const abr = new HotspotAbrController();
   const input = { preset: "auto" as const, activeSlots: [{ stageId: "stage-0" as const, isFocused: true }], rttMs: 4 };
-  assert.equal(abr.step({ ...input, nowMs: 1000, lowActivity: true }).maxFps, 30);
-  assert.equal(abr.step({ ...input, nowMs: 4000 }).maxFps, 30);
-  assert.equal(abr.step({ ...input, nowMs: 12000 }).maxFps, 60);
-  assert.equal(abr.step({ ...input, nowMs: 13000, preset: "hd", lowActivity: true }).maxFps, 60);
+  assert.equal(abr.step({ ...input, nowMs: 1000, lowActivity: true, thermalStatus: 1 }).maxFps, 60);
+  assert.equal(abr.step({ ...input, nowMs: 2000, thermalStatus: 2 }).maxFps, 30);
+  assert.equal(abr.step({ ...input, nowMs: 5000, thermalStatus: 1 }).maxFps, 30);
+  assert.equal(abr.step({ ...input, nowMs: 8000, thermalStatus: 1 }).maxFps, 30);
+  assert.equal(abr.step({ ...input, nowMs: 13000, thermalStatus: 1 }).maxFps, 60);
+  assert.equal(abr.step({ ...input, nowMs: 14000, preset: "hd", lowActivity: true }).maxFps, 60);
 });
 
 test("HotspotAbrController does not repeatedly decay bitrate on a resolved historical RTT spike", () => {

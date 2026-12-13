@@ -436,9 +436,49 @@ class VirtualDisplayMetricsTest {
     @Test
     fun syncFrameSequenceAndStalledIdrFallbackBehaveDeterministically() {
         assertArrayEquals(intArrayOf(-1, 0), VirtualDisplaySession.syncFrameParameterSequence())
-        assertFalse(VirtualDisplaySession.shouldForceReconfigureForStalledIdr(0L, 5_000L))
-        assertFalse(VirtualDisplaySession.shouldForceReconfigureForStalledIdr(4_000L, 5_199L))
-        assertTrue(VirtualDisplaySession.shouldForceReconfigureForStalledIdr(4_000L, 5_200L))
-        assertTrue(VirtualDisplaySession.shouldForceReconfigureForStalledIdr(4_000L, 6_000L))
+        assertFalse(
+            VirtualDisplaySession.shouldForceReconfigureForStalledIdr(
+                firstUnansweredReqMs = 0L,
+                nowMs = 5_000L,
+                framesSinceStart = 10L,
+            ),
+        )
+        assertFalse(
+            VirtualDisplaySession.shouldForceReconfigureForStalledIdr(
+                firstUnansweredReqMs = 1_000L,
+                nowMs = 6_000L,
+                framesSinceStart = 0L,
+            ),
+        )
+        assertFalse(
+            VirtualDisplaySession.shouldForceReconfigureForStalledIdr(
+                firstUnansweredReqMs = 4_000L,
+                nowMs = 6_499L,
+                framesSinceStart = 5L,
+            ),
+        )
+        assertTrue(
+            VirtualDisplaySession.shouldForceReconfigureForStalledIdr(
+                firstUnansweredReqMs = 4_000L,
+                nowMs = 6_500L,
+                framesSinceStart = 5L,
+            ),
+        )
+        assertFalse(
+            VirtualDisplaySession.shouldForceReconfigureForStalledIdr(
+                firstUnansweredReqMs = 10_000L,
+                nowMs = 13_000L,
+                framesSinceStart = 5L,
+                lastForcedReconfigMs = 6_500L,
+            ),
+        )
+        assertTrue(
+            VirtualDisplaySession.shouldForceReconfigureForStalledIdr(
+                firstUnansweredReqMs = 10_000L,
+                nowMs = 14_500L,
+                framesSinceStart = 5L,
+                lastForcedReconfigMs = 6_500L,
+            ),
+        )
     }
 }

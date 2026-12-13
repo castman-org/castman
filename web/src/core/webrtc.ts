@@ -365,11 +365,7 @@ export class WebRtcManager {
     this.phoneWifiPrefixLength = prefixLength;
   }
 
-  private quietSamples = 0;
-
   onRemoteTelemetry(msg: StreamTelemetryMessage): void {
-    const peak = Math.max(0, ...msg.slots.map((slot) => slot.encodeFps));
-    this.quietSamples = peak > 0 && peak < 8 ? this.quietSamples + 1 : 0;
     this.latestRemoteTelemetry = msg;
   }
 
@@ -806,7 +802,6 @@ export class WebRtcManager {
       this.lastSlotsSignature = "";
       this.lastSlotTargets.clear();
       this.rttHistory = [];
-      this.quietSamples = 0;
       this.latestRemoteTelemetry = null;
       this.prevSenderDaemonDrops = 0;
       this.prevSenderSendDrops = 0;
@@ -1970,7 +1965,6 @@ export class WebRtcManager {
           senderBufferedBytes,
           senderDropsRecent,
           thermalStatus: telemetry?.device.thermalStatus,
-          lowActivity: this.quietSamples >= 10,
           wifiBand: telemetry?.device.wifiBand,
           nowMs,
         });

@@ -352,9 +352,14 @@ object DisplayHostDaemon {
     private val gestureExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "daemon-gesture").apply { isDaemon = true }
     }
+    private val appKeepAliveExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "daemon-app-keepalive").apply { isDaemon = true }
+    }
     private val telemetryExecutor = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "daemon-telemetry").apply { isDaemon = true }
     }
+    private val daemonManagedWhitelistPackages = ConcurrentHashMap.newKeySet<String>()
+    private val preExistingWhitelistPackages = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var activeGestureCancel: AtomicBoolean? = null
@@ -381,13 +386,20 @@ object DisplayHostDaemon {
     @Volatile
     private var physicalScreenPoweredOff = false
 
-    private fun restorePhysicalScreenPowerAndReleaseLock(forcePowerOn: Boolean = false): Boolean {
+    private fun restorePhysicalScreenPowerAndReleaseLock(
+        forcePowerOn: Boolean = false,
+        wakeUpIfAsleep: Boolean = false,
+    ): Boolean {
         synchronized(screenPowerLock) {
             val wasOff = physicalScreenPoweredOff
             physicalScreenPoweredOff = false
             runCatching { HiddenApi.releaseShellWakeLock(screenOffStayAwakeLock) }
             screenOffStayAwakeLock = null
             return if (wasOff || forcePowerOn) {
+                if (wakeUpIfAsleep && !HiddenApi.isInteractive()) {
+                    HiddenApi.wakeUpPhysicalDisplay()
+                    runCatching { Thread.sleep(40L) }
+                }
                 HiddenApi.setPhysicalScreenPower(true)
             } else {
                 true
@@ -403,7 +415,9 @@ object DisplayHostDaemon {
         runCatching {
             Runtime.getRuntime().addShutdownHook(
                 Thread({
-                    restorePhysicalScreenPowerAndReleaseLock(forcePowerOn = true)
+                    val wasOff = physicalScreenPoweredOff
+                    restorePhysicalScreenPowerAndReleaseLock(forcePowerOn = true, wakeUpIfAsleep = wasOff)
+                    releaseAllManagedPackageProtectionsSync()
                 }, "daemon-screen-restore-hook"),
             )
         }
@@ -522,6 +536,7 @@ object DisplayHostDaemon {
                 ?.also { it.registerDisplayListener(listener, android.os.Handler(displayThread.looper)) }
         }.getOrNull()
         var lastOrientationMs = 0L
+        var lastAppKeepAliveMs = 0L
         var previouslyActive = false
         val telemetryTask: ScheduledFuture<*> = telemetryExecutor.scheduleAtFixedRate({
             if (!clientAlive.get()) return@scheduleAtFixedRate
@@ -543,6 +558,15 @@ object DisplayHostDaemon {
                         now - lastOrientationMs >= 10_000L)) {
                     lastOrientationMs = now
                     checkVirtualDisplayOrientations(scheduler)
+                }
+                if (active && now - lastAppKeepAliveMs >= 20_000L) {
+                    lastAppKeepAliveMs = now
+                    sessions.values
+                        .asSequence()
+                        .filter { !it.hidden }
+                        .map { it.packageName }
+                        .distinct()
+                        .forEach { protectActiveCastPackageAsync(it) }
                 }
                 previouslyActive = active
             } catch (t: Throwable) {
@@ -583,7 +607,9 @@ object DisplayHostDaemon {
             orientationTracker.clearAll()
             displaySizeCache.clear()
             touchDownTimes.clear()
-            restorePhysicalScreenPowerAndReleaseLock(forcePowerOn = true)
+            releaseAllManagedPackageProtectionsSync()
+            val wasOff = physicalScreenPoweredOff
+            restorePhysicalScreenPowerAndReleaseLock(forcePowerOn = true, wakeUpIfAsleep = wasOff)
             HiddenApi.releaseShellWakeLock(shellWakeLock)
             runCatching { client.close() }
         }
@@ -645,7 +671,11 @@ object DisplayHostDaemon {
                 val visible = cmd.optBoolean("visible", true)
                 val session = sessions[stage] ?: return
                 session.setVisibility(visible, cmd.optString("policy") == "deep")
-                if (!visible) scheduler.resetSlotState(session.slotIndex)
+                if (!visible) {
+                    scheduler.resetSlotState(session.slotIndex)
+                } else {
+                    protectActiveCastPackageAsync(session.packageName)
+                }
             }
             NcCmd.SURFACE_OPEN -> {
                 val stageId = cmd.optString("stageId", "stage-0")
@@ -675,6 +705,7 @@ object DisplayHostDaemon {
                     invalidateDisplaySizeCache(removed.displayId)
                     scheduler.resetSlotState(removed.slotIndex)
                     removed.stop()
+                    releaseCastPackageProtectionIfUnusedAsync(removed.packageName)
                 }
             }
             NcCmd.SURFACE_RELAUNCH -> {
@@ -799,7 +830,7 @@ object DisplayHostDaemon {
                         }
                         offApplied
                     } else {
-                        restorePhysicalScreenPowerAndReleaseLock(forcePowerOn = true)
+                        restorePhysicalScreenPowerAndReleaseLock(forcePowerOn = true, wakeUpIfAsleep = true)
                     }
                 }
                 val ack = JSONObject().apply {
@@ -893,6 +924,7 @@ object DisplayHostDaemon {
         val slotIndex = NioCastProtocol.stageIdToSlotIndex(stageId)
         orientationTracker.syncCurrentOrientation(stageId, width > height)
         val old = sessions.remove(stageId)
+        val oldPkg = old?.packageName
         if (old != null) {
             invalidateDisplaySizeCache(old.displayId)
             old.stop()
@@ -913,11 +945,70 @@ object DisplayHostDaemon {
             },
         )
         sessions[stageId] = session
+        if (oldPkg != null && oldPkg != pkg) {
+            releaseCastPackageProtectionIfUnusedAsync(oldPkg)
+        }
+        protectActiveCastPackageAsync(pkg)
         session.start()
         if (old?.hidden == true && old.packageName == pkg) {
             session.setVisibility(false, old.isDeeplySuspended())
         }
         invalidateDisplaySizeCache(session.displayId)
+    }
+
+    private fun isUserCastAppPackage(pkg: String?): Boolean {
+        return !pkg.isNullOrBlank() &&
+            pkg != NioCastProtocol.HOME_SCREEN_TARGET &&
+            pkg != APP_PACKAGE_NAME &&
+            pkg != "com.android.shell"
+    }
+
+    private fun protectActiveCastPackageAsync(pkg: String) {
+        if (!isUserCastAppPackage(pkg)) return
+        appKeepAliveExecutor.execute {
+            runCatching { protectActiveCastPackage(pkg) }
+                .onFailure { Log.w(TAG, "protectActiveCastPackage($pkg) failed: ${it.message}") }
+        }
+    }
+
+    private fun protectActiveCastPackage(pkg: String) {
+        if (!isUserCastAppPackage(pkg)) return
+        if (!daemonManagedWhitelistPackages.contains(pkg) && !preExistingWhitelistPackages.contains(pkg)) {
+            val existing = HiddenApi.isPowerSaveWhitelisted(pkg)
+            if (existing == true) {
+                preExistingWhitelistPackages.add(pkg)
+            } else {
+                val added = HiddenApi.addPowerSaveWhitelistApp(pkg)
+                if (added && existing == false) {
+                    daemonManagedWhitelistPackages.add(pkg)
+                }
+            }
+        }
+        HiddenApi.addPowerSaveTempWhitelistApp(pkg, 300_000L)
+        HiddenApi.setAppStandbyBucketActive(pkg)
+    }
+
+    private fun releaseCastPackageProtectionIfUnusedAsync(pkg: String) {
+        if (!isUserCastAppPackage(pkg)) return
+        appKeepAliveExecutor.execute {
+            runCatching {
+                if (sessions.values.any { it.packageName == pkg }) return@execute
+                if (daemonManagedWhitelistPackages.remove(pkg)) {
+                    HiddenApi.removePowerSaveWhitelistApp(pkg)
+                }
+                preExistingWhitelistPackages.remove(pkg)
+            }.onFailure { Log.w(TAG, "releaseCastPackageProtection($pkg) failed: ${it.message}") }
+        }
+    }
+
+    private fun releaseAllManagedPackageProtectionsSync() {
+        val toRemove = daemonManagedWhitelistPackages.toList()
+        for (pkg in toRemove) {
+            if (daemonManagedWhitelistPackages.remove(pkg)) {
+                runCatching { HiddenApi.removePowerSaveWhitelistApp(pkg) }
+            }
+        }
+        preExistingWhitelistPackages.clear()
     }
 
     private fun checkVirtualDisplayOrientations(scheduler: DaemonOutboundScheduler) {

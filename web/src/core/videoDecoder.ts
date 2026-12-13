@@ -400,7 +400,7 @@ export class HotspotAbrController {
           ? 3_500_000
           : bandCeiling;
     const ceilingBps = Math.min(bandCeiling, thermalCeiling);
-    const thermalMaxFps: 24 | 30 | 60 = thermal >= 2 || input.lowActivity ? 30 : 60;
+    const thermalMaxFps: 24 | 30 | 60 = thermal >= 2 ? 30 : 60;
 
     const severelyCongested =
       rttMs > 140 ||
