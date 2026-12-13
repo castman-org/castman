@@ -974,6 +974,39 @@ select {
   height: 100%;
 }
 
+.pairing-code-pill {
+  width: 184px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+[data-theme="light"] .pairing-code-pill,
+[data-mode="light"] .pairing-code-pill {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+.pairing-code-label {
+  font-size: 12px;
+  color: var(--skin-text-muted);
+}
+
+.pairing-code-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  font-variant-numeric: tabular-nums;
+  color: var(--skin-text);
+  user-select: all;
+}
+
 .pairing-info-col {
   display: flex;
   flex-direction: column;

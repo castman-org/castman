@@ -148,6 +148,8 @@ const btnStandbyActivateGuide = $<HTMLButtonElement>("btn-standby-activate-guide
 const btnStandbyDownload = $<HTMLButtonElement>("btn-standby-download");
 
 const qrBox = $<HTMLElement>("qr-box");
+const pairingCodePill = $<HTMLElement>("pairing-code-pill");
+const pairingCodeValue = $<HTMLElement>("pairing-code-value");
 const passcodeRow = $<HTMLElement>("passcode-row");
 const passcodeForm = document.getElementById("passcode-form") as HTMLFormElement | null;
 const passcodeInput = $<HTMLInputElement>("passcode-input");
@@ -2623,6 +2625,17 @@ function stopPairingPoll(): void {
   }
 }
 
+function setPairingCodeDisplay(code?: string | null): void {
+  const clean = code?.trim() ?? "";
+  if (clean) {
+    pairingCodeValue.textContent = clean;
+    pairingCodePill.style.display = "inline-flex";
+  } else {
+    pairingCodeValue.textContent = "";
+    pairingCodePill.style.display = "none";
+  }
+}
+
 async function renderPairingQr(roomId: string, code?: string): Promise<void> {
   const payload: Record<string, unknown> = {
     v: 1,
@@ -2638,6 +2651,7 @@ async function renderPairingQr(roomId: string, code?: string): Promise<void> {
     width: 204,
     color: { dark: "#0f172a", light: "#ffffff" },
   });
+  setPairingCodeDisplay(code);
 }
 
 function startPairingPoll(
@@ -2723,6 +2737,7 @@ async function ensurePairingForRoom(
 
   pairingNeedsOnlineRetry = false;
   pairingRequestInFlight = true;
+  setPairingCodeDisplay(null);
   qrBox.innerHTML = `<div class="qr-loading">正在生成配对二维码…</div>`;
   try {
     const grant = await api.startPairing({
@@ -2749,6 +2764,7 @@ async function ensurePairingForRoom(
 
     if (decision === "require_passcode") {
       passcodeRow.style.display = "flex";
+      setPairingCodeDisplay(null);
       qrBox.innerHTML = `<div class="qr-loading">请输入访问口令后确认</div>`;
       signaling.disconnect();
       setConnectionIndicator("error", "访问口令错误或缺失");
@@ -2760,6 +2776,7 @@ async function ensurePairingForRoom(
     try {
       await renderPairingQr(clean);
     } catch {
+      setPairingCodeDisplay(null);
       qrBox.innerHTML = `<div class="qr-loading">无法连接信令服务</div>`;
     }
     if (options.showErrorToast !== false) {
@@ -2777,6 +2794,7 @@ async function createAndConnectNewRoom(options: {
   stopPairingPoll();
   pairingNeedsOnlineRetry = false;
   pairingRequestInFlight = true;
+  setPairingCodeDisplay(null);
   qrBox.innerHTML = `<div class="qr-loading">正在生成新房间与配对二维码…</div>`;
 
   try {
@@ -2808,11 +2826,13 @@ async function createAndConnectNewRoom(options: {
     });
     if (decision === "require_passcode") {
       passcodeRow.style.display = "flex";
+      setPairingCodeDisplay(null);
       qrBox.innerHTML = `<div class="qr-loading">请输入访问口令后点击「确认」</div>`;
       setConnectionIndicator("error", "访问口令错误或缺失");
       showToast("访问口令错误或缺失，请输入口令后重试", "error");
     } else {
       pairingNeedsOnlineRetry = true;
+      setPairingCodeDisplay(null);
       qrBox.innerHTML = `<div class="qr-loading">无法连接信令服务</div>`;
       showConnectionError({
         kind: "signaling",
