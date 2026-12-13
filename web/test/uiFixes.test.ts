@@ -15,6 +15,11 @@ import {
 } from "../src/core/mediaKey.ts";
 import { PASSCODE_STORAGE_KEY } from "../src/core/signaling.ts";
 import {
+  compareVersionNames,
+  evaluatePhoneAppVersion,
+  resolvePhoneBrand,
+} from "../src/core/phoneBrand.ts";
+import {
   computeBottomDockClearancePx,
   DEFAULT_CAR_BOTTOM_DOCK_PX,
   detectCarBrowserEnv,
@@ -249,14 +254,14 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
     indexHtml,
     /id="btn-screen-toggle"[\s\S]*?<span>手机熄屏<\/span>[\s\S]*?id="screen-toggle-sub"[^>]*>当前亮屏<\/div>[\s\S]*?<\/button>/,
   );
-  assert.match(indexHtml, /<title>NIO Cast[^<]*<\/title>/);
+  assert.match(indexHtml, /<title>NIO Cast<\/title>/);
   assert.match(
     indexHtml,
     /id="btn-audio-route"[\s\S]*?id="audio-route-sub"[^>]*>手机 \/ 蓝牙<\/div>[\s\S]*?<\/button>/,
   );
   assert.match(indexHtml, /id="btn-retry-connect"[^>]*>手动重试<\/button>/);
   assert.match(indexHtml, /id="btn-reset-connection"[^>]*>重置连接<\/button>/);
-  assert.match(manifest, /"name":\s*"NIO Cast[^"]*"/);
+  assert.match(manifest, /"name":\s*"NIO Cast"/);
   assert.equal(manifest.includes("公网"), false);
 
   assert.match(indexHtml, /<link rel="icon" href="\/favicon\.ico" sizes="32x32" \/>/);
@@ -325,6 +330,29 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
   assert.match(displaySlotTs, /largeScreen:\s*this\.largeScreen/);
   assert.match(mainTs, /niocast_large_screen_policy/);
   assert.equal(mainTs.includes("niocast_app_large_screen_prefs"), false);
+
+  // UI modification round checks
+  assert.match(indexHtml, /id="btn-browser-label"[\s\S]*?class="car-label-edit-icon"/);
+  assert.match(mainCss, /\.topbar-brand\s*\{[\s\S]*?font-weight:\s*600;/);
+  assert.match(indexHtml, /id="btn-standby-start-cast"[^>]*>开始投屏<\/button>/);
+  assert.match(indexHtml, /id="standby-device-icon"/);
+  assert.match(indexHtml, /id="paired-app-version"/);
+  assert.match(indexHtml, /id="btn-paired-app-update"/);
+  assert.match(displaySlotTs, /data-act="text"/);
+  for (const removedToken of [
+    'id="dock-slot-count"',
+    'class="qr-quiet-caption"',
+    'class="pairing-subcopy"',
+    'class="pairing-feature-grid"',
+    'id="stage-empty-card"',
+    'class="add-tile-label"',
+    'id="btn-cc-text-input"',
+    'id="btn-open-rename"',
+    'id="apk-status-desc"',
+    'class="apk-qr-caption"',
+  ]) {
+    assert.equal(indexHtml.includes(removedToken), false, `Removed UI token still in web/index.html: ${removedToken}`);
+  }
 });
 
 test("native fullscreen helpers handle standard options, fallbacks, webkit prefixes, and rejections", async () => {
@@ -449,4 +477,59 @@ test("native fullscreen helpers handle standard options, fallbacks, webkit prefi
     true,
   );
   assert.equal(wkExited, true);
+});
+
+test("resolvePhoneBrand and evaluatePhoneAppVersion detect OEM logos and APK updates accurately", () => {
+  assert.equal(resolvePhoneBrand({ brand: "Xiaomi", model: "2410DPN6CC" }).id, "xiaomi");
+  assert.equal(resolvePhoneBrand({ brand: "Redmi", model: "23127PN0CC" }).id, "xiaomi");
+  assert.equal(resolvePhoneBrand({ model: "SM-S9280" }).id, "samsung");
+  assert.equal(resolvePhoneBrand({ brand: "HONOR", model: "Magic7" }).id, "honor");
+  assert.equal(resolvePhoneBrand({ brand: "HUAWEI" }).id, "huawei");
+  assert.equal(resolvePhoneBrand({ brand: "OnePlus" }).id, "oneplus");
+  assert.equal(resolvePhoneBrand({ brand: "OPPO" }).id, "oppo");
+  assert.equal(resolvePhoneBrand({ brand: "vivo" }).id, "vivo");
+  assert.equal(resolvePhoneBrand({ brand: "iQOO" }).id, "iqoo");
+  assert.equal(resolvePhoneBrand({ model: "Pixel 9 Pro" }).id, "google");
+  assert.equal(resolvePhoneBrand({}).id, "generic");
+
+  assert.equal(compareVersionNames("1.0.12", "1.0.9"), 1);
+  assert.equal(compareVersionNames("v1.0.10", "1.0.10"), 0);
+  assert.equal(compareVersionNames("1.0.2", "1.1.0"), -1);
+
+  assert.deepEqual(
+    evaluatePhoneAppVersion(
+      { appVersionName: "1.0.10", appVersionCode: 10 },
+      { available: true, versionName: "1.0.11", versionCode: 11 },
+    ),
+    { installedLabel: "App v1.0.10", hasUpdate: true, latestLabel: "v1.0.11" },
+  );
+
+  assert.deepEqual(
+    evaluatePhoneAppVersion(
+      { appVersionName: "1.0.11", appVersionCode: 11 },
+      { available: true, versionName: "1.0.11", versionCode: 11 },
+    ),
+    { installedLabel: "App v1.0.11", hasUpdate: false, latestLabel: "v1.0.11" },
+  );
+
+  assert.deepEqual(
+    evaluatePhoneAppVersion(
+      { appVersionName: "1.0.9" },
+      { available: true, versionName: "1.0.12" },
+    ),
+    { installedLabel: "App v1.0.9", hasUpdate: true, latestLabel: "v1.0.12" },
+  );
+
+  assert.deepEqual(
+    evaluatePhoneAppVersion(
+      { appVersionName: "1.0.10", appVersionCode: 10 },
+      { available: false },
+    ),
+    { installedLabel: "App v1.0.10", hasUpdate: false, latestLabel: null },
+  );
+
+  assert.deepEqual(
+    evaluatePhoneAppVersion(null, { available: true, versionName: "1.0.11", versionCode: 11 }),
+    { installedLabel: null, hasUpdate: false, latestLabel: "v1.0.11" },
+  );
 });

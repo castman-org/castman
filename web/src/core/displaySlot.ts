@@ -42,6 +42,7 @@ export interface DisplaySlotCallbacks {
 }
 
 const ICON_BACK = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>`;
+const ICON_TEXT = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
 const ICON_ROTATE = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="10" rx="2"/><path d="M9 3h6M12 3v4"/></svg>`;
 const ICON_FULL_EXPAND = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>`;
 const ICON_FULL_COLLAPSE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/></svg>`;
@@ -121,6 +122,7 @@ export class DisplaySlot {
       <span class="slot-label">空闲槽位</span>
       <div class="slot-actions">
         <button type="button" class="slot-btn" data-act="back" title="返回" aria-label="返回">${ICON_BACK}</button>
+        <button type="button" class="slot-btn" data-act="text" title="文字输入" aria-label="文字输入">${ICON_TEXT}</button>
         <button type="button" class="slot-btn" data-act="double" title="切换 1x / 2x 宽屏（2x 联动 sw600dp 大屏布局）" aria-label="切换 1x / 2x 宽度">1x</button>
         <button type="button" class="slot-btn" data-act="rotate" title="切换横屏 (支持双横屏上下排列)" aria-label="切换横屏 / 竖屏">${ICON_ROTATE}</button>
         <button type="button" class="slot-btn slot-btn-pin" data-act="pin" title="固定此槽位，防止被新开应用顶掉" aria-label="固定此槽位" aria-pressed="false">${ICON_PIN}</button>
@@ -414,8 +416,8 @@ export class DisplaySlot {
     this.rootEl.style.display = "flex";
     this.rootEl.style.width = `${layout.slotWidth}px`;
     this.rootEl.style.height = `${layout.slotHeight}px`;
-    this.rootEl.classList.toggle("compact-toolbar", layout.slotWidth < 330);
-    this.rootEl.classList.toggle("ultra-compact-toolbar", layout.slotWidth < 255);
+    this.rootEl.classList.toggle("compact-toolbar", layout.slotWidth < 360);
+    this.rootEl.classList.toggle("ultra-compact-toolbar", layout.slotWidth < 295);
     this.input.invalidateLayoutCache();
   }
 

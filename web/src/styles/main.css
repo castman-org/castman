@@ -343,10 +343,10 @@ select {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 12px;
-  font-weight: 300;
-  letter-spacing: 0.08em;
-  color: var(--skin-text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--skin-text);
 }
 
 .topbar-brand-icon {
@@ -391,6 +391,23 @@ select {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.car-label-edit-icon {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.62;
+  transition: opacity 0.15s;
+}
+
+.car-label-pill:hover .car-label-edit-icon {
+  opacity: 1;
 }
 
 .status-dot {
@@ -599,29 +616,6 @@ select {
   stroke-width: 1.6;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-
-.dock-slot-badge {
-  position: absolute;
-  top: -4px;
-  right: -4px;
-  padding: 0 6px;
-  height: 16px;
-  border-radius: 999px;
-  background: var(--skin-accent);
-  color: var(--skin-accent-fg);
-  border: 1px solid var(--skin-border);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.sb-brand.active .dock-slot-badge {
-  background: var(--skin-surface-elevated);
-  color: var(--skin-text);
 }
 
 .dock-unpin-done {
@@ -929,12 +923,12 @@ select {
 /* 1. Unpaired Pure QR Card */
 .pairing-unpaired-card {
   width: 100%;
-  max-width: 768px;
+  max-width: 580px;
   border-radius: 26px;
   padding: 28px;
   display: grid;
-  grid-template-columns: 204px 1fr;
-  gap: 32px;
+  grid-template-columns: 184px 1fr;
+  gap: 28px;
   align-items: center;
 }
 
@@ -980,21 +974,6 @@ select {
   height: 100%;
 }
 
-.qr-quiet-caption {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--skin-text-muted);
-}
-
-.qr-quiet-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #34d399;
-}
-
 .pairing-info-col {
   display: flex;
   flex-direction: column;
@@ -1016,38 +995,6 @@ select {
   letter-spacing: 0.02em;
   color: var(--skin-text);
   margin-top: 6px;
-}
-
-.pairing-subcopy {
-  font-size: 12px;
-  line-height: 1.65;
-  color: var(--skin-text-muted);
-  margin-top: 8px;
-}
-
-.pairing-feature-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  font-size: 12px;
-}
-
-.pairing-feature-tile {
-  padding: 14px;
-  border-radius: 16px;
-  background: var(--skin-surface-subtle);
-}
-
-.pairing-feature-tile strong {
-  display: block;
-  font-weight: 500;
-  color: var(--skin-text);
-}
-
-.pairing-feature-tile span {
-  display: block;
-  margin-top: 3px;
-  color: var(--skin-text-muted);
 }
 
 .passcode-row {
@@ -1173,13 +1120,121 @@ select {
 }
 
 .standby-device-icon svg {
-  width: 20px;
-  height: 20px;
+  width: 26px;
+  height: 26px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.6;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.standby-device-icon.brand-generic svg {
+  width: 20px;
+  height: 20px;
+}
+
+.standby-device-icon.brand-xiaomi {
+  background: rgba(255, 105, 0, 0.14);
+  color: #ff6900;
+}
+
+.standby-device-icon.brand-huawei {
+  background: rgba(207, 10, 44, 0.14);
+  color: #f43f5e;
+}
+
+.standby-device-icon.brand-honor {
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+}
+
+.standby-device-icon.brand-oneplus {
+  background: rgba(235, 0, 40, 0.14);
+  color: #f43f5e;
+}
+
+.standby-device-icon.brand-realme {
+  background: rgba(250, 204, 21, 0.16);
+  color: #facc15;
+}
+
+.standby-device-icon.brand-oppo {
+  background: rgba(16, 185, 129, 0.14);
+  color: #10b981;
+}
+
+.standby-device-icon.brand-iqoo {
+  background: rgba(249, 115, 22, 0.14);
+  color: #fb923c;
+}
+
+.standby-device-icon.brand-vivo,
+.standby-device-icon.brand-samsung,
+.standby-device-icon.brand-motorola,
+.standby-device-icon.brand-google,
+.standby-device-icon.brand-meizu {
+  background: rgba(59, 130, 246, 0.14);
+  color: #60a5fa;
+}
+
+.standby-device-icon.brand-nothing,
+.standby-device-icon.brand-sony {
+  background: var(--skin-surface-subtle);
+  color: var(--skin-text);
+}
+
+.standby-device-icon.brand-nubia {
+  background: rgba(239, 68, 68, 0.14);
+  color: #f87171;
+}
+
+[data-theme="light"] .standby-device-icon.brand-huawei,
+[data-mode="light"] .standby-device-icon.brand-huawei {
+  color: #cf0a2c;
+}
+
+[data-theme="light"] .standby-device-icon.brand-honor,
+[data-mode="light"] .standby-device-icon.brand-honor {
+  color: #0284c7;
+}
+
+[data-theme="light"] .standby-device-icon.brand-oneplus,
+[data-mode="light"] .standby-device-icon.brand-oneplus {
+  color: #e11d48;
+}
+
+[data-theme="light"] .standby-device-icon.brand-realme,
+[data-mode="light"] .standby-device-icon.brand-realme {
+  color: #ca8a04;
+}
+
+[data-theme="light"] .standby-device-icon.brand-oppo,
+[data-mode="light"] .standby-device-icon.brand-oppo {
+  color: #059669;
+}
+
+[data-theme="light"] .standby-device-icon.brand-iqoo,
+[data-mode="light"] .standby-device-icon.brand-iqoo {
+  color: #ea580c;
+}
+
+[data-theme="light"] .standby-device-icon.brand-vivo,
+[data-mode="light"] .standby-device-icon.brand-vivo,
+[data-theme="light"] .standby-device-icon.brand-samsung,
+[data-mode="light"] .standby-device-icon.brand-samsung,
+[data-theme="light"] .standby-device-icon.brand-motorola,
+[data-mode="light"] .standby-device-icon.brand-motorola,
+[data-theme="light"] .standby-device-icon.brand-google,
+[data-mode="light"] .standby-device-icon.brand-google,
+[data-theme="light"] .standby-device-icon.brand-meizu,
+[data-mode="light"] .standby-device-icon.brand-meizu {
+  color: #2563eb;
+}
+
+[data-theme="light"] .standby-device-icon.brand-nubia,
+[data-mode="light"] .standby-device-icon.brand-nubia {
+  color: #dc2626;
 }
 
 .standby-device-meta {
@@ -1257,12 +1312,60 @@ select {
   background: currentColor;
 }
 
+.standby-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
 .standby-subtitle {
   font-size: 12px;
   color: var(--skin-text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.45;
+  min-width: 0;
+}
+
+.standby-app-version {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  background: var(--skin-surface);
+  border: 1px solid var(--skin-border);
+  color: var(--skin-text-muted);
   white-space: nowrap;
+}
+
+.standby-app-update-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: opacity 0.15s, background 0.15s;
+}
+
+.standby-app-update-btn:hover {
+  opacity: 0.9;
+  background: rgba(245, 158, 11, 0.24);
+}
+
+[data-theme="light"] .standby-app-update-btn,
+[data-mode="light"] .standby-app-update-btn {
+  border-color: rgba(180, 83, 9, 0.35);
+  background: #fffbeb;
+  color: #b45309;
 }
 
 .standby-primary-actions {
@@ -1925,57 +2028,6 @@ input[type="text"].launcher-search-input:focus {
   cursor: pointer;
 }
 
-.stage-empty-card {
-  flex: 1;
-  min-height: 0;
-  border-radius: var(--skin-radius-card);
-  padding: 24px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  gap: 16px;
-}
-
-.stage-empty-icon {
-  width: 48px;
-  height: 48px;
-  border-radius: 16px;
-  background: var(--skin-surface-subtle);
-  color: var(--skin-text-muted);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.stage-empty-icon svg {
-  width: 20px;
-  height: 20px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.stage-empty-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.stage-empty-copy h3 {
-  font-size: 16px;
-  font-weight: 300;
-  color: var(--skin-text);
-}
-
-.stage-empty-copy p {
-  font-size: 12px;
-  color: var(--skin-text-muted);
-}
-
 .slots-stage {
   flex: 1;
   min-width: 0;
@@ -2010,40 +2062,65 @@ input[type="text"].launcher-search-input:focus {
   max-height: 100%;
   flex-shrink: 0;
   border-radius: 18px;
-  border: 1px dashed var(--skin-border);
+  border: 1.5px dashed var(--skin-border-strong);
   background: var(--skin-surface-subtle);
   color: var(--skin-text-muted);
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
   cursor: pointer;
-  transition: opacity 0.15s, border-color 0.15s;
+  transition: opacity 0.15s, border-color 0.15s, background 0.15s, transform 0.15s;
 }
 
 .stage-add-tile:hover {
-  opacity: 0.9;
   border-color: var(--skin-accent);
+  background: var(--skin-accent-subtle);
+  color: var(--skin-accent);
 }
 
 .add-tile-plus {
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
   background: var(--skin-surface);
+  border: 1px solid var(--skin-border);
   color: var(--skin-text);
-  font-size: 16px;
   display: flex;
   align-items: center;
   justify-content: center;
+  transition: transform 0.15s, color 0.15s, border-color 0.15s;
 }
 
-.add-tile-label {
-  font-size: 12px;
-  line-height: 1.25;
-  text-align: center;
-  padding: 0 4px;
+.add-tile-plus svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.stage-add-tile:hover .add-tile-plus {
+  color: var(--skin-accent);
+  border-color: var(--skin-accent);
+  transform: scale(1.06);
+}
+
+.slots-wrapper.is-empty-stage .stage-add-tile {
+  width: clamp(168px, 20vw, 240px);
+  height: min(440px, 72%);
+  border-radius: 24px;
+}
+
+.slots-wrapper.is-empty-stage .add-tile-plus {
+  width: 48px;
+  height: 48px;
+}
+
+.slots-wrapper.is-empty-stage .add-tile-plus svg {
+  width: 22px;
+  height: 22px;
 }
 
 .display-slot {
@@ -2854,14 +2931,8 @@ input[type="password"]:focus {
 
 .cc-utils-row {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 6px;
-}
-
-@media (max-width: 420px) {
-  .cc-utils-row {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
 }
 
 .cc-util-chip {
@@ -3434,12 +3505,6 @@ input[type="password"]:focus {
   height: 100%;
 }
 
-.apk-qr-caption {
-  font-size: 12px;
-  color: var(--skin-text-muted);
-  text-align: center;
-}
-
 .download-info-col {
   display: flex;
   flex-direction: column;
@@ -3465,12 +3530,6 @@ input[type="password"]:focus {
 
 .apk-title-row strong {
   font-size: 16px;
-}
-
-.apk-subtitle {
-  font-size: 13px;
-  color: var(--skin-text-muted);
-  line-height: 1.5;
 }
 
 .apk-meta-list {

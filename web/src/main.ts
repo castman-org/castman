@@ -43,6 +43,10 @@ import { DisplaySlot } from "./core/displaySlot.ts";
 import { AppIconCache } from "./core/iconCache.ts";
 import { isCinemaApp, SteeringWheelMediaController } from "./core/mediaKey.ts";
 import {
+  evaluatePhoneAppVersion,
+  resolvePhoneBrand,
+} from "./core/phoneBrand.ts";
+import {
   buildNotificationDismissCommand,
   createNotificationItemElement,
   removeNotificationByKey,
@@ -113,7 +117,6 @@ const btnControlCenter = $<HTMLButtonElement>("btn-control-center");
 
 const sidebar = $<HTMLElement>("sidebar");
 const btnLauncherToggle = $<HTMLButtonElement>("btn-launcher-toggle");
-const dockSlotCount = $<HTMLElement>("dock-slot-count");
 const btnDockUnpinDone = $<HTMLButtonElement>("btn-dock-unpin-done");
 const sidebarPinned = $<HTMLElement>("sidebar-pinned");
 const btnDockScreen = $<HTMLButtonElement>("btn-dock-screen");
@@ -130,10 +133,13 @@ const pairedStandbyPanel = $<HTMLElement>("paired-standby-panel");
 const occupiedPanel = $<HTMLElement>("occupied-panel");
 const occupiedTitle = $<HTMLElement>("occupied-title");
 const occupiedDesc = $<HTMLElement>("occupied-desc");
+const standbyDeviceIcon = $<HTMLElement>("standby-device-icon");
 const pairedPhoneTitle = $<HTMLElement>("paired-phone-title");
 const pairedPhonePresence = $<HTMLElement>("paired-phone-presence");
 const pairedPhonePresenceText = $<HTMLElement>("paired-phone-presence-text");
 const pairedReadinessSummary = $<HTMLElement>("paired-readiness-summary");
+const pairedAppVersion = $<HTMLElement>("paired-app-version");
+const btnPairedAppUpdate = $<HTMLButtonElement>("btn-paired-app-update");
 const btnStandbyStartCast = $<HTMLButtonElement>("btn-standby-start-cast");
 const btnStandbyUnpair = $<HTMLButtonElement>("btn-standby-unpair");
 const btnStandbyDiag = $<HTMLButtonElement>("btn-standby-diag");
@@ -161,8 +167,6 @@ const stageContainer = $<HTMLElement>("stage-container");
 const stageFocusBanner = $<HTMLElement>("stage-focus-banner");
 const stageFocusText = $<HTMLElement>("stage-focus-text");
 const btnExitSlotFull = $<HTMLButtonElement>("btn-exit-slot-full");
-const stageEmptyCard = $<HTMLElement>("stage-empty-card");
-const btnStageOpenLauncher = $<HTMLButtonElement>("btn-stage-open-launcher");
 const slotsStage = $<HTMLElement>("slots-stage");
 const slotsWrapper = $<HTMLElement>("slots-wrapper");
 const btnAddSlot = $<HTMLButtonElement>("btn-add-slot");
@@ -193,7 +197,6 @@ const ccMuteRow = $<HTMLElement>("cc-mute-row");
 const btnMuteAudio = $<HTMLButtonElement>("btn-mute-audio");
 const btnCcImmersive = $<HTMLButtonElement>("btn-cc-immersive");
 const ccImmersiveLabel = $<HTMLElement>("cc-immersive-label");
-const btnCcTextInput = $<HTMLButtonElement>("btn-cc-text-input");
 const btnStopCast = $<HTMLButtonElement>("btn-stop-cast");
 const btnUnpairOpen = $<HTMLButtonElement>("btn-unpair-open");
 const btnDiagReinitRoom = $<HTMLButtonElement>("btn-diag-reinit-room");
@@ -281,6 +284,11 @@ let pendingAutoScreenOffPopover = false;
 let dockScreenPopoverTimer: number | null = null;
 let audioRouteTarget: AudioOutputRoute = "device";
 let phoneReadiness: DeviceReadinessPayload | null = null;
+let lastKnownPhoneVersion: {
+  phoneKey: string;
+  appVersionName?: string;
+  appVersionCode?: number;
+} | null = null;
 let allApps: AppEntry[] = [];
 let lastThermalWarnAt = 0;
 let lastDecoderErrorToastAt = 0;
@@ -705,12 +713,6 @@ function getOrderedActiveSlots(): DisplaySlot[] {
 
 function updateDockBadgesAndChrome(): void {
   const activeCount = slots.filter((s) => s.isPlaying).length;
-  if (activeCount > 0) {
-    dockSlotCount.style.display = "inline-flex";
-    dockSlotCount.textContent = String(activeCount);
-  } else {
-    dockSlotCount.style.display = "none";
-  }
   btnLauncherToggle.classList.toggle("active", carView === "launcher");
   btnImmersive.style.display =
     castView.style.display !== "none" && activeCount > 0
@@ -1338,14 +1340,14 @@ function relayoutSlots(): void {
   updateDockBadgesAndChrome();
   if (active.length === 0) {
     slotsWrapper.classList.remove("column-layout");
-    btnAddSlot.style.display = "none";
+    slotsWrapper.classList.add("is-empty-stage");
     stageFocusBanner.style.display = "none";
-    stageEmptyCard.style.display = "flex";
-    slotsStage.style.display = "none";
+    slotsStage.style.display = "flex";
+    btnAddSlot.style.display = immersiveMode ? "none" : "flex";
     document.documentElement.setAttribute("data-immersive-flush", "false");
     return;
   }
-  stageEmptyCard.style.display = "none";
+  slotsWrapper.classList.remove("is-empty-stage");
   slotsStage.style.display = "flex";
 
   if (!active.some((s) => s.isFocused)) {
@@ -1721,6 +1723,41 @@ function updatePairingUiVisibility(): void {
         : "已配对 Android 手机");
     pairedPhoneTitle.textContent = phoneTitle;
 
+    const brand = resolvePhoneBrand({
+      brand: phoneReadiness?.brand,
+      model: phoneReadiness?.model ?? roomPairingState.pairedPhoneModel,
+      deviceName: roomPairingState.pairedPhoneName,
+    });
+    standbyDeviceIcon.innerHTML = brand.svg;
+    standbyDeviceIcon.className = `standby-device-icon brand-${brand.id}`;
+    standbyDeviceIcon.title = brand.label;
+
+    const phoneKey =
+      roomPairingState.pairedPhoneId ||
+      roomPairingState.pairedPhoneName ||
+      roomPairingState.pairedPhoneModel ||
+      "paired";
+    const versionSource =
+      phoneReadiness &&
+      (phoneReadiness.appVersionName || phoneReadiness.appVersionCode)
+        ? phoneReadiness
+        : lastKnownPhoneVersion && lastKnownPhoneVersion.phoneKey === phoneKey
+          ? lastKnownPhoneVersion
+          : null;
+    const versionEval = evaluatePhoneAppVersion(versionSource, cachedApkInfo);
+    if (versionEval.installedLabel) {
+      pairedAppVersion.textContent = versionEval.installedLabel;
+      pairedAppVersion.style.display = "inline-flex";
+    } else {
+      pairedAppVersion.style.display = "none";
+    }
+    if (versionEval.hasUpdate && versionEval.latestLabel) {
+      btnPairedAppUpdate.textContent = `有新版本 ${versionEval.latestLabel}`;
+      btnPairedAppUpdate.style.display = "inline-flex";
+    } else {
+      btnPairedAppUpdate.style.display = "none";
+    }
+
     const standbyMode = Boolean(!phoneOnline && roomPairingState.phoneStandby);
     const pendingWake = !phoneOnline && isPendingWakeActive(roomPairingState);
 
@@ -1772,7 +1809,7 @@ function updatePairingUiVisibility(): void {
       if (phoneOnline) {
         btnStandbyStartCast.textContent = activeConnectionError
           ? "重试投屏"
-          : "开始 NIO Cast 投屏";
+          : "开始投屏";
       } else if (pendingWake) {
         btnStandbyStartCast.textContent = "取消远程唤醒投屏（等待手机打开 App…）";
       } else {
@@ -1790,6 +1827,7 @@ async function handlePairingRevoked(reasonText: string): Promise<void> {
   syncWakeExpiryTimer();
   phoneOnline = false;
   phoneReadiness = null;
+  lastKnownPhoneVersion = null;
   clearStoredRoomState();
   currentRoomId = "";
   updatePairingUiVisibility();
@@ -2138,6 +2176,18 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
     case "command": {
       if (msg.cmdType === "device.readiness" && msg.payload) {
         phoneReadiness = msg.payload as unknown as DeviceReadinessPayload;
+        if (phoneReadiness.appVersionName || phoneReadiness.appVersionCode) {
+          const phoneKey =
+            roomPairingState?.pairedPhoneId ||
+            roomPairingState?.pairedPhoneName ||
+            roomPairingState?.pairedPhoneModel ||
+            "paired";
+          lastKnownPhoneVersion = {
+            phoneKey,
+            appVersionName: phoneReadiness.appVersionName,
+            appVersionCode: phoneReadiness.appVersionCode,
+          };
+        }
         webrtc.setPhoneWifiStatus(
           Boolean(phoneReadiness.wifiConnected),
           phoneReadiness.wifiIp,
@@ -2740,6 +2790,7 @@ async function handleUnrecoverableRoomError(reason: string): Promise<void> {
     occupiedMode = null;
     phoneOnline = false;
     phoneReadiness = null;
+    lastKnownPhoneVersion = null;
     updatePairingUiVisibility();
     updatePhoneStatusCard();
     await createAndConnectNewRoom({
@@ -2819,6 +2870,7 @@ function connectToRoom(roomId: string, takeover: boolean): boolean {
   if (switchedRoom) {
     phoneOnline = false;
     phoneReadiness = null;
+    lastKnownPhoneVersion = null;
     roomPairingState = null;
     updatePhoneStatusCard();
   }
@@ -3350,7 +3402,6 @@ let cachedApkInfo: LatestApkInfo | null = null;
 async function refreshApkDownloadUI(): Promise<void> {
   const heroMeta = document.getElementById("hero-apk-meta");
   const versionBadge = $<HTMLElement>("apk-version-badge");
-  const statusDesc = $<HTMLElement>("apk-status-desc");
   const fileNameEl = $<HTMLElement>("apk-filename");
   const abiEl = $<HTMLElement>("apk-abi");
   const sizeEl = $<HTMLElement>("apk-size");
@@ -3382,8 +3433,6 @@ async function refreshApkDownloadUI(): Promise<void> {
       heroMeta.textContent = `${verLabel}${sizeLabel ? ` · ${sizeLabel}` : ""} · Cloudflare 高速直链`;
     }
     versionBadge.textContent = `${verLabel} (Build ${info.versionCode ?? 1})`;
-    statusDesc.textContent =
-      "由 Cloudflare 边缘网络直链托管，手机浏览器或电脑均可直接下载安装（支持 Android 8.0+）。";
     fileNameEl.textContent = info.fileName ?? "niocast-latest.apk";
     abiEl.textContent = info.abi ?? "arm64-v8a / armeabi-v7a";
     sizeEl.textContent = sizeLabel || "--";
@@ -3406,8 +3455,6 @@ async function refreshApkDownloadUI(): Promise<void> {
       heroMeta.textContent = "等待首次构建发布 · 点击查看详情";
     }
     versionBadge.textContent = "暂未发布";
-    statusDesc.textContent =
-      "当前 Cloudflare KV 尚未上传 APK，请触发 GitHub Actions 的 Android Release 工作流完成首次构建发布。";
     fileNameEl.textContent = "niocast-latest.apk";
     abiEl.textContent = "arm64-v8a / armeabi-v7a";
     sizeEl.textContent = "--";
@@ -3429,8 +3476,13 @@ async function refreshApkDownloadUI(): Promise<void> {
     apkQrBox.textContent = "二维码生成失败";
   }
 
-  if (phoneOnline && !isInActiveCast()) {
-    updatePhoneStatusCard();
+  if (!isInActiveCast()) {
+    if (roomPairingState?.paired) {
+      updatePairingUiVisibility();
+    }
+    if (phoneOnline) {
+      updatePhoneStatusCard();
+    }
   }
 }
 
@@ -3488,10 +3540,6 @@ function bindUI(): void {
       setDockUnpinMode(false);
     }
     setCarView(carView === "launcher" ? "stage" : "launcher");
-  });
-
-  btnStageOpenLauncher.addEventListener("click", () => {
-    setCarView("launcher");
   });
 
   btnDockUnpinDone.addEventListener("click", () => {
@@ -3640,10 +3688,6 @@ function bindUI(): void {
     renameBrowserInput.focus();
   };
   btnBrowserLabel.addEventListener("click", openRenameModal);
-  $<HTMLButtonElement>("btn-open-rename").addEventListener("click", () => {
-    controlCenterModal.style.display = "none";
-    openRenameModal();
-  });
 
   btnRenameSave.addEventListener("click", () => {
     const saved = saveBrowserLabel(getSafeStorage(), renameBrowserInput.value);
@@ -3687,22 +3731,14 @@ function bindUI(): void {
   btnStandbyDownload.addEventListener("click", () => {
     openDownloadModal();
   });
+  btnPairedAppUpdate.addEventListener("click", () => {
+    openDownloadModal();
+  });
 
-  // Screen power, Diagnostics, WebUSB, APK, Manual, Text Input inside Control Center & Dock
+  // Screen power, Diagnostics, WebUSB, APK, Manual inside Control Center & Dock
   btnDockScreen.addEventListener("click", requestTogglePhoneScreenPower);
   dockScreenPopover.addEventListener("click", hideDockScreenPopover);
   btnScreenToggle.addEventListener("click", requestTogglePhoneScreenPower);
-
-  btnCcTextInput.addEventListener("click", () => {
-    const active = getOrderedActiveSlots();
-    const target = active.find((s) => s.isFocused) ?? active[0];
-    controlCenterModal.style.display = "none";
-    if (!target) {
-      showToast("请先打开至少一个虚拟屏应用", "warn");
-      return;
-    }
-    target.openTextInput();
-  });
 
   $<HTMLButtonElement>("btn-diagnostics").addEventListener("click", () => {
     controlCenterModal.style.display = "none";

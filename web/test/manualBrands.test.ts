@@ -146,27 +146,16 @@ test("web/index.html has globally unique IDs and balanced structural tags in man
   assertBalancedTags(downloadHtml, ["div"], "#download-modal");
 });
 
-test("download modal retains static compatibility notice outside runtime-overwritten #apk-status-desc", () => {
+test("download modal retains static compatibility notice cleanly without removed caption or status subtitle", () => {
   const downloadHtml = extractDownloadModalSlice(indexHtml);
 
-  const descMatch = downloadHtml.match(/<p[^>]*\bid="apk-status-desc"[^>]*>[\s\S]*?<\/p>/);
-  assert.ok(descMatch, "#apk-status-desc must exist inside #download-modal");
+  assert.equal(downloadHtml.includes('id="apk-status-desc"'), false, "#apk-status-desc should be removed");
+  assert.equal(downloadHtml.includes('class="apk-qr-caption"'), false, ".apk-qr-caption should be removed");
 
   const noticeMatch = downloadHtml.match(/<div[^>]*\bid="download-compat-notice"[^>]*>[\s\S]*?<\/div>/);
   assert.ok(noticeMatch, "Static #download-compat-notice callout must exist inside #download-modal");
 
   const noticeHtml = noticeMatch[0];
-  assert.equal(
-    descMatch[0].includes("download-compat-notice"),
-    false,
-    "#download-compat-notice must live outside #apk-status-desc so refreshApkDownloadUI() cannot overwrite it",
-  );
-  assert.equal(
-    noticeHtml.includes("apk-status-desc"),
-    false,
-    "#download-compat-notice must be independent from #apk-status-desc",
-  );
-
   for (const requiredPhrase of [
     "Android 11–15",
     "Android 8–10",
@@ -395,6 +384,8 @@ test("manual modal documents current cockpit & MD3 UI flows and drops retired le
     "扫码配对车机",
     "一键重新激活",
     "接管到当前屏幕",
+    "反向触控",
+    "USB 调试（安全设置）",
   ];
   for (const phrase of requiredCurrentPhrases) {
     assert.ok(manualHtml.includes(phrase), `#manual-modal missing current UI term: ${phrase}`);
