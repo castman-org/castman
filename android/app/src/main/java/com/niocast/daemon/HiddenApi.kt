@@ -1382,13 +1382,26 @@ object HiddenApi {
             val pm = getShellContext()?.getSystemService(android.os.PowerManager::class.java)
                 ?: return@runCatching false
             val wasInteractive = pm.isInteractive
+            val releaseDelayMs = pulseMs.coerceIn(100L, 2_000L)
             val wl = pm.newWakeLock(
                 android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP,
                 tag,
             )
             wl.setReferenceCounted(false)
-            wl.acquire(pulseMs.coerceAtLeast(100L))
-            Log.i(TAG, "Pulsed UID-2000 wakeup lock ($tag, wasInteractive=$wasInteractive, pulseMs=$pulseMs)")
+            wl.acquire(releaseDelayMs)
+            // DisplayHostDaemon calls Looper.prepareMainLooper() without Looper.loop(), so
+            // WakeLock's internal auto-release handler never runs unless released explicitly.
+            Thread(
+                {
+                    runCatching { Thread.sleep(releaseDelayMs) }
+                    releaseShellWakeLock(wl)
+                },
+                "niocast-wake-pulse-release",
+            ).apply {
+                isDaemon = true
+                start()
+            }
+            Log.i(TAG, "Pulsed UID-2000 wakeup lock ($tag, wasInteractive=$wasInteractive, pulseMs=$releaseDelayMs)")
             true
         }.getOrElse { t ->
             Log.w(TAG, "wakeUpPhysicalDisplay failed: ${t.cause?.message ?: t.message}")
