@@ -408,3 +408,13 @@ test("computeVirtualDisplayDpi scales appropriately for phone vs sw600dp large-s
   assert.equal(computeVirtualDisplayDpi(1280, 720, true), 186);
   assert.ok((720 * 160) / computeVirtualDisplayDpi(1280, 720, true) >= 600);
 });
+
+test("immersive mode fills the viewport when the stream rotates independently of the slot", () => {
+  const slot = { id: "stage-0", space: 1, landscape: false, isFullscreen: false, videoWidth: 2400, videoHeight: 1080 } as const;
+  for (const slots of [[slot], [{ ...slot, isFullscreen: true }, { ...slot, id: "stage-1" }]]) {
+    const layout = computeStageLayout({ wrapperWidth: 1920, wrapperHeight: 1080, immersive: true, slots });
+    assert.deepEqual(layout.slots.filter(s => s.visible), [{
+      id: slot.id, visible: true, slotWidth: 1920, slotHeight: 1080, screenWidth: 1920, screenHeight: 1080,
+    }]);
+  }
+});

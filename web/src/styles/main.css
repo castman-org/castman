@@ -2246,6 +2246,15 @@ input[type="text"].launcher-search-input:focus {
   background: transparent;
 }
 
+/* Size the canvas itself so pointer mapping includes the cropped edges. */
+@media (orientation: landscape) {
+  .immersive-flush .display-canvas {
+    flex: none;
+    width: auto;
+    min-width: 100%;
+  }
+}
+
 /* Compact 44px Single-Row Slot Toolbar (6 controls matching prototype) */
 .slot-toolbar {
   width: 100%;

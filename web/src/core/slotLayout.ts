@@ -187,7 +187,7 @@ export function computeStageLayout(params: {
         }
         if (
           s.preferFillContainer ||
-          (immersive && s.landscape) ||
+          immersive ||
           s.videoWidth <= 0 ||
           s.videoHeight <= 0
         ) {

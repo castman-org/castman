@@ -386,14 +386,14 @@ export class DisplaySlot {
     showDragBar: boolean;
     showToolbar: boolean;
     immersive: boolean;
-    flushSingleLandscape?: boolean;
+    flushSingleSlot?: boolean;
   }): void {
     this.dragHandleEl.style.display = options.showDragBar ? "flex" : "none";
     this.toolbarEl.style.display = options.showToolbar ? "flex" : "none";
     this.rootEl.classList.toggle("immersive-slot", options.immersive);
     this.rootEl.classList.toggle(
       "immersive-flush",
-      Boolean(options.immersive && options.flushSingleLandscape),
+      Boolean(options.immersive && options.flushSingleSlot),
     );
   }
 

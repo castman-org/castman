@@ -756,12 +756,7 @@ function setImmersiveMode(
     hideDockScreenPopover();
   }
   immersiveMode = next;
-  const flush = next && active.length === 1 && active[0].landscape;
   document.documentElement.setAttribute("data-immersive", next ? "true" : "false");
-  document.documentElement.setAttribute(
-    "data-immersive-flush",
-    flush ? "true" : "false",
-  );
   immersiveExitZone.style.display = next ? "flex" : "none";
   if (syncBrowserFs) {
     if (next) {
@@ -1433,6 +1428,13 @@ function relayoutSlots(): void {
     stageFocusBanner.style.display = "none";
   }
 
+  const flushSingleSlot =
+    immersiveMode && (active.length === 1 || Boolean(fullSlot));
+  document.documentElement.setAttribute(
+    "data-immersive-flush",
+    flushSingleSlot ? "true" : "false",
+  );
+
   const containerW =
     slotsStage.clientWidth || stageContainer.clientWidth || slotsWrapper.clientWidth;
   const containerH =
@@ -1443,13 +1445,6 @@ function relayoutSlots(): void {
   for (const slot of active) {
     slot.setHasLandscapeSibling(hasLandscape && !slot.landscape);
   }
-
-  const flushSingleLandscape =
-    immersiveMode && active.length === 1 && active[0].landscape;
-  document.documentElement.setAttribute(
-    "data-immersive-flush",
-    flushSingleLandscape ? "true" : "false",
-  );
 
   const stageLayout = computeStageLayout({
     wrapperWidth: containerW,
@@ -1481,7 +1476,7 @@ function relayoutSlots(): void {
       showDragBar: !immersiveMode && !hasFull && active.length > 1,
       showToolbar: !immersiveMode,
       immersive: immersiveMode,
-      flushSingleLandscape,
+      flushSingleSlot,
     });
     slot.applyLayout(layout);
   }
