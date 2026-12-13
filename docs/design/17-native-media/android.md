@@ -68,7 +68,29 @@ Binder 线程只验参和入队，屏幕线程串行执行，异步回调携带 
 
 运行期静态不按固定空闲时间关轨。收到刷新请求时只补交当前有效纹理，单列真实帧与重复帧计数。收到触控后分别检查目标应用、真实采集、编码输出、发送和呈现。补帧不能用来证明冻结的应用已恢复。
 
-## 4. 电源与交付检查
+## 4. 保留静态恢复能力
+
+以下约束从现有 DC 路径开始验证。M2a 搬迁 Binder、M2b 改采集面、M3 引入资源调度时都要保留。
+
+- [Web ABR](../../../web/src/core/videoDecoder.ts) 已取消连续低帧率触发降档。自然静止、静音和焦点变化都不能单独触发重建。温控、网络或用户档位导致的预算变化仅在当前输出端更新。将申请值、调用结果、实际编码帧率与码率分开记录。[MediaCodec.setParameters](https://developer.android.com/reference/android/media/MediaCodec#setParameters(android.os.Bundle)) 允许部分参数静默失效。用持续运动源验证限帧，不能根据 `targetMaxFps` 宣称已经生效。
+- [VirtualDisplaySession.requestKeyFrame](../../../android/app/src/main/java/com/niocast/daemon/VirtualDisplaySession.kt) 在后续 IDR 请求到达时检查本实例曾有输出、等待至少 2500 ms、距上次强制重建至少 8000 ms。这是 DC 的重建下限，非自动超时任务。曾有输出也不能证明源当前有变化。不要让通用恢复计时器绕过这些限制。未出过首帧时检查源、任务与挂面，按首帧事务处理，禁止反复重建。native 走原生反馈及本代刷新，不套用 DC 的重建逻辑。
+
+## 5. 应用保护与面板状态
+
+### 应用保护归属可见任务
+
+现有 [DisplayHostDaemon](../../../android/app/src/main/java/com/niocast/daemon/DisplayHostDaemon.kt) 在打开、重新可见和每 20 秒巡检时尝试普通 Doze 白名单、300 秒临时豁免与 ACTIVE 待机分组。三者作用期和清理方式不同。[Android Doze 豁免](https://developer.android.com/training/monitoring-device-state/doze-standby)不能直接证明某厂商不会冻结该 UID。M0 如实记录当前行为。下列规则用于后续加固，不能写成基线已实现。
+
+1. 守护进程用一个串行队列管理 `CastAppProtection`。按真实 Android 用户、UID、包名聚合，持有者为已核验可见的 `sessionId + stageId + generation`。主屏镜像、未验证目标不借此申请第三方保护。不同包共用 UID 时不把一个包的设置当成另一包的原始状态。无法确认用户或作用域时跳过该策略并记录，不硬编码 user 0。
+2. 开槽或恢复可见且任务归属已确认才加入。相同应用双槽只申请一次，退出一个仍保护另一个。布局、换编码器、park、同 PC 重新协商和 DC ↔ native 切换不改持有者。换应用、隐藏、启动失败、关槽、断连和撤权重新计算集合，最后一个可见持有者离开就停止续期。刷新任务携租约代次，执行前及返回后复核，过期结果不得重新登记。终止时先废弃租约，再在同一队列收尾，避免异步添加晚于清理。
+3. 优先验证只用会话期内可到期的临时保护。记录最后成功续期及实际到期，停投后区分尚在有效期和持续续期。禁止默认写入普通白名单或反复强制 ACTIVE。若目标 ROM 在临时模式下退化，保留该平台的现有发行版本，单独评估经用户明确授权的兼容策略，不能静默削弱防冻效果或扩大系统修改。
+4. 兼容策略对已有设置只读。当前 [HiddenApi.isPowerSaveWhitelisted](../../../android/app/src/main/java/com/niocast/daemon/HiddenApi.kt) 可返回 null，未知时不做可持续生效的写入。不能证明写入归属、不能恢复或用户随后改过时，禁止盲目覆盖或删除。临时豁免、普通白名单、待机分组分别验证。清理先确认结果再删除自有记录，失败留待核查。不得把系统自行改变的待机分组强制写回。异常死亡后也要检查残留，不能只靠 finally 或 shutdown hook。
+
+### 物理熄屏与系统锁屏
+
+[NioCastSessionService](../../../android/app/src/main/java/com/niocast/service/NioCastSessionService.kt) 在部分 SCREEN_OFF 广播后会请求保持唤醒并关闭面板。[ACTION_SCREEN_OFF](https://developer.android.com/reference/android/content/Intent#ACTION_SCREEN_OFF) 说明设备进入非交互态，不能单凭它判断按键原因或用户意图。区分用户请求、系统交互态、Keyguard、面板操作 ACK。用户显式要求亮屏后不得因延迟广播立刻反向操作。未经授权不主动唤醒真锁屏设备。不能判定时尊重系统状态。同一 PC 的增轨或 ICE restart 保留面板归属和最近确认状态，状态不确定时向守护进程复核，不能根据重新协商直接清零。
+
+保留 [HiddenApi.wakeUpPhysicalDisplay](../../../android/app/src/main/java/com/niocast/daemon/HiddenApi.kt) 的显式释放。守护进程主 Looper 未运行消息循环，不依赖其定时回调释放脉冲锁。面板常驻锁、短唤醒脉冲和会话 CPU 锁分别记录，因断开或终止释放时不得误开新脉冲。
 
 保持服务电源事件、守护进程面板状态和目标应用运行状态分离。物理熄屏沿用已获授权的偏好，确认设备处于交互态，取得有期限的唤醒锁后执行，只有成功应答才标记生效。它不提供锁屏保护。真锁屏尊重用户电源键，不主动解锁。部分面板失败立即回滚并禁用该能力。本机租约初值 15 秒，由持有活动控制权的前台服务每 5 秒调用一次 renew，计时使用 elapsedRealtime。租约不依赖公网；超时或 Binder 死亡立即终止。接管、末槽关闭、租约失效或 App 死亡时取消输入，恢复本会话关闭的面板，释放锁、屏幕和临时资源，保留既有省电设定。守护进程被强杀时无法依赖 shutdown hook，App 检测死亡后尝试重新激活并恢复，失败提示用物理键恢复，禁止继续自动熄屏。
 
