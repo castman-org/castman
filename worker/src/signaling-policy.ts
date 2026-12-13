@@ -104,3 +104,23 @@ export function evaluatePhonePairingAccess(params: {
   }
   return { allowed: true };
 }
+
+export const PENDING_CAST_TTL_MS = 120_000;
+
+export function isPendingCastActive(
+  expiresAt: number | null | undefined,
+  nowMs = Date.now(),
+): boolean {
+  return typeof expiresAt === "number" && Number.isFinite(expiresAt) && expiresAt > nowMs;
+}
+
+export function computePendingCastWindow(
+  nowMs = Date.now(),
+  ttlMs = PENDING_CAST_TTL_MS,
+): { requestedAt: number; expiresAt: number } {
+  const safeTtl = Math.max(10_000, Math.min(ttlMs, 10 * 60_000));
+  return {
+    requestedAt: nowMs,
+    expiresAt: nowMs + safeTtl,
+  };
+}

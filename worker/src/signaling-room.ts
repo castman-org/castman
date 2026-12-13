@@ -9,7 +9,9 @@ import {
 import type { Env } from "./env.ts";
 import { sanitizeLabel } from "./pairing-policy.ts";
 import {
+  computePendingCastWindow,
   evaluatePhonePairingAccess,
+  isPendingCastActive,
   isRelayableSignalingMessage,
   isSameClientReconnect,
   parsePairEpochParam,
@@ -39,6 +41,9 @@ type RoomMetaRow = {
   paired_phone_model: string | null;
   paired_at: number | null;
   unpaired_at: number | null;
+  phone_standby: number;
+  pending_cast_requested_at: number | null;
+  pending_cast_expires_at: number | null;
 };
 
 /**
@@ -64,7 +69,10 @@ export class SignalingRoom extends DurableObject<Env> {
           paired_phone_name TEXT,
           paired_phone_model TEXT,
           paired_at INTEGER,
-          unpaired_at INTEGER
+          unpaired_at INTEGER,
+          phone_standby INTEGER NOT NULL DEFAULT 0,
+          pending_cast_requested_at INTEGER,
+          pending_cast_expires_at INTEGER
         )
       `);
       for (const ddl of [
@@ -77,6 +85,9 @@ export class SignalingRoom extends DurableObject<Env> {
         "ALTER TABLE room_meta ADD COLUMN paired_phone_model TEXT",
         "ALTER TABLE room_meta ADD COLUMN paired_at INTEGER",
         "ALTER TABLE room_meta ADD COLUMN unpaired_at INTEGER",
+        "ALTER TABLE room_meta ADD COLUMN phone_standby INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE room_meta ADD COLUMN pending_cast_requested_at INTEGER",
+        "ALTER TABLE room_meta ADD COLUMN pending_cast_expires_at INTEGER",
       ]) {
         try {
           this.ctx.storage.sql.exec(ddl);
@@ -133,7 +144,10 @@ export class SignalingRoom extends DurableObject<Env> {
            paired_phone_name = ?,
            paired_phone_model = ?,
            paired_at = ?,
-           unpaired_at = NULL
+           unpaired_at = NULL,
+           phone_standby = 0,
+           pending_cast_requested_at = NULL,
+           pending_cast_expires_at = NULL
        WHERE id = 1`,
       params.roomId,
       now,
@@ -202,7 +216,10 @@ export class SignalingRoom extends DurableObject<Env> {
            paired_phone_id = NULL,
            paired_phone_name = NULL,
            paired_phone_model = NULL,
-           unpaired_at = ?
+           unpaired_at = ?,
+           phone_standby = 0,
+           pending_cast_requested_at = NULL,
+           pending_cast_expires_at = NULL
        WHERE id = 1`,
       now,
       nextEpoch,
@@ -281,6 +298,13 @@ export class SignalingRoom extends DurableObject<Env> {
       });
       server.close(WS_CLOSE_CODE.ROOM_UNRECOVERABLE, "room_unrecoverable");
       return new Response(null, { status: 101, webSocket: client });
+    }
+
+    if (role === "phone") {
+      this.ctx.storage.sql.exec(
+        `UPDATE room_meta SET phone_standby = 0, last_active_at = ? WHERE id = 1`,
+        Date.now(),
+      );
     }
 
     const pairingState = this.readPairingState();
@@ -392,6 +416,9 @@ export class SignalingRoom extends DurableObject<Env> {
         name,
         roomSize: allSockets.length,
       });
+      if (role === "phone") {
+        this.sendJson(peerWs, { type: "pairing.state", pairing: pairingState });
+      }
     }
 
     console.log(
@@ -479,6 +506,62 @@ export class SignalingRoom extends DurableObject<Env> {
         }
         return;
       }
+
+      if (msg.cmdType === "phone.standby" && sender.role === "phone") {
+        this.ensureRoomMetaRow(sender.roomId);
+        this.ctx.storage.sql.exec(
+          `UPDATE room_meta SET phone_standby = 1, last_active_at = ? WHERE id = 1`,
+          Date.now(),
+        );
+        this.broadcastPairingState();
+        return;
+      }
+
+      if (msg.cmdType === "session.wake_request" && sender.role === "web") {
+        this.ensureRoomMetaRow(sender.roomId);
+        const now = Date.now();
+        const win = computePendingCastWindow(now);
+        this.ctx.storage.sql.exec(
+          `UPDATE room_meta
+           SET pending_cast_requested_at = ?,
+               pending_cast_expires_at = ?,
+               last_active_at = ?
+           WHERE id = 1`,
+          win.requestedAt,
+          win.expiresAt,
+          now,
+        );
+        this.broadcastPairingState();
+        return;
+      }
+
+      if (msg.cmdType === "session.wake_cancel" && sender.role === "web") {
+        this.ensureRoomMetaRow(sender.roomId);
+        this.ctx.storage.sql.exec(
+          `UPDATE room_meta
+           SET pending_cast_requested_at = NULL,
+               pending_cast_expires_at = NULL,
+               last_active_at = ?
+           WHERE id = 1`,
+          Date.now(),
+        );
+        this.broadcastPairingState();
+        return;
+      }
+
+      if (msg.cmdType === "session.negotiate" || msg.cmdType === "session.end") {
+        this.ctx.storage.sql.exec(
+          `UPDATE room_meta
+           SET pending_cast_requested_at = NULL,
+               pending_cast_expires_at = NULL,
+               phone_standby = CASE WHEN ? = 'phone' THEN 0 ELSE phone_standby END,
+               last_active_at = ?
+           WHERE id = 1`,
+          sender.role,
+          Date.now(),
+        );
+        this.broadcastPairingState();
+      }
     }
 
     // Relay WebRTC signaling (offer / answer / candidate) and session commands to the opposite peer
@@ -532,6 +615,8 @@ export class SignalingRoom extends DurableObject<Env> {
       return { paired: false, pairEpoch: 0 };
     }
     const r = rows[0];
+    const now = Date.now();
+    const pendingActive = isPendingCastActive(r.pending_cast_expires_at, now);
     return {
       paired: Boolean(r.paired),
       pairEpoch: r.pair_epoch ?? 0,
@@ -542,7 +627,21 @@ export class SignalingRoom extends DurableObject<Env> {
       pairedPhoneModel: r.paired_phone_model ?? undefined,
       pairedAt: r.paired_at ?? undefined,
       unpairedAt: r.unpaired_at ?? undefined,
+      phoneStandby: Boolean(r.phone_standby),
+      pendingCastRequestedAt: pendingActive
+        ? (r.pending_cast_requested_at ?? undefined)
+        : undefined,
+      pendingCastExpiresAt: pendingActive
+        ? (r.pending_cast_expires_at ?? undefined)
+        : undefined,
     };
+  }
+
+  private broadcastPairingState(): void {
+    const updated = this.readPairingState();
+    for (const sock of this.ctx.getWebSockets()) {
+      this.sendJson(sock, { type: "pairing.state", pairing: updated });
+    }
   }
 
   private notifyPeerOffline(ws: WebSocket): void {

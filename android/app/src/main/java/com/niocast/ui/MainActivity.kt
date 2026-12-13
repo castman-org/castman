@@ -197,13 +197,7 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
             action = actionName
             configure?.invoke(this)
         }
-        val useForeground = actionName == NioCastSessionService.ACTION_CONNECT ||
-            actionName == NioCastSessionService.ACTION_REQUEST_START_CAST
-        if (useForeground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent)
-        } else {
-            context.startService(intent)
-        }
+        context.startService(intent)
     }
 
     fun connectStandbyForPairing(info: PairedCarInfo) {
@@ -404,22 +398,36 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                val currentServerUrl = pairingStore.getServerUrl(BuildConfig.DEFAULT_SERVER_URL)
-                updateManager.autoCheckIfNeeded(
-                    serverUrl = currentServerUrl,
-                    isCasting = NioCastSessionService.state.value.casting,
-                    isColdLaunch = false,
-                )
-                scope.launch {
-                    val probed = withContext(Dispatchers.IO) { privilege.probeActivation() }
-                    val wifi = withContext(Dispatchers.IO) { networkGuard.refresh() }
-                    activation = probed
-                    localWifi = wifi
-                    notifGranted = CastNotificationListenerService.isNotificationAccessGranted(context)
-                    persistedPairing = pairingStore.loadPairing()
-                    runSilentResumeRecoveryIfNeeded(probed)
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    if (pairingStore.loadPairing() != null) {
+                        startServiceAction(NioCastSessionService.ACTION_APP_FOREGROUND)
+                    }
                 }
+                Lifecycle.Event.ON_STOP -> {
+                    val changing = (lifecycleOwner as? ComponentActivity)?.isChangingConfigurations == true
+                    if (!changing) {
+                        startServiceAction(NioCastSessionService.ACTION_APP_BACKGROUND)
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    val currentServerUrl = pairingStore.getServerUrl(BuildConfig.DEFAULT_SERVER_URL)
+                    updateManager.autoCheckIfNeeded(
+                        serverUrl = currentServerUrl,
+                        isCasting = NioCastSessionService.state.value.casting,
+                        isColdLaunch = false,
+                    )
+                    scope.launch {
+                        val probed = withContext(Dispatchers.IO) { privilege.probeActivation() }
+                        val wifi = withContext(Dispatchers.IO) { networkGuard.refresh() }
+                        activation = probed
+                        localWifi = wifi
+                        notifGranted = CastNotificationListenerService.isNotificationAccessGranted(context)
+                        persistedPairing = pairingStore.loadPairing()
+                        runSilentResumeRecoveryIfNeeded(probed)
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -983,6 +991,7 @@ private fun HomeCockpitScreen(
                                 Text(
                                     text = when {
                                         online -> "车机在线"
+                                        serviceState.backgroundStandby -> "后台休眠"
                                         serviceState.running -> "车机离线"
                                         else -> "正在重连"
                                     },
@@ -1128,11 +1137,20 @@ private fun HomeCockpitScreen(
                                 )
                             }
 
-                            Text(
-                                text = "可退回桌面或按手机电源键锁屏省电",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            if (serviceState.castPaused) {
+                                Text(
+                                    text = "投屏已暂停 · 虚拟屏编码休眠中（可在通知栏恢复）",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            } else {
+                                Text(
+                                    text = "可退回桌面或按手机电源键锁屏省电",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
 
                             // Segmented Pill Audio Route Switch
                             Surface(
@@ -1191,6 +1209,13 @@ private fun HomeCockpitScreen(
                                     text = serviceState.lastError,
                                     fontSize = 12.sp,
                                     color = semantic.dangerText,
+                                )
+                            } else if (serviceState.pendingRemoteCast) {
+                                Text(
+                                    text = "车机端已预约远程唤醒投屏，正在建立连接…",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.primary,
                                 )
                             } else if (showPendingRequest) {
                                 Text(

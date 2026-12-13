@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  PENDING_CAST_TTL_MS,
+  computePendingCastWindow,
   evaluatePhonePairingAccess,
+  isPendingCastActive,
   isRelayableSignalingMessage,
   isSameClientReconnect,
   parsePairEpochParam,
@@ -152,4 +155,16 @@ test("evaluatePhonePairingAccess enforces pairing revocation and epoch matching 
     }),
     { allowed: true },
   );
+});
+
+test("computePendingCastWindow and isPendingCastActive enforce TTL bounds", () => {
+  const now = 1_700_000_000_000;
+  const win = computePendingCastWindow(now);
+  assert.equal(win.requestedAt, now);
+  assert.equal(win.expiresAt, now + PENDING_CAST_TTL_MS);
+  assert.equal(isPendingCastActive(win.expiresAt, now), true);
+  assert.equal(isPendingCastActive(win.expiresAt, win.expiresAt - 1), true);
+  assert.equal(isPendingCastActive(win.expiresAt, win.expiresAt), false);
+  assert.equal(isPendingCastActive(null, now), false);
+  assert.equal(isPendingCastActive(undefined, now), false);
 });

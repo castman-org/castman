@@ -225,4 +225,12 @@ class CastStartRequestPolicyTest {
         assertFalse(CastStartRequestPolicy.shouldShowPendingCastRequest(pending.copy(paired = false)))
         assertFalse(CastStartRequestPolicy.shouldShowPendingCastRequest(pending.copy(lastError = "车机暂未响应")))
     }
+
+    @Test
+    fun defaultStandbyStateIsNotPausedAndNotBackgroundStandby() {
+        val defaults = CastServiceState()
+        assertFalse(defaults.castPaused)
+        assertFalse(defaults.backgroundStandby)
+        assertFalse(defaults.pendingRemoteCast)
+    }
 }

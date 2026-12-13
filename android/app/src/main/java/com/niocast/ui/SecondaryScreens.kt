@@ -1,6 +1,7 @@
 package com.niocast.ui
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -85,6 +86,7 @@ import com.niocast.privilege.PrivilegeManager
 import com.niocast.privilege.WirelessAdbPairingClient
 import com.niocast.service.CastServiceState
 import com.niocast.service.NioCastSessionService
+import com.niocast.service.WirelessPairingService
 import com.niocast.service.WirelessPairingUiState
 import com.niocast.update.AppReleaseInfo
 import com.niocast.update.AppUpdatePolicy
@@ -400,6 +402,16 @@ internal fun ActivationGuideScreen(
         ) == 1
     }
 
+    val promptHeadsUpOk = remember(activation, wirelessTip, pairingState) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            true
+        } else {
+            val mgr = context.getSystemService(NotificationManager::class.java)
+            val ch = mgr.getNotificationChannel(WirelessPairingService.PROMPT_CHANNEL_ID)
+            mgr.areNotificationsEnabled() && (ch == null || ch.importance >= NotificationManager.IMPORTANCE_HIGH)
+        }
+    }
+
     fun triggerWirelessPairing() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(
@@ -497,6 +509,23 @@ internal fun ActivationGuideScreen(
                         {
                             runCatching {
                                 context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                            }
+                        }
+                    } else null,
+                )
+                EnvCheckRow(
+                    label = "配对码悬浮弹窗",
+                    status = if (promptHeadsUpOk) "已开启横幅弹窗" else "需开启横幅通知 · 去设置",
+                    ok = promptHeadsUpOk,
+                    onClick = if (!promptHeadsUpOk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        putExtra(Settings.EXTRA_CHANNEL_ID, WirelessPairingService.PROMPT_CHANNEL_ID)
+                                    },
+                                )
                             }
                         }
                     } else null,

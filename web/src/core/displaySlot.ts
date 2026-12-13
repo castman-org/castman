@@ -23,6 +23,7 @@ export interface DisplaySlotCallbacks {
   onNeedKeyFrame: (slot: DisplaySlot) => void;
   onFrameRendered?: () => void;
   onFullscreenToggle: (slot: DisplaySlot, wantFullscreen: boolean) => void;
+  onPinToggle?: (slot: DisplaySlot, pinned: boolean) => void;
   onSpaceToggle?: (slot: DisplaySlot, wantSpace: 1 | 2) => boolean | void;
   onLandscapeToggle?: (slot: DisplaySlot, wantLandscape: boolean) => boolean | void;
   onDragReorderStart?: (slot: DisplaySlot, ev: PointerEvent) => void;
@@ -39,6 +40,7 @@ const ICON_BACK = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-
 const ICON_ROTATE = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="10" rx="2"/><path d="M9 3h6M12 3v4"/></svg>`;
 const ICON_FULL_EXPAND = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>`;
 const ICON_FULL_COLLAPSE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/></svg>`;
+const ICON_PIN = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`;
 const ICON_RESTART = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>`;
 const ICON_CLOSE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>`;
 
@@ -59,6 +61,7 @@ export class DisplaySlot {
   appLabel = "";
   isPlaying = false;
   isFocused = false;
+  isPinned = false;
   isFullscreen = false;
   landscape = false;
   space: 1 | 2 = 1;
@@ -67,6 +70,7 @@ export class DisplaySlot {
   videoHeight = 0;
   preferFillContainer = false;
 
+  private readonly pinBtn: HTMLButtonElement;
   private readonly doubleBtn: HTMLButtonElement;
   private readonly rotateBtn: HTMLButtonElement;
   private readonly fullBtn: HTMLButtonElement;
@@ -113,6 +117,7 @@ export class DisplaySlot {
         <button type="button" class="slot-btn" data-act="back" title="返回" aria-label="返回">${ICON_BACK}</button>
         <button type="button" class="slot-btn" data-act="double" title="切换 1x / 2x 竖屏 (支持 2x+1x+1x 或双 2x)" aria-label="切换 1x / 2x 宽度">1x</button>
         <button type="button" class="slot-btn" data-act="rotate" title="切换横屏 (支持双横屏上下排列)" aria-label="切换横屏 / 竖屏">${ICON_ROTATE}</button>
+        <button type="button" class="slot-btn slot-btn-pin" data-act="pin" title="固定此槽位，防止被新开应用顶掉" aria-label="固定此槽位" aria-pressed="false">${ICON_PIN}</button>
         <button type="button" class="slot-btn" data-act="full" title="全屏" aria-label="全屏">${ICON_FULL_EXPAND}</button>
         <button type="button" class="slot-btn" data-act="restart" title="重启应用" aria-label="重启应用">${ICON_RESTART}</button>
         <button type="button" class="slot-btn slot-btn-danger" data-act="close" title="关闭此屏" aria-label="关闭此屏">${ICON_CLOSE}</button>
@@ -120,6 +125,7 @@ export class DisplaySlot {
     `;
     this.toolbarEl = toolbar;
     this.labelEl = toolbar.querySelector(".slot-label")!;
+    this.pinBtn = toolbar.querySelector<HTMLButtonElement>('[data-act="pin"]')!;
     this.doubleBtn = toolbar.querySelector<HTMLButtonElement>('[data-act="double"]')!;
     this.rotateBtn = toolbar.querySelector<HTMLButtonElement>('[data-act="rotate"]')!;
     this.fullBtn = toolbar.querySelector<HTMLButtonElement>('[data-act="full"]')!;
@@ -226,6 +232,8 @@ export class DisplaySlot {
       });
     }
     this.isPlaying = false;
+    this.isFocused = false;
+    this.isPinned = false;
     this.isFullscreen = false;
     this.landscape = false;
     this.space = 1;
@@ -243,6 +251,7 @@ export class DisplaySlot {
     this.rootEl.classList.add("empty");
     this.rootEl.classList.remove(
       "focused",
+      "pinned",
       "fullscreen",
       "landscape-slot",
       "compact-toolbar",
@@ -271,6 +280,12 @@ export class DisplaySlot {
     this.isFocused = focused;
     this.rootEl.classList.toggle("focused", focused);
     this.setFocusPriority(focused);
+  }
+
+  setPinned(pinned: boolean): void {
+    this.isPinned = pinned;
+    this.rootEl.classList.toggle("pinned", pinned);
+    this.syncActionButtonStates();
   }
 
   setFocusPriority(focused: boolean): void {
@@ -362,8 +377,8 @@ export class DisplaySlot {
     this.rootEl.style.display = "flex";
     this.rootEl.style.width = `${layout.slotWidth}px`;
     this.rootEl.style.height = `${layout.slotHeight}px`;
-    this.rootEl.classList.toggle("compact-toolbar", layout.slotWidth < 290);
-    this.rootEl.classList.toggle("ultra-compact-toolbar", layout.slotWidth < 230);
+    this.rootEl.classList.toggle("compact-toolbar", layout.slotWidth < 330);
+    this.rootEl.classList.toggle("ultra-compact-toolbar", layout.slotWidth < 255);
     this.input.invalidateLayoutCache();
   }
 
@@ -467,6 +482,11 @@ export class DisplaySlot {
       ? ICON_FULL_COLLAPSE
       : ICON_FULL_EXPAND;
     this.fullBtn.title = this.isFullscreen ? "退出全屏" : "全屏";
+    this.pinBtn.classList.toggle("active", this.isPinned);
+    this.pinBtn.setAttribute("aria-pressed", this.isPinned ? "true" : "false");
+    this.pinBtn.title = this.isPinned
+      ? "取消固定此槽位（恢复可被新开应用替换）"
+      : "固定此槽位，防止被新开应用顶掉";
   }
 
   private handleToolbarAction(act: string): void {
@@ -509,6 +529,12 @@ export class DisplaySlot {
           sendOrientationCmd: true,
           sendLayoutCmd: true,
         });
+        break;
+      }
+      case "pin": {
+        const nextPinned = !this.isPinned;
+        this.setPinned(nextPinned);
+        this.callbacks.onPinToggle?.(this, nextPinned);
         break;
       }
       case "full":

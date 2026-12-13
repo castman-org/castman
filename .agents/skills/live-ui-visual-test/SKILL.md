@@ -18,9 +18,10 @@ Run real-runtime visual and interaction checks after every UI/UX edit. Never dec
 - Check live channel availability before testing:
   - **Web**: local Vite dev server (`npm --prefix web run dev -- --host 127.0.0.1 --port 5173 --strictPort`) or deployed URL (`https://nio-cast.wnli.cc/`), inspected with the `browser` subagent / Chrome Remote Debugging. (On Windows, a local server intended for the user's browser or external access must run with `BypassSandbox: true`.)
   - **Android**: run `adb devices` to confirm a physical device or emulator is `device` (online).
-    If `adb` is not on `PATH` on Windows or `adb devices` is empty, probe common SDK/emulator binaries before reporting a missing device:
-    - Android SDK: `%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe`
-    - MuMu Emulator: `C:\Program Files\Netease\MuMu\nx_main\adb.exe` and `MuMuManager.exe info -v all` (if `is_android_started` is `true`, read `adb_port` such as `16384` and run `adb connect 127.0.0.1:<adb_port>`).
+    Never assume fixed or vendor-hardcoded tool paths. If `adb`, `java`, `gradle`, or an emulator binary is missing from `PATH` or `adb devices` is empty, discover tools dynamically from the current machine environment first, and set them up if missing:
+    - Check `PATH`, `Get-Command`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `JAVA_HOME`, and installed package managers (`winget`, `choco`, `scoop`, `brew`, `apt`).
+    - Scan standard user/program installation directories and active Windows registry / running processes for Android SDK `platform-tools`, JDKs, or local Android emulators (and probe active emulator loopback ADB ports or query running emulator managers if present).
+    - If `adb` or build tools are not installed on the machine, attempt automated setup (e.g., installing JDK / Android platform-tools via package manager or downloading official Android command-line/platform tools) or inspect/report the exact missing prerequisite if setup is blocked.
 
 ## 2. Web Live Verification (Browser / Chrome Remote Debugging)
 

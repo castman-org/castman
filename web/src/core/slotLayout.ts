@@ -93,6 +93,26 @@ export function getMaxAllowedSlots(
   return twoXCount >= 2 ? 2 : 3;
 }
 
+export interface EvictableSlotCandidate {
+  isFocused: boolean;
+  isPinned: boolean;
+}
+
+/**
+ * Selects which active slot should be evicted when opening a new app at capacity.
+ * Pinned slots are never evicted; returns `null` when every active slot is pinned.
+ */
+export function pickSlotToReplace<T extends EvictableSlotCandidate>(
+  activeSlots: ReadonlyArray<T>,
+): T | null {
+  const focusedUnpinned = activeSlots.find((s) => s.isFocused && !s.isPinned);
+  if (focusedUnpinned) return focusedUnpinned;
+  for (let i = activeSlots.length - 1; i >= 0; i--) {
+    if (!activeSlots[i].isPinned) return activeSlots[i];
+  }
+  return null;
+}
+
 /**
  * Stage layout engine supporting:
  * - Portrait multi-screen: `1x+1x+1x`, `2x+1x+1x`, `2x+2x`

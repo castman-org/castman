@@ -7,6 +7,7 @@ import {
   computeStageLayout,
   getMaxAllowedSlots,
   isValidSlotCombination,
+  pickSlotToReplace,
   SLOT_BORDER_PX,
   SLOT_GAP_PX,
   SLOT_TOOLBAR_HEIGHT,
@@ -285,4 +286,28 @@ test("computeStageLayout handles dual stacked landscape at full width, 1x+landsc
   assert.equal(immersive.showAddTile, false);
   assert.equal(immersive.slots[0].slotWidth, 1280);
   assert.equal(immersive.slots[0].slotHeight, 720);
+});
+
+test("pickSlotToReplace protects pinned slots and blocks replacement when all 3 slots are pinned", () => {
+  const s0 = { id: "stage-0", isFocused: true, isPinned: true };
+  const s1 = { id: "stage-1", isFocused: false, isPinned: false };
+  const s2 = { id: "stage-2", isFocused: false, isPinned: true };
+
+  // Skips focused pinned slot s0 and selects unpinned s1
+  assert.equal(pickSlotToReplace([s0, s1, s2]), s1);
+
+  // Focus on unpinned slot -> selects focused unpinned slot
+  const f1 = { id: "stage-1", isFocused: true, isPinned: false };
+  const f2 = { id: "stage-2", isFocused: false, isPinned: false };
+  assert.equal(pickSlotToReplace([s0, f1, f2]), f1);
+
+  // All 3 slots pinned -> returns null to block launching a new app
+  assert.equal(
+    pickSlotToReplace([
+      { id: "stage-0", isFocused: true, isPinned: true },
+      { id: "stage-1", isFocused: false, isPinned: true },
+      { id: "stage-2", isFocused: false, isPinned: true },
+    ]),
+    null,
+  );
 });

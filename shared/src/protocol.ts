@@ -378,12 +378,18 @@ export interface RoomPairingState {
   pairedPhoneModel?: string;
   pairedAt?: number;
   unpairedAt?: number;
+  phoneStandby?: boolean;
+  pendingCastRequestedAt?: number;
+  pendingCastExpiresAt?: number;
 }
 
 export type SignalingCmdType =
   | "session.negotiate"
   | "session.start_request"
+  | "session.wake_request"
+  | "session.wake_cancel"
   | "session.end"
+  | "phone.standby"
   | "device.probe"
   | "device.readiness"
   | "session.unavailable"

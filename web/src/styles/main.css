@@ -1222,10 +1222,32 @@ select {
   color: #34d399;
 }
 
+.standby-presence-pill.standby {
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+}
+
+.standby-presence-pill.waking {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+}
+
 [data-theme="light"] .standby-presence-pill.online,
 [data-mode="light"] .standby-presence-pill.online {
   background: rgba(16, 185, 129, 0.14);
   color: #059669;
+}
+
+[data-theme="light"] .standby-presence-pill.standby,
+[data-mode="light"] .standby-presence-pill.standby {
+  background: rgba(2, 132, 199, 0.12);
+  color: #0284c7;
+}
+
+[data-theme="light"] .standby-presence-pill.waking,
+[data-mode="light"] .standby-presence-pill.waking {
+  background: rgba(217, 119, 6, 0.12);
+  color: #d97706;
 }
 
 .presence-dot {
@@ -2045,6 +2067,15 @@ input[type="text"].launcher-search-input:focus {
   border-color: var(--skin-accent);
 }
 
+.display-slot.pinned {
+  border-color: rgba(245, 158, 11, 0.6);
+}
+
+.display-slot.pinned.focused {
+  border-color: var(--skin-accent);
+  box-shadow: 0 0 0 1.5px rgba(245, 158, 11, 0.4), var(--skin-shadow);
+}
+
 .display-slot.empty {
   display: none;
 }
@@ -2176,6 +2207,21 @@ input[type="text"].launcher-search-input:focus {
 .slot-btn.active {
   background: var(--skin-accent-subtle);
   color: var(--skin-accent);
+}
+
+.slot-btn-pin.active {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+}
+
+[data-theme="light"] .slot-btn-pin.active,
+[data-mode="light"] .slot-btn-pin.active {
+  background: rgba(217, 119, 6, 0.14);
+  color: #d97706;
+}
+
+.slot-btn-pin.active svg {
+  fill: currentColor;
 }
 
 .slot-btn-danger {
