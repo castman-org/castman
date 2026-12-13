@@ -2362,6 +2362,11 @@ input[type="text"].launcher-search-input:focus {
 /* ==========================================================================
    Immersive Fullscreen Mode
    ========================================================================== */
+/* The car dock overlays fullscreen content instead of reserving a strip. */
+[data-immersive="true"] .app-shell {
+  padding-bottom: 0;
+}
+
 [data-immersive="true"] .topbar,
 [data-immersive="true"] .sidebar,
 [data-immersive="true"] .stage-add-tile,

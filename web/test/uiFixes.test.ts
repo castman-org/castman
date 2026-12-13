@@ -288,6 +288,7 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
 
   const mainTs = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
   const mainCss = readFileSync(new URL("../src/styles/main.css", import.meta.url), "utf8");
+  assert.match(mainCss, /\[data-immersive="true"\] \.app-shell\s*\{\s*padding-bottom:\s*0;/);
   const displaySlotTs = readFileSync(new URL("../src/core/displaySlot.ts", import.meta.url), "utf8");
   assert.equal(indexHtml.includes("沉浸全屏"), false, "legacy copy 沉浸全屏 must be replaced with 全屏模式");
   assert.match(indexHtml, /id="btn-immersive"[\s\S]*?<span>全屏模式<\/span>/);
