@@ -282,12 +282,26 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
   }
 
   const mainTs = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+  const mainCss = readFileSync(new URL("../src/styles/main.css", import.meta.url), "utf8");
   assert.equal(indexHtml.includes("沉浸全屏"), false, "legacy copy 沉浸全屏 must be replaced with 全屏模式");
   assert.match(indexHtml, /id="btn-immersive"[\s\S]*?<span>全屏模式<\/span>/);
   assert.match(indexHtml, /id="immersive-exit-pill">退出全屏模式 \(Esc\)<\/span>/);
   assert.match(indexHtml, /id="cc-immersive-label">打开应用后可开启全屏模式<\/span>/);
+  assert.match(
+    indexHtml,
+    /class="sidebar-bottom"[\s\S]*?id="dock-screen-anchor"[\s\S]*?id="btn-dock-screen"[\s\S]*?phone-screen-fill[\s\S]*?id="dock-screen-popover"[\s\S]*?id="btn-dock-notif"[\s\S]*?id="btn-dock-control"/,
+  );
+  assert.match(
+    indexHtml,
+    /id="btn-screen-toggle"[\s\S]*?phone-screen-fill[\s\S]*?<span>手机熄屏<\/span>/,
+  );
+  assert.match(mainCss, /\.sb-action-btn\.active\s*\{[\s\S]*?border-color:\s*var\(--skin-accent\)/);
+  assert.match(mainCss, /\.dock-screen-popover\s*\{[\s\S]*?border-left:\s*3px solid var\(--skin-accent\)/);
   assert.match(mainTs, /NC_CMD\.DEVICE_SCREEN_POWER\b/);
   assert.match(mainTs, /NC_CMD\.DEVICE_SCREEN_POWER_ACK\b/);
+  assert.match(mainTs, /onChannelsReady:[\s\S]*?pendingAutoScreenOffPopover = true;[\s\S]*?poweredOn:\s*false/);
+  assert.match(mainTs, /showDockScreenPopover\(/);
+  assert.match(mainTs, /syncScreenPowerUI\(\)/);
   assert.match(mainTs, /requestNativeFullscreen/);
   assert.match(mainTs, /exitNativeFullscreen/);
   assert.match(mainTs, /fullscreenchange/);

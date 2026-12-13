@@ -113,6 +113,10 @@ const btnLauncherToggle = $<HTMLButtonElement>("btn-launcher-toggle");
 const dockSlotCount = $<HTMLElement>("dock-slot-count");
 const btnDockUnpinDone = $<HTMLButtonElement>("btn-dock-unpin-done");
 const sidebarPinned = $<HTMLElement>("sidebar-pinned");
+const btnDockScreen = $<HTMLButtonElement>("btn-dock-screen");
+const dockScreenPopover = $<HTMLElement>("dock-screen-popover");
+const dockScreenPopoverTitle = $<HTMLElement>("dock-screen-popover-title");
+const dockScreenPopoverSub = $<HTMLElement>("dock-screen-popover-sub");
 const btnDockNotif = $<HTMLButtonElement>("btn-dock-notif");
 const btnDockControl = $<HTMLButtonElement>("btn-dock-control");
 
@@ -267,6 +271,8 @@ let regeneratingRoom = false;
 let autoRegenerateCount = 0;
 let phoneOnline = false;
 let phoneScreenOn = true;
+let pendingAutoScreenOffPopover = false;
+let dockScreenPopoverTimer: number | null = null;
 let audioRouteTarget: AudioOutputRoute = "device";
 let phoneReadiness: DeviceReadinessPayload | null = null;
 let allApps: AppEntry[] = [];
@@ -653,6 +659,9 @@ function setImmersiveMode(
     }
     return;
   }
+  if (next) {
+    hideDockScreenPopover();
+  }
   immersiveMode = next;
   const flush = next && active.length === 1 && active[0].landscape;
   document.documentElement.setAttribute("data-immersive", next ? "true" : "false");
@@ -918,6 +927,7 @@ const webrtc = new WebRtcManager(signaling, {
   },
   canRenegotiateViaSignaling: () => signaling.isConnected() && phoneOnline,
   onChannelsReady: () => {
+    const wasAlreadyInCastView = castView.style.display !== "none";
     clearConnectionUiState();
     diagMismatchAlert.style.display = "none";
     sentVisibility.clear();
@@ -931,6 +941,13 @@ const webrtc = new WebRtcManager(signaling, {
       for (const slot of active) webrtc.requestKeyFrame(slot.stageId);
     } else {
       setCarView("launcher");
+    }
+    if (!wasAlreadyInCastView) {
+      pendingAutoScreenOffPopover = true;
+      webrtc.sendControl({
+        cmd: NC_CMD.DEVICE_SCREEN_POWER,
+        poweredOn: false,
+      });
     }
     showToast("热点直连通道已就绪，点击应用即可开启独立虚拟屏", "success");
   },
@@ -1427,6 +1444,60 @@ function updateAudioRouteUI(): void {
   ccMuteRow.style.display = showMute ? "flex" : "none";
 }
 
+function syncScreenPowerUI(): void {
+  const isScreenOff = !phoneScreenOn;
+  btnDockScreen.classList.toggle("active", isScreenOff);
+  btnDockScreen.setAttribute("aria-pressed", isScreenOff ? "true" : "false");
+  btnDockScreen.title = isScreenOff
+    ? "手机已息屏（点击恢复手机亮屏）"
+    : "手机息屏（点击关闭手机屏幕省电投屏）";
+  btnScreenToggle.classList.toggle("active", isScreenOff);
+  screenToggleSub.textContent = isScreenOff ? "已熄屏投屏" : "当前亮屏";
+}
+
+function hideDockScreenPopover(): void {
+  if (dockScreenPopoverTimer !== null) {
+    clearTimeout(dockScreenPopoverTimer);
+    dockScreenPopoverTimer = null;
+  }
+  dockScreenPopover.style.display = "none";
+}
+
+function showDockScreenPopover(
+  title = "手机屏幕已熄灭",
+  sub = "点击按钮随时恢复亮屏",
+  durationMs = 5500,
+): void {
+  if (immersiveMode || castView.style.display === "none") return;
+  if (dockScreenPopoverTimer !== null) {
+    clearTimeout(dockScreenPopoverTimer);
+    dockScreenPopoverTimer = null;
+  }
+  dockScreenPopoverTitle.textContent = title;
+  dockScreenPopoverSub.textContent = sub;
+  dockScreenPopover.style.display = "flex";
+  dockScreenPopoverTimer = window.setTimeout(() => {
+    dockScreenPopoverTimer = null;
+    dockScreenPopover.style.display = "none";
+  }, durationMs);
+}
+
+function requestTogglePhoneScreenPower(): void {
+  const wantOn = !phoneScreenOn;
+  if (wantOn) {
+    hideDockScreenPopover();
+  }
+  const sent = webrtc.sendControl({
+    cmd: NC_CMD.DEVICE_SCREEN_POWER,
+    poweredOn: wantOn,
+  });
+  if (sent) {
+    showToast(wantOn ? "已请求恢复手机亮屏…" : "已请求手机熄屏投屏…", "info");
+  } else {
+    showToast("请先开始投屏", "warn");
+  }
+}
+
 function enterCastView(): void {
   occupiedMode = null;
   pairingView.style.display = "none";
@@ -1435,9 +1506,10 @@ function enterCastView(): void {
   audioRouteTarget = "device";
   audioUnsupportedWarned = false;
   phoneScreenOn = true;
+  pendingAutoScreenOffPopover = false;
+  hideDockScreenPopover();
   btnScreenToggle.style.display = "flex";
-  btnScreenToggle.classList.remove("active");
-  screenToggleSub.textContent = "当前亮屏";
+  syncScreenPowerUI();
   btnAudioRoute.style.display = "flex";
   updateAudioRouteUI();
   btnNotifCenter.style.display = "inline-flex";
@@ -1468,9 +1540,10 @@ function exitCastView(): void {
   ccMuteRow.style.display = "none";
   btnMuteAudio.textContent = "静音";
   phoneScreenOn = true;
+  pendingAutoScreenOffPopover = false;
+  hideDockScreenPopover();
   btnScreenToggle.style.display = "none";
-  btnScreenToggle.classList.remove("active");
-  screenToggleSub.textContent = "当前亮屏";
+  syncScreenPowerUI();
   btnNotifCenter.style.display = "none";
   btnControlCenter.style.display = "none";
   btnStopCast.style.display = "none";
@@ -1981,15 +2054,21 @@ function handleControlMessage(msg: ControlMessage): void {
       break;
     }
     case NC_CMD.DEVICE_SCREEN_POWER_ACK: {
+      const wasAutoOff = pendingAutoScreenOffPopover;
+      pendingAutoScreenOffPopover = false;
       if (msg.applied) {
         phoneScreenOn = msg.poweredOn;
-        btnScreenToggle.classList.toggle("active", !phoneScreenOn);
-        screenToggleSub.textContent = phoneScreenOn ? "当前亮屏" : "已熄屏投屏";
-        showToast(
-          msg.poweredOn ? "手机屏幕已恢复亮屏" : "手机已进入熄屏投屏",
-          "success",
-        );
-      } else {
+        syncScreenPowerUI();
+        if (!msg.poweredOn) {
+          showDockScreenPopover("手机屏幕已熄灭", "点击按钮随时恢复亮屏");
+          if (!wasAutoOff) {
+            showToast("手机已进入熄屏投屏", "success");
+          }
+        } else {
+          hideDockScreenPopover();
+          showToast("手机屏幕已恢复亮屏", "success");
+        }
+      } else if (!wasAutoOff) {
         showToast(
           "当前手机系统限制未能切换物理屏幕电源，投屏画面不受影响",
           "warn",
@@ -3180,10 +3259,12 @@ function openManualModal(tabKey = "quickstart"): void {
 }
 
 function openControlCenter(): void {
+  hideDockScreenPopover();
   controlCenterModal.style.display = "flex";
 }
 
 function openNotificationCenter(): void {
+  hideDockScreenPopover();
   unreadNotifCount = 0;
   updateNotificationBadgesAndViews();
   notifCenterModal.style.display = "flex";
@@ -3398,19 +3479,10 @@ function bindUI(): void {
     openDownloadModal();
   });
 
-  // Screen power, Diagnostics, WebUSB, APK, Manual, Text Input inside Control Center
-  btnScreenToggle.addEventListener("click", () => {
-    const wantOn = !phoneScreenOn;
-    const sent = webrtc.sendControl({
-      cmd: NC_CMD.DEVICE_SCREEN_POWER,
-      poweredOn: wantOn,
-    });
-    if (sent) {
-      showToast(wantOn ? "已请求恢复手机亮屏…" : "已请求手机熄屏投屏…", "info");
-    } else {
-      showToast("请先开始投屏", "warn");
-    }
-  });
+  // Screen power, Diagnostics, WebUSB, APK, Manual, Text Input inside Control Center & Dock
+  btnDockScreen.addEventListener("click", requestTogglePhoneScreenPower);
+  dockScreenPopover.addEventListener("click", hideDockScreenPopover);
+  btnScreenToggle.addEventListener("click", requestTogglePhoneScreenPower);
 
   btnCcTextInput.addEventListener("click", () => {
     const active = getOrderedActiveSlots();

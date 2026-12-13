@@ -556,7 +556,7 @@ select {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  z-index: 20;
+  z-index: 25;
 }
 
 .sidebar-top {
@@ -789,23 +789,36 @@ select {
   flex-shrink: 0;
 }
 
+.dock-screen-anchor {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .sb-action-btn {
   position: relative;
   width: 44px;
   height: 40px;
   border-radius: 12px;
-  border: none;
+  border: 1px solid transparent;
   background: var(--skin-surface-subtle);
   color: var(--skin-text);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: opacity 0.15s;
+  transition: opacity 0.15s, border-color 0.15s, color 0.15s, box-shadow 0.15s;
 }
 
 .sb-action-btn:hover {
   opacity: 0.85;
+}
+
+.sb-action-btn.active {
+  color: var(--skin-accent);
+  border-color: var(--skin-accent);
+  box-shadow: 0 0 0 2px var(--skin-accent-subtle);
 }
 
 .sb-action-btn svg {
@@ -813,9 +826,70 @@ select {
   height: 20px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.6;
+  stroke-width: 1.65;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.sb-action-btn svg .phone-screen-fill,
+.cc-tile-head svg .phone-screen-fill {
+  fill: currentColor;
+  fill-opacity: 0.18;
+  stroke: none;
+}
+
+.dock-screen-popover {
+  position: absolute;
+  left: 58px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  white-space: nowrap;
+  border: 1px solid var(--skin-border-strong);
+  border-left: 3px solid var(--skin-accent);
+  border-radius: 12px;
+  padding: 9px 14px;
+  cursor: pointer;
+  animation: dockPopoverIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.dock-screen-popover::before {
+  content: "";
+  position: absolute;
+  left: -6px;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  transform: translateY(-50%) rotate(45deg);
+  background: var(--skin-accent);
+  border-radius: 1.5px;
+}
+
+.dock-screen-popover-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--skin-text);
+}
+
+.dock-screen-popover-sub {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--skin-text-muted);
+}
+
+@keyframes dockPopoverIn {
+  from {
+    opacity: 0;
+    transform: translate(-6px, -50%) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, -50%) scale(1);
+  }
 }
 
 .sb-action-btn.has-badge::after {
