@@ -94,6 +94,12 @@ data class CastServiceState(
  */
 class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
 
+    enum class ScreenReceiverDecision {
+        NONE,
+        RESTORE_POWER_ON,
+        ENGAGE_STAY_AWAKE_OFF,
+    }
+
     companion object {
         private const val TAG = "NioCastSvc"
         const val ACTION_CONNECT = "com.niocast.ACTION_CONNECT"
@@ -121,12 +127,6 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
 
         fun captureIceStatsForUpload() {
             activeInstance?.webrtc?.captureIceStatsSnapshot("manual_upload")
-        }
-
-        enum class ScreenReceiverDecision {
-            NONE,
-            RESTORE_POWER_ON,
-            ENGAGE_STAY_AWAKE_OFF,
         }
 
         internal fun decideScreenReceiverAction(
