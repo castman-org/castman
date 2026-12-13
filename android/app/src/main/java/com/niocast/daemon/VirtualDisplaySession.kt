@@ -19,6 +19,7 @@ import com.niocast.protocol.NioCastProtocol
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -46,10 +47,16 @@ class VirtualDisplaySession(
     private val dpi: Int,
     private val initialBitrateBps: Int,
     initialMaxFps: Int = DEFAULT_MAX_FPS,
+    initialLargeScreen: Boolean = false,
     private val onEncodedFrame: (slotIndex: Int, h264: ByteArray, ptsUs: Long, flags: Int) -> Unit,
 ) {
     private val running = AtomicBoolean(false)
     private val resizeLock = Any()
+
+    @Volatile
+    private var largeScreen: Boolean = initialLargeScreen
+
+    fun isLargeScreen(): Boolean = largeScreen
 
     @Volatile
     private var currentBitrateBps: Int = initialBitrateBps.coerceIn(MIN_BITRATE_BPS, MAX_BITRATE_BPS)
@@ -137,6 +144,7 @@ class VirtualDisplaySession(
                 encH = alignedH,
                 fallbackDpi = dpi,
                 mainMetrics = HiddenApi.getDisplayLogicalMetrics(0),
+                largeScreen = largeScreen,
             )
             val vd = HiddenApi.createIndependentVirtualDisplay(
                 vdName,
@@ -176,6 +184,7 @@ class VirtualDisplaySession(
         newDpi: Int,
         newBitrateBps: Int? = null,
         newMaxFps: Int? = null,
+        newLargeScreen: Boolean? = null,
     ): Boolean {
         synchronized(resizeLock) {
             if (!running.get()) return false
@@ -185,8 +194,43 @@ class VirtualDisplaySession(
 
             val clampedBitrate = newBitrateBps?.coerceIn(MIN_BITRATE_BPS, MAX_BITRATE_BPS)
             val clampedFps = newMaxFps?.coerceIn(MIN_FPS, MAX_FPS)
+            val targetLargeScreen = if (isHomeScreenMirror()) false else (newLargeScreen ?: largeScreen)
+            val largeScreenChanged = targetLargeScreen != largeScreen
             val (alignedW, alignedH) = computeAlignedSize(newWidth, newHeight)
             if (alignedW == actualWidth && alignedH == actualHeight) {
+                if (largeScreenChanged && !isHomeScreenMirror() && vd != null && displayId > 0) {
+                    val mainMetrics = HiddenApi.getDisplayLogicalMetrics(0)
+                    val (logicalW, logicalH, logicalDpi) = computeLogicalMetricsMatchingMain(
+                        encW = alignedW,
+                        encH = alignedH,
+                        fallbackDpi = newDpi,
+                        mainMetrics = mainMetrics,
+                        largeScreen = targetLargeScreen,
+                    )
+                    val vdResizeDpi = resolveResizeDpi(
+                        isHomeScreen = false,
+                        logicalDpi = logicalDpi,
+                        mainDpi = mainMetrics?.third,
+                        fallbackDpi = newDpi,
+                    )
+                    vd.resize(alignedW, alignedH, vdResizeDpi)
+                    val applied = HiddenApi.setVirtualDisplayLogicalMetrics(
+                        displayId = displayId,
+                        width = logicalW,
+                        height = logicalH,
+                        applyPolicy = false,
+                    )
+                    if (applied) {
+                        lastLogicalDensityDpi = logicalDpi
+                    } else if (logicalDpi != newDpi) {
+                        runCatching { vd.resize(alignedW, alignedH, newDpi) }
+                    }
+                    largeScreen = targetLargeScreen
+                    Log.i(
+                        TAG,
+                        "Updated largeScreen=$targetLargeScreen [$stageId] (d=$displayId) -> logical=${logicalW}x${logicalH}@${logicalDpi}dpi pkg=$packageName",
+                    )
+                }
                 if (clampedBitrate != null || clampedFps != null) {
                     updateEncoderConfig(
                         bitrateBps = clampedBitrate ?: currentBitrateBps,
@@ -201,11 +245,13 @@ class VirtualDisplaySession(
 
             val prevBitrate = currentBitrateBps
             val prevFps = targetMaxFps
+            val prevLargeScreen = largeScreen
             val fpsChanged = clampedFps != null && clampedFps != prevFps
 
             return try {
                 if (clampedBitrate != null) currentBitrateBps = clampedBitrate
                 if (clampedFps != null) targetMaxFps = clampedFps
+                largeScreen = targetLargeScreen
 
                 val mainMetrics = HiddenApi.getDisplayLogicalMetrics(0)
                 val logicalMetrics = if (!isHomeScreenMirror() && displayId > 0) {
@@ -214,6 +260,7 @@ class VirtualDisplaySession(
                         encH = alignedH,
                         fallbackDpi = newDpi,
                         mainMetrics = mainMetrics,
+                        largeScreen = targetLargeScreen,
                     )
                 } else {
                     null
@@ -288,6 +335,7 @@ class VirtualDisplaySession(
             } catch (t: Throwable) {
                 currentBitrateBps = prevBitrate
                 targetMaxFps = prevFps
+                largeScreen = prevLargeScreen
                 Log.w(TAG, "In-place resize failed for [$stageId], falling back to recreate: ${t.message}")
                 false
             }
@@ -772,6 +820,8 @@ class VirtualDisplaySession(
         private const val REPEAT_FRAME_AFTER_US = 300_000
         private const val DEQUEUE_TIMEOUT_US = 10_000L
         private const val MAX_LOGICAL_EDGE = 3600.0
+        private const val TARGET_LARGE_SCREEN_SW_DP = 620.0
+        private const val MIN_LARGE_SCREEN_SW_DP = 600.0
 
         internal fun syncFrameParameterSequence(): IntArray = intArrayOf(-1, 0)
 
@@ -905,26 +955,64 @@ class VirtualDisplaySession(
         /**
          * Computes a logical resolution + density matching Display 0's density (`mainDpi`) with the
          * exact same aspect ratio as the compact MediaCodec encoder surface (encW x encH).
-         * Always preserves `mainDpi` even when `maxScaled` is clamped to `MAX_LOGICAL_EDGE` so
-         * single-process apps and the singleton IME never cache a reduced density/font size.
+         * Always preserves `mainDpi` in standard mode (`largeScreen = false`) even when clamped to
+         * `MAX_LOGICAL_EDGE` so single-process apps and the singleton IME never cache a reduced density.
+         *
+         * When `largeScreen = true`, expands logical dimensions (up to `MAX_LOGICAL_EDGE`) and adjusts
+         * `logicalDpi` smoothly only if needed so `smallestScreenWidthDp >= 600dp` (targeting 620dp),
+         * triggering Android `sw600dp` tablet/car-friendly multi-pane layouts.
          */
         internal fun computeLogicalMetricsMatchingMain(
             encW: Int,
             encH: Int,
             fallbackDpi: Int,
             mainMetrics: Triple<Int, Int, Int>?,
+            largeScreen: Boolean = false,
         ): Triple<Int, Int, Int> {
             val safeFallbackDpi = fallbackDpi.coerceIn(160, 640)
-            val main = mainMetrics ?: return Triple(encW, encH, safeFallbackDpi)
+            val encShort = minOf(encW, encH).toDouble().coerceAtLeast(1.0)
+            val encLong = maxOf(encW, encH).toDouble().coerceAtLeast(1.0)
+
+            val main = mainMetrics
+            if (main == null) {
+                if (!largeScreen) {
+                    return Triple(encW, encH, safeFallbackDpi)
+                }
+                val desiredShortPx = (TARGET_LARGE_SCREEN_SW_DP * safeFallbackDpi) / 160.0
+                var scale = maxOf(1.0, desiredShortPx / encShort)
+                val maxScaled = encLong * scale
+                if (maxScaled > MAX_LOGICAL_EDGE) {
+                    scale = maxOf(1.0, MAX_LOGICAL_EDGE / encLong)
+                }
+                val logicalW = maxOf(encW, (((encW * scale) + 1.0).toInt() / 2) * 2)
+                val logicalH = maxOf(encH, (((encH * scale) + 1.0).toInt() / 2) * 2)
+                val actualShort = minOf(logicalW, logicalH).toDouble()
+                val swDp = (actualShort * 160.0) / safeFallbackDpi
+                val logicalDpi = if (swDp >= MIN_LARGE_SCREEN_SW_DP) {
+                    safeFallbackDpi
+                } else {
+                    floor((actualShort * 160.0) / TARGET_LARGE_SCREEN_SW_DP)
+                        .toInt()
+                        .coerceIn(160, safeFallbackDpi)
+                }
+                return Triple(logicalW, logicalH, logicalDpi)
+            }
+
             val mainShort = minOf(main.first, main.second)
             val mainLong = maxOf(main.first, main.second)
             val mainDpi = main.third.coerceIn(160, 640)
 
             val aspect = encW.toDouble() / encH.toDouble().coerceAtLeast(1.0)
-            var scale = when {
+            val baseScale = when {
                 aspect < 0.72 -> mainShort.toDouble() / encW.toDouble()
                 aspect <= 1.25 -> mainLong.toDouble() / encH.toDouble()
                 else -> (mainShort * 1.15) / encH.toDouble()
+            }
+            var scale = if (largeScreen) {
+                val desiredScale = (TARGET_LARGE_SCREEN_SW_DP * mainDpi) / (160.0 * encShort)
+                maxOf(baseScale, desiredScale)
+            } else {
+                baseScale
             }
 
             val maxScaled = maxOf(encW * scale, encH * scale)
@@ -935,7 +1023,21 @@ class VirtualDisplaySession(
             scale = maxOf(1.0, scale)
             val logicalW = maxOf(encW, (((encW * scale) + 1.0).toInt() / 2) * 2)
             val logicalH = maxOf(encH, (((encH * scale) + 1.0).toInt() / 2) * 2)
-            return Triple(logicalW, logicalH, mainDpi)
+
+            if (!largeScreen) {
+                return Triple(logicalW, logicalH, mainDpi)
+            }
+
+            val actualShort = minOf(logicalW, logicalH).toDouble()
+            val achievedSwDp = (actualShort * 160.0) / mainDpi
+            val logicalDpi = if (achievedSwDp >= MIN_LARGE_SCREEN_SW_DP) {
+                mainDpi
+            } else {
+                floor((actualShort * 160.0) / TARGET_LARGE_SCREEN_SW_DP)
+                    .toInt()
+                    .coerceIn(160, mainDpi)
+            }
+            return Triple(logicalW, logicalH, logicalDpi)
         }
 
         /**

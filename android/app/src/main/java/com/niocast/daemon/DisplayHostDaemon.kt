@@ -682,7 +682,8 @@ object DisplayHostDaemon {
                 val pkg = cmd.optString("packageName", NioCastProtocol.HOME_SCREEN_TARGET)
                 val width = cmd.optInt("width", 576).coerceIn(320, 1280)
                 val height = cmd.optInt("height", 1280).coerceIn(320, 1920)
-                val dpi = cmd.optInt("dpi", computeAdaptiveDpi(width, height))
+                val largeScreen = cmd.optBoolean("largeScreen", false)
+                val dpi = cmd.optInt("dpi", computeAdaptiveDpi(width, height, largeScreen))
                 val targetBitrate = if (cmd.has("targetBitrateBps")) {
                     cmd.optInt("targetBitrateBps", currentBitrateBps)
                         .coerceIn(VirtualDisplaySession.MIN_BITRATE_BPS, VirtualDisplaySession.MAX_BITRATE_BPS)
@@ -695,7 +696,7 @@ object DisplayHostDaemon {
                 } else {
                     currentMaxFps
                 }
-                openDisplaySlot(stageId, pkg, width, height, dpi, targetBitrate, maxFps, scheduler)
+                openDisplaySlot(stageId, pkg, width, height, dpi, targetBitrate, maxFps, scheduler, largeScreen)
             }
             NcCmd.SURFACE_CLOSE -> {
                 val stageId = cmd.optString("stageId")
@@ -715,7 +716,22 @@ object DisplayHostDaemon {
                 val (w, h) = existing?.getResolution() ?: Pair(576, 1280)
                 val bitrate = existing?.getCurrentBitrateBps() ?: currentBitrateBps
                 val fps = existing?.getTargetMaxFps() ?: currentMaxFps
-                openDisplaySlot(stageId, pkg, w, h, computeAdaptiveDpi(w, h), bitrate, fps, scheduler)
+                val largeScreen = if (cmd.has("largeScreen")) {
+                    cmd.optBoolean("largeScreen", existing?.isLargeScreen() ?: false)
+                } else {
+                    existing?.isLargeScreen() ?: false
+                }
+                openDisplaySlot(
+                    stageId,
+                    pkg,
+                    w,
+                    h,
+                    computeAdaptiveDpi(w, h, largeScreen),
+                    bitrate,
+                    fps,
+                    scheduler,
+                    largeScreen,
+                )
             }
             NcCmd.SURFACE_LAYOUT, NcCmd.SURFACE_FULLSCREEN -> {
                 val stageId = cmd.optString("stageId", "stage-0")
@@ -723,7 +739,13 @@ object DisplayHostDaemon {
                 val (curW, curH) = existing.getResolution()
                 val width = cmd.optInt("width", curW).coerceIn(320, 1280)
                 val height = cmd.optInt("height", curH).coerceIn(320, 1920)
-                val dpi = cmd.optInt("dpi", computeAdaptiveDpi(width, height))
+                val hasLargeScreen = cmd.has("largeScreen")
+                val reqLargeScreen = if (hasLargeScreen) {
+                    cmd.optBoolean("largeScreen", existing.isLargeScreen())
+                } else {
+                    existing.isLargeScreen()
+                }
+                val dpi = cmd.optInt("dpi", computeAdaptiveDpi(width, height, reqLargeScreen))
                 val hasBitrate = cmd.has("targetBitrateBps")
                 val hasFps = cmd.has("maxFps")
                 val reqBitrate = if (hasBitrate) {
@@ -743,6 +765,7 @@ object DisplayHostDaemon {
                         newDpi = dpi,
                         newBitrateBps = if (hasBitrate) reqBitrate else null,
                         newMaxFps = if (hasFps) reqFps else null,
+                        newLargeScreen = if (hasLargeScreen) reqLargeScreen else null,
                     )
                 ) {
                     invalidateDisplaySizeCache(existing.displayId)
@@ -756,6 +779,7 @@ object DisplayHostDaemon {
                         reqBitrate,
                         reqFps,
                         scheduler,
+                        reqLargeScreen,
                     )
                 }
             }
@@ -769,7 +793,8 @@ object DisplayHostDaemon {
                 if (needSwap) {
                     val newW = curH.coerceIn(320, 1280)
                     val newH = curW.coerceIn(320, 1920)
-                    val dpi = computeAdaptiveDpi(newW, newH)
+                    val largeScreen = existing.isLargeScreen()
+                    val dpi = computeAdaptiveDpi(newW, newH, largeScreen)
                     invalidateDisplaySizeCache(existing.displayId)
                     if (!existing.resize(newW, newH, dpi)) {
                         openDisplaySlot(
@@ -781,6 +806,7 @@ object DisplayHostDaemon {
                             existing.getCurrentBitrateBps(),
                             existing.getTargetMaxFps(),
                             scheduler,
+                            largeScreen,
                         )
                     } else {
                         invalidateDisplaySizeCache(existing.displayId)
@@ -906,9 +932,14 @@ object DisplayHostDaemon {
         return if (stageId == "stage-0") 0 else null
     }
 
-    private fun computeAdaptiveDpi(width: Int, height: Int): Int {
+    private fun computeAdaptiveDpi(
+        width: Int,
+        height: Int,
+        largeScreen: Boolean = false,
+    ): Int {
         val shortEdge = minOf(width, height)
-        return ((shortEdge * 160.0) / 390.0).toInt().coerceIn(160, 440)
+        val targetSwDp = if (largeScreen) 620.0 else 390.0
+        return ((shortEdge * 160.0) / targetSwDp).toInt().coerceIn(160, 440)
     }
 
     private fun openDisplaySlot(
@@ -920,6 +951,7 @@ object DisplayHostDaemon {
         bitrateBps: Int,
         maxFps: Int,
         scheduler: DaemonOutboundScheduler,
+        largeScreen: Boolean = false,
     ) {
         val slotIndex = NioCastProtocol.stageIdToSlotIndex(stageId)
         orientationTracker.syncCurrentOrientation(stageId, width > height)
@@ -940,6 +972,7 @@ object DisplayHostDaemon {
             dpi = dpi,
             initialBitrateBps = bitrateBps,
             initialMaxFps = maxFps,
+            initialLargeScreen = largeScreen,
             onEncodedFrame = { slot, h264, ptsUs, flags ->
                 scheduler.enqueueVideo(slot, h264, ptsUs, flags)
             },

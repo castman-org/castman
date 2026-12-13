@@ -341,6 +341,38 @@ export function computeAlignedRequestSize(
   };
 }
 
+export type LargeScreenPolicy = "off" | "wide" | "always";
+
+export function resolveEffectiveLargeScreen(params: {
+  packageName: string;
+  homeTarget: string;
+  policy: LargeScreenPolicy;
+  perAppOverride?: boolean;
+  landscape: boolean;
+  space: 1 | 2;
+  isFullscreen: boolean;
+}): boolean {
+  if (!params.packageName || params.packageName === params.homeTarget) {
+    return false;
+  }
+  if (typeof params.perAppOverride === "boolean") {
+    return params.perAppOverride;
+  }
+  if (params.policy === "off") return false;
+  if (params.policy === "always") return true;
+  return params.landscape || params.space === 2 || params.isFullscreen;
+}
+
+export function computeVirtualDisplayDpi(
+  width: number,
+  height: number,
+  largeScreen: boolean,
+): number {
+  const shortEdge = Math.min(width, height);
+  const divisor = largeScreen ? 3.875 : 2.4;
+  return Math.max(160, Math.min(320, Math.round(shortEdge / divisor)));
+}
+
 /**
  * Computes exact CSS outer slot dimensions and inner screenWrap dimensions for all active
  * display slots so every slot's video canvas matches its decoded frame aspect ratio with

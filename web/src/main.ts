@@ -76,6 +76,8 @@ import {
   computeStageLayout,
   isValidSlotCombination,
   pickSlotToReplace,
+  resolveEffectiveLargeScreen,
+  type LargeScreenPolicy,
 } from "./core/slotLayout.ts";
 import {
   exitNativeFullscreen,
@@ -178,6 +180,7 @@ const btnLauncherStopCast = $<HTMLButtonElement>("btn-launcher-stop-cast");
 // UI elements — Control Center, Notifications, Modals
 const controlCenterModal = $<HTMLElement>("control-center-modal");
 const qualityPills = $<HTMLElement>("quality-pills");
+const largeScreenPills = $<HTMLElement>("large-screen-pills");
 const btnAudioRoute = $<HTMLButtonElement>("btn-audio-route");
 const audioRouteSub = $<HTMLElement>("audio-route-sub");
 const btnScreenToggle = $<HTMLButtonElement>("btn-screen-toggle");
@@ -221,6 +224,8 @@ const diagMismatchAlert = $<HTMLElement>("diag-mismatch-alert");
 const PINNED_STORAGE_KEY = "niocast_pinned_apps";
 const RECENT_STORAGE_KEY = "niocast_recent_apps";
 const ORIENTATION_PREFS_STORAGE_KEY = "niocast_app_orientation_prefs";
+const LARGE_SCREEN_POLICY_STORAGE_KEY = "niocast_large_screen_policy";
+const LARGE_SCREEN_PREFS_STORAGE_KEY = "niocast_app_large_screen_prefs";
 const DRIVING_DND_STORAGE_KEY = "niocast_driving_dnd";
 const MAX_RECENT_APPS = 3;
 const DEFAULT_PINNED_APPS = [
@@ -287,6 +292,8 @@ let immersiveMode = false;
 let dockUnpinMode = false;
 let slotVisualOrder: StageId[] = [...STAGE_IDS];
 let appOrientationPrefs: Record<string, boolean> = loadOrientationPrefs();
+let largeScreenPolicy: LargeScreenPolicy = loadLargeScreenPolicy();
+let appLargeScreenPrefs: Record<string, boolean> = loadLargeScreenPrefs();
 let drivingDndEnabled = loadDrivingDndPref();
 let phoneNotifications: PhoneNotificationItem[] = [];
 let unreadNotifCount = 0;
@@ -335,6 +342,85 @@ function saveOrientationPref(pkg: string, landscape: boolean): void {
   } catch {
     // ignore storage quota errors
   }
+}
+
+function loadLargeScreenPolicy(): LargeScreenPolicy {
+  try {
+    const raw = localStorage.getItem(LARGE_SCREEN_POLICY_STORAGE_KEY);
+    if (raw === "off" || raw === "wide" || raw === "always") {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return "wide";
+}
+
+function saveLargeScreenPolicy(policy: LargeScreenPolicy): void {
+  try {
+    localStorage.setItem(LARGE_SCREEN_POLICY_STORAGE_KEY, policy);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadLargeScreenPrefs(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(LARGE_SCREEN_PREFS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const out: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof k === "string" && typeof v === "boolean") {
+          out[k] = v;
+        }
+      }
+      return out;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {};
+}
+
+function saveLargeScreenPref(pkg: string, largeScreen: boolean): void {
+  if (!pkg || pkg === HOME_SCREEN_TARGET) return;
+  appLargeScreenPrefs[pkg] = largeScreen;
+  try {
+    localStorage.setItem(
+      LARGE_SCREEN_PREFS_STORAGE_KEY,
+      JSON.stringify(appLargeScreenPrefs),
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function resolvePreferredLargeScreen(
+  pkg: string,
+  opts: { landscape: boolean; space: 1 | 2; isFullscreen: boolean },
+): boolean {
+  return resolveEffectiveLargeScreen({
+    packageName: pkg,
+    homeTarget: HOME_SCREEN_TARGET,
+    policy: largeScreenPolicy,
+    perAppOverride: appLargeScreenPrefs[pkg],
+    landscape: opts.landscape,
+    space: opts.space,
+    isFullscreen: opts.isFullscreen,
+  });
+}
+
+function syncLargeScreenPolicyUI(): void {
+  largeScreenPills
+    .querySelectorAll<HTMLButtonElement>("[data-large-screen]")
+    .forEach((pill) => {
+      pill.classList.toggle(
+        "active",
+        pill.dataset.largeScreen === largeScreenPolicy,
+      );
+    });
 }
 
 function loadDrivingDndPref(): boolean {
@@ -1189,8 +1275,33 @@ function initDisplaySlots(): void {
               s.rootEl.style.display = wantFull ? "none" : "flex";
             }
           });
+          target.setLargeScreen(
+            resolvePreferredLargeScreen(target.packageName, {
+              landscape: target.landscape,
+              space: target.space,
+              isFullscreen: wantFull,
+            }),
+            false,
+          );
           relayoutSlots();
           target.notifyFullscreenSize();
+        },
+        resolveDefaultLargeScreen: (slot, next) =>
+          resolvePreferredLargeScreen(slot.packageName, next),
+        onLargeScreenToggle: (target, wantLarge) => {
+          if (target.packageName === HOME_SCREEN_TARGET) {
+            showToast("手机主屏镜像不支持切换平板布局", "info");
+            return false;
+          }
+          saveLargeScreenPref(target.packageName, wantLarge);
+          const label = target.appLabel || target.packageName;
+          showToast(
+            wantLarge
+              ? `已为「${label}」开启大屏平板布局 (sw600dp)`
+              : `已为「${label}」切回标准手机布局`,
+            "info",
+          );
+          return true;
         },
         onSpaceToggle: (target, wantSpace) => {
           const active = getOrderedActiveSlots();
@@ -1374,6 +1485,14 @@ function openAppInBestSlot(pkg: string, label?: string): void {
   );
   if (otherFull) {
     otherFull.setFullscreen(false, false);
+    otherFull.setLargeScreen(
+      resolvePreferredLargeScreen(otherFull.packageName, {
+        landscape: otherFull.landscape,
+        space: otherFull.space,
+        isFullscreen: false,
+      }),
+      false,
+    );
     relayoutSlots();
     otherFull.notifyFullscreenSize();
   }
@@ -1492,7 +1611,16 @@ function openAppInBestSlot(pkg: string, label?: string): void {
   setCarView("stage");
   webrtc.resetSlotAssembler(targetSlot.index);
   webrtc.armFirstFrameWatchdog();
-  targetSlot.startApp(pkg, label, { landscape: wantLandscape, space: 1 });
+  const wantLargeScreen = resolvePreferredLargeScreen(pkg, {
+    landscape: wantLandscape,
+    space: 1,
+    isFullscreen: false,
+  });
+  targetSlot.startApp(pkg, label, {
+    landscape: wantLandscape,
+    space: 1,
+    largeScreen: wantLargeScreen,
+  });
 }
 
 function updateAudioRouteUI(): void {
@@ -3394,6 +3522,7 @@ function openNotificationCenter(): void {
 function bindUI(): void {
   refreshBrowserLabelUI();
   syncThemeUi();
+  syncLargeScreenPolicyUI();
 
   const syncDrivingDndUI = () => {
     btnToggleDrivingDnd.classList.toggle("active", drivingDndEnabled);
@@ -3434,6 +3563,16 @@ function bindUI(): void {
         s.rootEl.style.display = "flex";
       }
     });
+    if (fullSlot) {
+      fullSlot.setLargeScreen(
+        resolvePreferredLargeScreen(fullSlot.packageName, {
+          landscape: fullSlot.landscape,
+          space: fullSlot.space,
+          isFullscreen: false,
+        }),
+        false,
+      );
+    }
     relayoutSlots();
     fullSlot?.notifyFullscreenSize();
   });
@@ -3985,6 +4124,35 @@ function bindUI(): void {
       });
     });
 
+  largeScreenPills
+    .querySelectorAll<HTMLButtonElement>("[data-large-screen]")
+    .forEach((pill) => {
+      pill.addEventListener("click", () => {
+        const policy = pill.dataset.largeScreen as LargeScreenPolicy | undefined;
+        if (!policy) return;
+        largeScreenPolicy = policy;
+        saveLargeScreenPolicy(policy);
+        syncLargeScreenPolicyUI();
+        for (const slot of getOrderedActiveSlots()) {
+          if (slot.packageName === HOME_SCREEN_TARGET) continue;
+          const nextLarge = resolvePreferredLargeScreen(slot.packageName, {
+            landscape: slot.landscape,
+            space: slot.space,
+            isFullscreen: slot.isFullscreen,
+          });
+          slot.setLargeScreen(nextLarge, true);
+        }
+        showToast(
+          policy === "off"
+            ? "大屏平板布局已关闭：所有独立屏使用标准手机布局"
+            : policy === "always"
+              ? "大屏平板布局已全部开启 (sw600dp)"
+              : "已切换为宽屏自动开启大屏布局 (横屏/2x/全屏触发 sw600dp)",
+          "info",
+        );
+      });
+    });
+
   appsSearchInput.addEventListener("input", () => renderAppsGrid());
 
   $<HTMLButtonElement>("btn-upload-diag-log").addEventListener("click", async () => {
@@ -4108,6 +4276,17 @@ let startCastFlowTrigger: (() => void) | null = null;
 // Let's keep handleSignalingMessage calling startCastFlowTrigger?.() instead of duplicate logic.
 function registerAppShellServiceWorker(): void {
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
+    return;
+  }
+  const isDev = Boolean(
+    (import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV,
+  );
+  if (isDev) {
+    void navigator.serviceWorker.getRegistrations().then((regs) => {
+      for (const reg of regs) {
+        void reg.unregister();
+      }
+    });
     return;
   }
   if (

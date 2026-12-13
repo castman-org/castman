@@ -34,6 +34,9 @@ function shouldBypass(url) {
     url.pathname.startsWith("/api/") ||
     url.pathname.startsWith("/ws/") ||
     url.pathname.startsWith("/download/") ||
+    url.pathname.startsWith("/src/") ||
+    url.pathname.startsWith("/@") ||
+    url.pathname.startsWith("/node_modules/") ||
     url.pathname === "/sw.js" ||
     url.pathname === "/version.json"
   );

@@ -8,6 +8,7 @@ import { DisplayInputController } from "./inputController.ts";
 import { isCinemaApp } from "./mediaKey.ts";
 import {
   computeAlignedRequestSize,
+  computeVirtualDisplayDpi,
   type SlotLayoutResult,
 } from "./slotLayout.ts";
 import {
@@ -26,6 +27,11 @@ export interface DisplaySlotCallbacks {
   onPinToggle?: (slot: DisplaySlot, pinned: boolean) => void;
   onSpaceToggle?: (slot: DisplaySlot, wantSpace: 1 | 2) => boolean | void;
   onLandscapeToggle?: (slot: DisplaySlot, wantLandscape: boolean) => boolean | void;
+  onLargeScreenToggle?: (slot: DisplaySlot, wantLargeScreen: boolean) => boolean | void;
+  resolveDefaultLargeScreen?: (
+    slot: DisplaySlot,
+    next: { landscape: boolean; space: 1 | 2; isFullscreen: boolean },
+  ) => boolean;
   onDragReorderStart?: (slot: DisplaySlot, ev: PointerEvent) => void;
   onBufferTargetChange?: (slot: DisplaySlot, bufferMs: number, mode: PacingMode) => void;
   onDecoderError?: (slot: DisplaySlot, err: string) => void;
@@ -38,6 +44,7 @@ export interface DisplaySlotCallbacks {
 
 const ICON_BACK = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>`;
 const ICON_ROTATE = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="10" rx="2"/><path d="M9 3h6M12 3v4"/></svg>`;
+const ICON_LARGE_SCREEN = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14"/></svg>`;
 const ICON_FULL_EXPAND = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>`;
 const ICON_FULL_COLLAPSE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/></svg>`;
 const ICON_PIN = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`;
@@ -64,6 +71,7 @@ export class DisplaySlot {
   isPinned = false;
   isFullscreen = false;
   landscape = false;
+  largeScreen = false;
   space: 1 | 2 = 1;
   hasLandscapeSibling = false;
   videoWidth = 0;
@@ -73,6 +81,7 @@ export class DisplaySlot {
   private readonly pinBtn: HTMLButtonElement;
   private readonly doubleBtn: HTMLButtonElement;
   private readonly rotateBtn: HTMLButtonElement;
+  private readonly largeScreenBtn: HTMLButtonElement;
   private readonly fullBtn: HTMLButtonElement;
   private readonly decoder: SlotVideoDecoder;
   private readonly input: DisplayInputController;
@@ -117,6 +126,7 @@ export class DisplaySlot {
         <button type="button" class="slot-btn" data-act="back" title="返回" aria-label="返回">${ICON_BACK}</button>
         <button type="button" class="slot-btn" data-act="double" title="切换 1x / 2x 竖屏 (支持 2x+1x+1x 或双 2x)" aria-label="切换 1x / 2x 宽度">1x</button>
         <button type="button" class="slot-btn" data-act="rotate" title="切换横屏 (支持双横屏上下排列)" aria-label="切换横屏 / 竖屏">${ICON_ROTATE}</button>
+        <button type="button" class="slot-btn slot-btn-tablet" data-act="large-screen" title="切换大屏平板布局 (sw600dp)" aria-label="切换大屏平板布局" aria-pressed="false">${ICON_LARGE_SCREEN}</button>
         <button type="button" class="slot-btn slot-btn-pin" data-act="pin" title="固定此槽位，防止被新开应用顶掉" aria-label="固定此槽位" aria-pressed="false">${ICON_PIN}</button>
         <button type="button" class="slot-btn" data-act="full" title="全屏" aria-label="全屏">${ICON_FULL_EXPAND}</button>
         <button type="button" class="slot-btn" data-act="restart" title="重启应用" aria-label="重启应用">${ICON_RESTART}</button>
@@ -128,6 +138,7 @@ export class DisplaySlot {
     this.pinBtn = toolbar.querySelector<HTMLButtonElement>('[data-act="pin"]')!;
     this.doubleBtn = toolbar.querySelector<HTMLButtonElement>('[data-act="double"]')!;
     this.rotateBtn = toolbar.querySelector<HTMLButtonElement>('[data-act="rotate"]')!;
+    this.largeScreenBtn = toolbar.querySelector<HTMLButtonElement>('[data-act="large-screen"]')!;
     this.fullBtn = toolbar.querySelector<HTMLButtonElement>('[data-act="full"]')!;
 
     toolbar.addEventListener("click", (e) => {
@@ -180,6 +191,7 @@ export class DisplaySlot {
     options?: {
       landscape?: boolean;
       space?: 1 | 2;
+      largeScreen?: boolean;
     },
   ): void {
     this.packageName = packageName;
@@ -190,6 +202,8 @@ export class DisplaySlot {
     this.isFullscreen = false;
     this.landscape = Boolean(options?.landscape);
     this.space = this.landscape ? 1 : (options?.space ?? 1);
+    this.largeScreen =
+      packageName === HOME_SCREEN_TARGET ? false : Boolean(options?.largeScreen);
     this.videoWidth = 0;
     this.videoHeight = 0;
     this.preferFillContainer = false;
@@ -216,6 +230,7 @@ export class DisplaySlot {
       height,
       dpi: this.computeVirtualDpi(width, height),
       landscape: this.landscape || width > height,
+      largeScreen: this.largeScreen,
       targetBitrateBps: streamCfg?.targetBitrateBps,
       maxFps: streamCfg?.maxFps,
     });
@@ -236,6 +251,7 @@ export class DisplaySlot {
     this.isPinned = false;
     this.isFullscreen = false;
     this.landscape = false;
+    this.largeScreen = false;
     this.space = 1;
     this.hasLandscapeSibling = false;
     this.videoWidth = 0;
@@ -288,6 +304,31 @@ export class DisplaySlot {
     this.syncActionButtonStates();
   }
 
+  setLargeScreen(enabled: boolean, sendLayoutCmd = false): void {
+    const next =
+      this.packageName === HOME_SCREEN_TARGET ? false : Boolean(enabled);
+    if (this.largeScreen === next && !sendLayoutCmd) return;
+    this.largeScreen = next;
+    this.syncActionButtonStates();
+    if (sendLayoutCmd && this.isPlaying) {
+      const { width, height } = this.computeRequestSize();
+      const streamCfg = this.callbacks.getTargetStreamConfig?.(this);
+      this.callbacks.sendControl({
+        cmd: NC_CMD.SURFACE_LAYOUT,
+        stageId: this.stageId,
+        width,
+        height,
+        dpi: this.computeVirtualDpi(width, height),
+        landscape: this.landscape || width > height,
+        span: this.space,
+        largeScreen: this.largeScreen,
+        targetBitrateBps: streamCfg?.targetBitrateBps,
+        maxFps: streamCfg?.maxFps,
+      });
+      this.decoder.init();
+    }
+  }
+
   setFocusPriority(focused: boolean): void {
     this.decoder.setFocused(focused);
   }
@@ -335,6 +376,7 @@ export class DisplaySlot {
       enabled: this.isFullscreen,
       width,
       height,
+      largeScreen: this.largeScreen,
     });
     this.decoder.init();
   }
@@ -377,14 +419,15 @@ export class DisplaySlot {
     this.rootEl.style.display = "flex";
     this.rootEl.style.width = `${layout.slotWidth}px`;
     this.rootEl.style.height = `${layout.slotHeight}px`;
-    this.rootEl.classList.toggle("compact-toolbar", layout.slotWidth < 330);
-    this.rootEl.classList.toggle("ultra-compact-toolbar", layout.slotWidth < 255);
+    this.rootEl.classList.toggle("compact-toolbar", layout.slotWidth < 365);
+    this.rootEl.classList.toggle("ultra-compact-toolbar", layout.slotWidth < 285);
     this.input.invalidateLayoutCache();
   }
 
   applyOrientationAndSpace(options: {
     landscape?: boolean;
     space?: 1 | 2;
+    largeScreen?: boolean;
     sendOrientationCmd?: boolean;
     sendLayoutCmd?: boolean;
   }): void {
@@ -393,6 +436,18 @@ export class DisplaySlot {
     const nextSpace = nextLandscape ? 1 : (options.space ?? this.space);
     this.landscape = nextLandscape;
     this.space = nextSpace;
+    const resolvedLargeScreen =
+      typeof options.largeScreen === "boolean"
+        ? options.largeScreen
+        : this.callbacks.resolveDefaultLargeScreen
+          ? this.callbacks.resolveDefaultLargeScreen(this, {
+              landscape: nextLandscape,
+              space: nextSpace,
+              isFullscreen: this.isFullscreen,
+            })
+          : this.largeScreen;
+    this.largeScreen =
+      this.packageName === HOME_SCREEN_TARGET ? false : resolvedLargeScreen;
     this.videoWidth = 0;
     this.videoHeight = 0;
     this.preferFillContainer = false;
@@ -422,6 +477,7 @@ export class DisplaySlot {
         dpi: this.computeVirtualDpi(width, height),
         landscape: this.landscape || width > height,
         span: this.space,
+        largeScreen: this.largeScreen,
         targetBitrateBps: streamCfg?.targetBitrateBps,
         maxFps: streamCfg?.maxFps,
       });
@@ -467,6 +523,7 @@ export class DisplaySlot {
   }
 
   private syncActionButtonStates(): void {
+    const isHome = this.packageName === HOME_SCREEN_TARGET;
     const hideDouble =
       this.isFullscreen || this.landscape || this.hasLandscapeSibling;
     this.doubleBtn.style.display = hideDouble ? "none" : "inline-flex";
@@ -477,6 +534,15 @@ export class DisplaySlot {
     this.rotateBtn.title = this.landscape
       ? "切回竖屏"
       : "切换横屏 (支持双横屏上下排列)";
+    this.largeScreenBtn.style.display = isHome ? "none" : "inline-flex";
+    this.largeScreenBtn.classList.toggle("active", !isHome && this.largeScreen);
+    this.largeScreenBtn.setAttribute(
+      "aria-pressed",
+      !isHome && this.largeScreen ? "true" : "false",
+    );
+    this.largeScreenBtn.title = this.largeScreen
+      ? "大屏平板布局已开启 (sw600dp · 点击切回手机布局)"
+      : "切换大屏平板布局 (sw600dp)";
     this.fullBtn.classList.toggle("active", this.isFullscreen);
     this.fullBtn.innerHTML = this.isFullscreen
       ? ICON_FULL_COLLAPSE
@@ -537,6 +603,16 @@ export class DisplaySlot {
         this.callbacks.onPinToggle?.(this, nextPinned);
         break;
       }
+      case "large-screen": {
+        if (this.packageName === HOME_SCREEN_TARGET) break;
+        const wantLarge = !this.largeScreen;
+        if (this.callbacks.onLargeScreenToggle) {
+          const ok = this.callbacks.onLargeScreenToggle(this, wantLarge);
+          if (ok === false) break;
+        }
+        this.setLargeScreen(wantLarge, true);
+        break;
+      }
       case "full":
         this.callbacks.onFullscreenToggle(this, !this.isFullscreen);
         break;
@@ -565,8 +641,7 @@ export class DisplaySlot {
   }
 
   private computeVirtualDpi(width: number, height: number): number {
-    const shortEdge = Math.min(width, height);
-    return Math.max(160, Math.min(320, Math.round(shortEdge / 2.4)));
+    return computeVirtualDisplayDpi(width, height, this.largeScreen);
   }
 
   private clearCanvas(): void {

@@ -194,6 +194,7 @@ export interface SurfaceOpenMessage {
   height?: number;
   dpi?: number;
   landscape?: boolean;
+  largeScreen?: boolean;
   targetBitrateBps?: number;
   maxFps?: number;
 }
@@ -217,6 +218,7 @@ export interface SurfaceLayoutMessage {
   dpi?: number;
   landscape?: boolean;
   span?: 1 | 2;
+  largeScreen?: boolean;
   targetBitrateBps?: number;
   maxFps?: number;
 }
@@ -227,6 +229,7 @@ export interface SurfaceFullscreenMessage {
   enabled: boolean;
   width?: number;
   height?: number;
+  largeScreen?: boolean;
 }
 
 export interface SurfaceOrientationMessage {

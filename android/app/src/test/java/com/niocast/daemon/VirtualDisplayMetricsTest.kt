@@ -481,4 +481,74 @@ class VirtualDisplayMetricsTest {
             ),
         )
     }
+
+    @Test
+    fun largeScreenLogicalMetricsGuaranteeSw600dpAcrossPortraitWideAndLandscape() {
+        val main = Triple(1440, 3200, 560)
+
+        // 1. Wide 2x portrait -> unclamped, preserves mainDpi=560 while hitting >= 600dp
+        val (w2x, h2x, dpi2x) = VirtualDisplaySession.computeLogicalMetricsMatchingMain(
+            encW = 1088,
+            encH = 1280,
+            fallbackDpi = 280,
+            mainMetrics = main,
+            largeScreen = true,
+        )
+        assertEquals(560, dpi2x)
+        assertTrue(maxOf(w2x, h2x) <= 3600)
+        assertTrue((minOf(w2x, h2x) * 160.0 / dpi2x) >= 600.0)
+        assertTrue(abs((w2x.toDouble() / h2x.toDouble()) - (1088.0 / 1280.0)) < 0.005)
+
+        // 2. 1x narrow portrait -> hits 3600px logical cap so DPI steps down cleanly to hit >= 600dp
+        val (w1x, h1x, dpi1x) = VirtualDisplaySession.computeLogicalMetricsMatchingMain(
+            encW = 576,
+            encH = 1280,
+            fallbackDpi = 160,
+            mainMetrics = main,
+            largeScreen = true,
+        )
+        assertEquals(3600, h1x)
+        assertEquals(1620, w1x)
+        assertTrue(dpi1x in 160..560)
+        assertTrue((minOf(w1x, h1x) * 160.0 / dpi1x) >= 600.0)
+        assertTrue(abs((w1x.toDouble() / h1x.toDouble()) - (576.0 / 1280.0)) < 0.005)
+
+        // 3. 16:9 landscape on 440dpi phone -> unclamped, preserves mainDpi=440 while >= 600dp
+        val (wLand440, hLand440, dpiLand440) = VirtualDisplaySession.computeLogicalMetricsMatchingMain(
+            encW = 1280,
+            encH = 720,
+            fallbackDpi = 186,
+            mainMetrics = Triple(1080, 2340, 440),
+            largeScreen = true,
+        )
+        assertEquals(440, dpiLand440)
+        assertTrue(maxOf(wLand440, hLand440) <= 3600)
+        assertTrue((minOf(wLand440, hLand440) * 160.0 / dpiLand440) >= 600.0)
+        assertTrue(abs((wLand440.toDouble() / hLand440.toDouble()) - (1280.0 / 720.0)) < 0.005)
+
+        // 4. Dual stacked ultra-wide landscape -> clamped at 3600, reduces DPI to achieve >= 600dp
+        val (wDual, hDual, dpiDual) = VirtualDisplaySession.computeLogicalMetricsMatchingMain(
+            encW = 1280,
+            encH = 448,
+            fallbackDpi = 160,
+            mainMetrics = main,
+            largeScreen = true,
+        )
+        assertEquals(3600, wDual)
+        assertEquals(1260, hDual)
+        assertTrue(dpiDual in 160..560)
+        assertTrue((minOf(wDual, hDual) * 160.0 / dpiDual) >= 600.0)
+
+        // 5. Fallback when mainMetrics unavailable -> expands & adjusts DPI to guarantee >= 600dp
+        val (wFb, hFb, dpiFb) = VirtualDisplaySession.computeLogicalMetricsMatchingMain(
+            encW = 576,
+            encH = 1280,
+            fallbackDpi = 236,
+            mainMetrics = null,
+            largeScreen = true,
+        )
+        assertTrue(maxOf(wFb, hFb) <= 3600)
+        assertTrue((minOf(wFb, hFb) * 160.0 / dpiFb) >= 600.0)
+        assertTrue(abs((wFb.toDouble() / hFb.toDouble()) - (576.0 / 1280.0)) < 0.005)
+    }
 }

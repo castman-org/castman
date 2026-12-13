@@ -315,6 +315,13 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
     false,
     "toggling audio route must not release steering-wheel media controls",
   );
+  assert.match(
+    indexHtml,
+    /id="large-screen-pills"[\s\S]*?data-large-screen="off"[\s\S]*?class="cc-quality-pill active" data-large-screen="wide"[\s\S]*?data-large-screen="always"/,
+  );
+  assert.match(mainCss, /\.slot-btn-tablet\.active\s*\{/);
+  assert.match(mainTs, /niocast_large_screen_policy/);
+  assert.match(mainTs, /niocast_app_large_screen_prefs/);
 });
 
 test("native fullscreen helpers handle standard options, fallbacks, webkit prefixes, and rejections", async () => {

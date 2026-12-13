@@ -5,9 +5,11 @@ import {
   computeAlignedRequestSize,
   computeSlotLayouts,
   computeStageLayout,
+  computeVirtualDisplayDpi,
   getMaxAllowedSlots,
   isValidSlotCombination,
   pickSlotToReplace,
+  resolveEffectiveLargeScreen,
   SLOT_BORDER_PX,
   SLOT_GAP_PX,
   SLOT_TOOLBAR_HEIGHT,
@@ -310,4 +312,99 @@ test("pickSlotToReplace protects pinned slots and blocks replacement when all 3 
     ]),
     null,
   );
+});
+
+test("resolveEffectiveLargeScreen enforces home-screen exclusion, per-app overrides, and wide/always/off policy", () => {
+  // Home screen mirror never enables largeScreen
+  assert.equal(
+    resolveEffectiveLargeScreen({
+      packageName: "@niocast/home",
+      homeTarget: "@niocast/home",
+      policy: "always",
+      perAppOverride: true,
+      landscape: true,
+      space: 2,
+      isFullscreen: true,
+    }),
+    false,
+  );
+
+  // "wide" policy enables sw600dp automatically for landscape, 2x span, or fullscreen
+  assert.equal(
+    resolveEffectiveLargeScreen({
+      packageName: "com.autonavi.minimap",
+      homeTarget: "@niocast/home",
+      policy: "wide",
+      landscape: false,
+      space: 1,
+      isFullscreen: false,
+    }),
+    false,
+  );
+  assert.equal(
+    resolveEffectiveLargeScreen({
+      packageName: "com.autonavi.minimap",
+      homeTarget: "@niocast/home",
+      policy: "wide",
+      landscape: true,
+      space: 1,
+      isFullscreen: false,
+    }),
+    true,
+  );
+  assert.equal(
+    resolveEffectiveLargeScreen({
+      packageName: "com.tencent.mm",
+      homeTarget: "@niocast/home",
+      policy: "wide",
+      landscape: false,
+      space: 2,
+      isFullscreen: false,
+    }),
+    true,
+  );
+  assert.equal(
+    resolveEffectiveLargeScreen({
+      packageName: "tv.danmaku.bili",
+      homeTarget: "@niocast/home",
+      policy: "wide",
+      landscape: false,
+      space: 1,
+      isFullscreen: true,
+    }),
+    true,
+  );
+
+  // Per-app override wins over global policy
+  assert.equal(
+    resolveEffectiveLargeScreen({
+      packageName: "com.tencent.mm",
+      homeTarget: "@niocast/home",
+      policy: "off",
+      perAppOverride: true,
+      landscape: false,
+      space: 1,
+      isFullscreen: false,
+    }),
+    true,
+  );
+  assert.equal(
+    resolveEffectiveLargeScreen({
+      packageName: "com.autonavi.minimap",
+      homeTarget: "@niocast/home",
+      policy: "always",
+      perAppOverride: false,
+      landscape: true,
+      space: 2,
+      isFullscreen: true,
+    }),
+    false,
+  );
+});
+
+test("computeVirtualDisplayDpi scales appropriately for phone vs sw600dp large-screen mode", () => {
+  assert.equal(computeVirtualDisplayDpi(576, 1280, false), 240);
+  assert.equal(computeVirtualDisplayDpi(1280, 720, false), 300);
+  assert.equal(computeVirtualDisplayDpi(1280, 720, true), 186);
+  assert.ok((720 * 160) / computeVirtualDisplayDpi(1280, 720, true) >= 600);
 });
