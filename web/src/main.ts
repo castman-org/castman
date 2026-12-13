@@ -298,6 +298,9 @@ let lastKnownPhoneVersion: {
   appVersionCode?: number;
 } | null = null;
 let allApps: AppEntry[] = [];
+function isPortraitOnly(pkg: string): boolean {
+  return allApps.some((app) => app.packageName === pkg && app.portraitOnly === true);
+}
 let lastThermalWarnAt = 0;
 let lastDecoderErrorToastAt = 0;
 let audioUnsupportedWarned = false;
@@ -1239,6 +1242,7 @@ function initDisplaySlots(): void {
   slots = STAGE_IDS.map(
     (stageId, idx) =>
       new DisplaySlot(idx, stageId, {
+        isPortraitOnly,
         sendControl: (m) => webrtc.sendControl(m),
         onFrameRendered: () => {
           webrtc.onVideoFrameRendered();
@@ -1483,7 +1487,7 @@ function relayoutSlots(): void {
 }
 
 function resolvePreferredLandscape(pkg: string): boolean {
-  if (pkg === HOME_SCREEN_TARGET) return false;
+  if (pkg === HOME_SCREEN_TARGET || isPortraitOnly(pkg)) return false;
   if (typeof appOrientationPrefs[pkg] === "boolean") {
     return appOrientationPrefs[pkg];
   }
@@ -2306,6 +2310,7 @@ function handleControlMessage(msg: ControlMessage): void {
   switch (msg.cmd) {
     case NC_CMD.APPS_LIST_RES: {
       allApps = msg.apps ?? [];
+      for (const slot of slots) slot.syncActionButtonStates();
       renderAppsGrid();
       renderSidebarPinned();
       break;

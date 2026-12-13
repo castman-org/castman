@@ -3,6 +3,7 @@ package com.niocast.apps
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.util.Base64
@@ -13,6 +14,14 @@ import java.io.ByteArrayOutputStream
 class AppCatalogManager(private val context: Context) {
 
     companion object {
+        internal fun isPortraitOnly(orientations: List<Int>): Boolean =
+            orientations.isNotEmpty() && orientations.all {
+                it == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT ||
+                    it == ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT ||
+                    it == ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT ||
+                    it == ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
+            }
+
         internal fun isExplicitLandscapeOrientation(screenOrientation: Int): Boolean {
             return screenOrientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE ||
                 screenOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE ||
@@ -40,6 +49,18 @@ class AppCatalogManager(private val context: Context) {
                     put("name", label)
                     put("packageName", pkg)
                     put("defaultLandscape", isExplicitLandscapeOrientation(ai.screenOrientation))
+                    // A portrait launcher can open a rotatable player. Require evidence from every activity.
+                    if (isPortraitOnly(listOf(ai.screenOrientation))) {
+                        val orientations = try {
+                            pm.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES)
+                                .activities.orEmpty().filter { it.enabled }.map { it.screenOrientation }
+                        } catch (_: PackageManager.NameNotFoundException) {
+                            emptyList()
+                        } catch (_: SecurityException) {
+                            emptyList()
+                        }
+                        if (isPortraitOnly(orientations)) put("portraitOnly", true)
+                    }
                 },
             )
         }

@@ -125,6 +125,7 @@ export interface AppEntry {
   isSystem?: boolean;
   icon?: string;
   defaultLandscape?: boolean;
+  portraitOnly?: boolean;
 }
 
 export interface PhoneNotificationItem {

@@ -18,6 +18,7 @@ import {
 } from "./videoDecoder.ts";
 
 export interface DisplaySlotCallbacks {
+  isPortraitOnly: (packageName: string) => boolean;
   sendControl: (msg: ControlMessage) => boolean;
   onFocusChanged: (slot: DisplaySlot) => void;
   onSlotStateChanged: () => void;
@@ -140,7 +141,7 @@ export class DisplaySlot {
 
     toolbar.addEventListener("click", (e) => {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(".slot-btn");
-      if (!btn) return;
+      if (!btn || btn.disabled) return;
       this.handleToolbarAction(btn.dataset.act ?? "");
     });
 
@@ -523,7 +524,11 @@ export class DisplaySlot {
     }
   }
 
-  private syncActionButtonStates(): void {
+  syncActionButtonStates(): void {
+    const portraitOnly = this.callbacks.isPortraitOnly(this.packageName);
+    // Always allow leaving a mode if the catalog arrives after the slot opened.
+    this.rotateBtn.disabled = portraitOnly && !this.landscape;
+    this.fullBtn.disabled = portraitOnly && !this.isFullscreen;
     const hideDouble =
       this.isFullscreen || this.landscape || this.hasLandscapeSibling;
     this.doubleBtn.style.display = hideDouble ? "none" : "inline-flex";
@@ -539,6 +544,8 @@ export class DisplaySlot {
       ? ICON_FULL_COLLAPSE
       : ICON_FULL_EXPAND;
     this.fullBtn.title = this.isFullscreen ? "退出全屏" : "全屏";
+    if (this.rotateBtn.disabled) this.rotateBtn.title = "此应用仅支持竖屏";
+    if (this.fullBtn.disabled) this.fullBtn.title = "此应用仅支持竖屏";
     this.pinBtn.classList.toggle("active", this.isPinned);
     this.pinBtn.setAttribute("aria-pressed", this.isPinned ? "true" : "false");
     this.pinBtn.title = this.isPinned

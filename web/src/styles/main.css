@@ -2319,7 +2319,12 @@ input[type="text"].launcher-search-input:focus {
   pointer-events: none;
 }
 
-.slot-btn:hover {
+.slot-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.slot-btn:hover:not(:disabled) {
   opacity: 0.88;
 }
 
