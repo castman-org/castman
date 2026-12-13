@@ -283,6 +283,7 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
 
   const mainTs = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
   const mainCss = readFileSync(new URL("../src/styles/main.css", import.meta.url), "utf8");
+  const displaySlotTs = readFileSync(new URL("../src/core/displaySlot.ts", import.meta.url), "utf8");
   assert.equal(indexHtml.includes("沉浸全屏"), false, "legacy copy 沉浸全屏 must be replaced with 全屏模式");
   assert.match(indexHtml, /id="btn-immersive"[\s\S]*?<span>全屏模式<\/span>/);
   assert.match(indexHtml, /id="immersive-exit-pill">退出全屏模式 \(Esc\)<\/span>/);
@@ -319,9 +320,11 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
     indexHtml,
     /id="large-screen-pills"[\s\S]*?data-large-screen="off"[\s\S]*?class="cc-quality-pill active" data-large-screen="wide"[\s\S]*?data-large-screen="always"/,
   );
-  assert.match(mainCss, /\.slot-btn-tablet\.active\s*\{/);
+  assert.equal(displaySlotTs.includes('data-act="large-screen"'), false);
+  assert.match(displaySlotTs, /resolveDefaultLargeScreen/);
+  assert.match(displaySlotTs, /largeScreen:\s*this\.largeScreen/);
   assert.match(mainTs, /niocast_large_screen_policy/);
-  assert.match(mainTs, /niocast_app_large_screen_prefs/);
+  assert.equal(mainTs.includes("niocast_app_large_screen_prefs"), false);
 });
 
 test("native fullscreen helpers handle standard options, fallbacks, webkit prefixes, and rejections", async () => {

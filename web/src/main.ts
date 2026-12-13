@@ -225,7 +225,6 @@ const PINNED_STORAGE_KEY = "niocast_pinned_apps";
 const RECENT_STORAGE_KEY = "niocast_recent_apps";
 const ORIENTATION_PREFS_STORAGE_KEY = "niocast_app_orientation_prefs";
 const LARGE_SCREEN_POLICY_STORAGE_KEY = "niocast_large_screen_policy";
-const LARGE_SCREEN_PREFS_STORAGE_KEY = "niocast_app_large_screen_prefs";
 const DRIVING_DND_STORAGE_KEY = "niocast_driving_dnd";
 const MAX_RECENT_APPS = 3;
 const DEFAULT_PINNED_APPS = [
@@ -293,7 +292,6 @@ let dockUnpinMode = false;
 let slotVisualOrder: StageId[] = [...STAGE_IDS];
 let appOrientationPrefs: Record<string, boolean> = loadOrientationPrefs();
 let largeScreenPolicy: LargeScreenPolicy = loadLargeScreenPolicy();
-let appLargeScreenPrefs: Record<string, boolean> = loadLargeScreenPrefs();
 let drivingDndEnabled = loadDrivingDndPref();
 let phoneNotifications: PhoneNotificationItem[] = [];
 let unreadNotifCount = 0;
@@ -364,39 +362,6 @@ function saveLargeScreenPolicy(policy: LargeScreenPolicy): void {
   }
 }
 
-function loadLargeScreenPrefs(): Record<string, boolean> {
-  try {
-    const raw = localStorage.getItem(LARGE_SCREEN_PREFS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      const out: Record<string, boolean> = {};
-      for (const [k, v] of Object.entries(parsed)) {
-        if (typeof k === "string" && typeof v === "boolean") {
-          out[k] = v;
-        }
-      }
-      return out;
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return {};
-}
-
-function saveLargeScreenPref(pkg: string, largeScreen: boolean): void {
-  if (!pkg || pkg === HOME_SCREEN_TARGET) return;
-  appLargeScreenPrefs[pkg] = largeScreen;
-  try {
-    localStorage.setItem(
-      LARGE_SCREEN_PREFS_STORAGE_KEY,
-      JSON.stringify(appLargeScreenPrefs),
-    );
-  } catch {
-    // ignore storage quota errors
-  }
-}
-
 function resolvePreferredLargeScreen(
   pkg: string,
   opts: { landscape: boolean; space: 1 | 2; isFullscreen: boolean },
@@ -405,7 +370,6 @@ function resolvePreferredLargeScreen(
     packageName: pkg,
     homeTarget: HOME_SCREEN_TARGET,
     policy: largeScreenPolicy,
-    perAppOverride: appLargeScreenPrefs[pkg],
     landscape: opts.landscape,
     space: opts.space,
     isFullscreen: opts.isFullscreen,
@@ -1288,21 +1252,6 @@ function initDisplaySlots(): void {
         },
         resolveDefaultLargeScreen: (slot, next) =>
           resolvePreferredLargeScreen(slot.packageName, next),
-        onLargeScreenToggle: (target, wantLarge) => {
-          if (target.packageName === HOME_SCREEN_TARGET) {
-            showToast("手机主屏镜像不支持切换平板布局", "info");
-            return false;
-          }
-          saveLargeScreenPref(target.packageName, wantLarge);
-          const label = target.appLabel || target.packageName;
-          showToast(
-            wantLarge
-              ? `已为「${label}」开启大屏平板布局 (sw600dp)`
-              : `已为「${label}」切回标准手机布局`,
-            "info",
-          );
-          return true;
-        },
         onSpaceToggle: (target, wantSpace) => {
           const active = getOrderedActiveSlots();
           if (wantSpace === 2 && active.some((s) => s !== target && s.landscape)) {

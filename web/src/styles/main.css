@@ -2224,17 +2224,6 @@ input[type="text"].launcher-search-input:focus {
   fill: currentColor;
 }
 
-.slot-btn-tablet.active {
-  background: rgba(56, 189, 248, 0.18);
-  color: #38bdf8;
-}
-
-[data-theme="light"] .slot-btn-tablet.active,
-[data-mode="light"] .slot-btn-tablet.active {
-  background: rgba(2, 132, 199, 0.14);
-  color: #0284c7;
-}
-
 .slot-btn-danger {
   background: var(--skin-danger-subtle);
   color: var(--skin-danger);
