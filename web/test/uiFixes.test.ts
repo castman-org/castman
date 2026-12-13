@@ -21,7 +21,6 @@ import {
 } from "../src/core/phoneBrand.ts";
 import {
   computeBottomDockClearancePx,
-  DEFAULT_CAR_BOTTOM_DOCK_PX,
   detectCarBrowserEnv,
   exitNativeFullscreen,
   getNativeFullscreenElement,
@@ -211,8 +210,8 @@ test("detectCarBrowserEnv identifies NIO/Android Automotive/Linux car browsers w
   );
 });
 
-test("computeBottomDockClearancePx applies default car clearance and respects overrides", () => {
-  assert.equal(computeBottomDockClearancePx({ isCarEnv: true }), DEFAULT_CAR_BOTTOM_DOCK_PX);
+test("computeBottomDockClearancePx reserves space only for explicit overrides", () => {
+  assert.equal(computeBottomDockClearancePx({ isCarEnv: true }), 0);
   assert.equal(computeBottomDockClearancePx({ isCarEnv: false }), 0);
   assert.equal(
     computeBottomDockClearancePx({ isCarEnv: false, queryBottomInset: "110" }),

@@ -173,8 +173,6 @@ export interface BrowserEnvMetrics {
   maxTouchPoints: number;
 }
 
-export const DEFAULT_CAR_BOTTOM_DOCK_PX = 96;
-
 /**
  * Detects car infotainment head-unit browsers (NIO Banyan/Cedar, Tesla, Android Automotive,
  * Linux car browsers, or large-screen touch head units).
@@ -211,8 +209,8 @@ export function detectCarBrowserEnv(env: BrowserEnvMetrics): boolean {
 }
 
 /**
- * Computes bottom clearance in CSS px so app window control bars and the left sidebar
- * always sit above permanent car infotainment bottom docks (e.g. NIO climate/home bar).
+ * Reserve extra space only for explicitly configured docks. The visual viewport
+ * and CSS safe area already account for browser-reported insets.
  */
 export function computeBottomDockClearancePx(params: {
   isCarEnv: boolean;
@@ -232,7 +230,7 @@ export function computeBottomDockClearancePx(params: {
   const fromStorage = parseInset(params.storedBottomInset);
   if (fromStorage !== null) return fromStorage;
 
-  return params.isCarEnv ? DEFAULT_CAR_BOTTOM_DOCK_PX : 0;
+  return 0;
 }
 
 export function isCarBrowser(): boolean {
