@@ -1,0 +1,58 @@
+{
+  "contract": "session.media/v1",
+  "sessionId": "f3f6b678-30c0-44e0-a894-9721f79ed511",
+  "precondition": "negotiated",
+  "bindings": [
+    {"kind": "video", "stageId": "stage-0", "mid": "3"},
+    {"kind": "video", "stageId": "stage-1", "mid": "1"}
+  ],
+  "marker": {"magicHex": "D36A", "frameToken": "0123456789abcdef", "crc16Hex": "ECA6"},
+  "cases": [
+    {
+      "name": "native-commit",
+      "key": {"stageId": "stage-0", "generation": 2, "layoutRevision": 4, "routeEpoch": 7},
+      "events": [
+        [0, "A", {"op": "prepare", "path": "native", "probe": false}, "mask"],
+        [15, "W", {"op": "prepared"}, "bind"],
+        [450, "A", {"op": "bound", "path": "native", "mid": "3", "width": 900, "height": 1600, "frameToken": "0123456789abcdef"}, "await_marker"],
+        [500, "W", {"op": "markerSeen", "frameToken": "123456789abcdef0"}, "ignore"],
+        [600, "W", {"op": "markerSeen", "frameToken": "0123456789abcdef"}, "release_new_source"],
+        [700, "W", {"op": "presented", "path": "native", "generation": 1}, "ignore"],
+        [812, "W", {"op": "presented", "path": "native"}, "commit_local"],
+        [830, "A", {"op": "commit", "path": "native"}, "unmask"],
+        [850, "A", {"op": "commit", "path": "native"}, "no_change"]
+      ]
+    },
+    {
+      "name": "timeout-then-dc",
+      "key": {"stageId": "stage-0", "generation": 2, "layoutRevision": 4, "routeEpoch": 7},
+      "events": [
+        [0, "A", {"op": "prepare", "path": "native", "probe": false}, "mask"],
+        [10, "W", {"op": "prepared"}, "bind"],
+        [100, "A", {"op": "bound", "path": "native", "mid": "3", "width": 900, "height": 1600, "frameToken": "00000000000000aa"}, "await_marker"],
+        [3099, "clock", {}, "still_waiting"],
+        [3100, "clock", {}, "fail_native"],
+        [3110, "A", {"op": "prepare", "path": "dc", "probe": false, "routeEpoch": 8}, "mask"],
+        [3120, "W", {"op": "prepared", "routeEpoch": 8}, "bind"],
+        [3140, "W", {"op": "markerSeen", "frameToken": "00000000000000aa"}, "ignore"],
+        [3540, "A", {"op": "bound", "path": "dc", "width": 900, "height": 1600, "routeEpoch": 8}, "await_idr"],
+        [3580, "W", {"op": "presented", "path": "native"}, "ignore"],
+        [3670, "W", {"op": "presented", "path": "dc", "routeEpoch": 8}, "commit_local"],
+        [3680, "A", {"op": "commit", "path": "dc", "routeEpoch": 8}, "unmask"]
+      ]
+    }
+  ],
+  "nv2": {
+    "channel": "nc.video.0",
+    "expectedEpoch": 8,
+    "fields": {"slotIndex": 0, "flags": 1, "frameSeq": 65535, "chunkIdx": 0, "chunkCount": 1, "ptsUs": 1000000},
+    "payloadHex": "000000016588",
+    "acceptHex": "4e562100ffff000000010000000f424000000008000000016588",
+    "rejectHex": [
+      "4e562100ffff000000010000000f424000000007000000016588",
+      "4e562101ffff000000010000000f424000000008000000016588",
+      "4e561100ffff000000010000000f4240000000016588",
+      "4e562100ffff000000010000000f42400000"
+    ]
+  }
+}
