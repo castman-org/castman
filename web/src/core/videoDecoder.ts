@@ -7,9 +7,12 @@ import {
   type WifiBand,
 } from "@niocast/shared";
 
+import { StaticContentProbe } from "./staticContent.ts";
+
 export type PacingMode = "interactive" | "smooth" | "cinema";
 
 export interface VideoDecoderMetrics {
+  staticContent?: boolean;
   actualDecodedFps: number;
   decodeQueueSize: number;
   droppedByBacklog: number;
@@ -688,6 +691,7 @@ export class SlotVideoDecoder {
   private rafId: number | null = null;
   private lastActivityMs = 0;
   private cinemaEligible = false;
+  private still?: StaticContentProbe;
   private isFocused = true;
   private currentMode: PacingMode = "interactive";
   private currentBufferMs = 0;
@@ -746,6 +750,10 @@ export class SlotVideoDecoder {
     this.cinemaEligible = eligible;
   }
 
+  monitorStaticContent(enabled: boolean): void {
+    this.still = enabled ? new StaticContentProbe() : undefined;
+  }
+
   setFocused(focused: boolean): void {
     this.isFocused = focused;
   }
@@ -755,6 +763,7 @@ export class SlotVideoDecoder {
    * compressed chunks directly to `VideoDecoder.decode()` for minimal touch-to-glass latency.
    */
   notifyUserActivity(): void {
+    this.still?.reset();
     const now = performance.now();
     this.lastActivityMs = now;
     this.currentMode = "interactive";
@@ -922,6 +931,7 @@ export class SlotVideoDecoder {
     this.pruneDecodedTimestamps(now);
     return {
       actualDecodedFps: this.decodedFrameTimestamps.length,
+      staticContent: this.still?.idle === true,
       decodeQueueSize: this.decoder?.decodeQueueSize ?? 0,
       droppedByBacklog: this.totalDroppedByBacklog,
       bufferMs: this.currentBufferMs,
@@ -935,6 +945,7 @@ export class SlotVideoDecoder {
   }
 
   release(): void {
+    this.still?.reset();
     this.initEpoch += 1;
     if (this.rafId !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(this.rafId);
@@ -1271,6 +1282,11 @@ export class SlotVideoDecoder {
           }
           this.ctx.imageSmoothingEnabled = false;
           this.ctx.drawImage(frame, 0, 0, this.canvas.width, this.canvas.height);
+          // Sample only continuous redraws. Natural silence needs no throttle.
+          if (this.still && now - this.lastActivityMs > 1000 &&
+              (this.still.idle || this.decodedFrameTimestamps.length > 18)) {
+            this.still.observe(now, frame);
+          }
           this.callbacks.onFrameRendered?.();
           this.frameCount += 1;
           if (this.frameCount === 1) {

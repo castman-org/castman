@@ -94,6 +94,7 @@ object NcCmd {
     const val NOTIFICATION_LIST_REQ = "notification.list.req"
     const val NOTIFICATION_LIST_RES = "notification.list.res"
     const val DEVICE_SCREEN_POWER = "device.screenPower"
+    const val DAEMON_PANEL_RENEW = "daemon.panelRenew"
     const val DEVICE_SCREEN_POWER_ACK = "device.screenPowerAck"
     const val STREAM_QUALITY = "stream.quality"
     const val STREAM_TELEMETRY = "stream.telemetry"

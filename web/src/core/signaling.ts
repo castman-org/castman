@@ -11,6 +11,7 @@ import {
   isFatalRoomCloseCode,
   type RoomHealthProbeStatus,
 } from "./roomPolicy.ts";
+import { PhonePresence, type PhonePresenceState } from "./phonePresence.ts";
 
 export type { HealthResponse };
 
@@ -299,6 +300,7 @@ export interface SignalingCloseMeta {
 
 export interface SignalingEvents {
   onOpen?: () => void;
+  onPhonePresence?: (state: PhonePresenceState) => void;
   onClose?: (code: number, reason: string, meta: SignalingCloseMeta) => void;
   onMessage: (msg: SignalingMessage) => void;
 }
@@ -309,6 +311,9 @@ export interface SignalingEvents {
  */
 export class SignalingClient {
   private ws: WebSocket | null = null;
+  private readonly phone = new PhonePresence();
+  private reportedPresence: PhonePresenceState = "offline";
+  private phoneTimer: number | null = null;
   private heartbeatTimer: number | null = null;
   private pongTimeoutTimer: number | null = null;
   private connectTimeoutTimer: number | null = null;
@@ -369,6 +374,7 @@ export class SignalingClient {
     this.consecutiveFailedOpens = 0;
     if (typeof window !== "undefined") {
       window.addEventListener("online", this.onBrowserOnline);
+      document.addEventListener("visibilitychange", this.pollPhone);
     }
     this.openSocket(takeover);
   }
@@ -384,9 +390,11 @@ export class SignalingClient {
     this.stopTimers();
     if (typeof window !== "undefined") {
       window.removeEventListener("online", this.onBrowserOnline);
+      document.removeEventListener("visibilitychange", this.pollPhone);
     }
     const oldWs = this.ws;
     this.ws = null;
+    this.resetPhone();
     if (oldWs) {
       try {
         oldWs.onopen = null;
@@ -408,6 +416,7 @@ export class SignalingClient {
     this.stopTimers();
     if (typeof window !== "undefined") {
       window.removeEventListener("online", this.onBrowserOnline);
+      document.removeEventListener("visibilitychange", this.pollPhone);
     }
   }
 
@@ -451,6 +460,7 @@ export class SignalingClient {
 
     const ws = new WebSocket(wsUrl);
     this.ws = ws;
+    this.resetPhone();
     let openedBeforeClose = false;
 
     this.connectTimeoutTimer = window.setTimeout(() => {
@@ -480,6 +490,7 @@ export class SignalingClient {
       this.clearPongTimeout();
       try {
         const msg = JSON.parse(String(ev.data)) as SignalingMessage;
+        if (this.phone.observe(msg, performance.now())) this.pollPhone();
         this.events.onMessage(msg);
       } catch {
         // ignore malformed message
@@ -490,6 +501,7 @@ export class SignalingClient {
       if (this.ws !== ws) return;
       this.ws = null;
       this.stopTimers();
+      this.resetPhone();
       if (ev.code === WS_CLOSE_CODE.REPLACED_BY_SELF) {
         return;
       }
@@ -524,10 +536,36 @@ export class SignalingClient {
 
   private lanActive = false;
 
+  private resetPhone(): void {
+    this.phone.reset();
+    this.pollPhone();
+  }
+
+  private readonly pollPhone = (): void => {
+    if (this.phoneTimer !== null) {
+      clearTimeout(this.phoneTimer);
+      this.phoneTimer = null;
+    }
+    if (this.isConnected() && !document.hidden) {
+      const { probe, delayMs } = this.phone.poll(performance.now(), this.lanActive);
+      if (probe) {
+        this.send({ type: "command", cmdType: "device.probe", payload: { action: "query" } });
+      }
+      if (delayMs !== null) this.phoneTimer = window.setTimeout(this.pollPhone, delayMs);
+    }
+    if (this.reportedPresence !== this.phone.state) {
+      this.reportedPresence = this.phone.state;
+      this.events.onPhonePresence?.(this.phone.state);
+    }
+  };
+
   setLanActive(active: boolean): void {
     if (active === this.lanActive) return;
     this.lanActive = active;
-    if (this.isConnected()) this.startHeartbeat();
+    if (this.isConnected()) {
+      this.startHeartbeat();
+      this.pollPhone();
+    }
   }
 
   private startHeartbeat(): void {

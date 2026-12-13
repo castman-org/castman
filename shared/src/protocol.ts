@@ -283,6 +283,7 @@ export interface DeviceScreenPowerAckMessage {
 }
 
 export interface StreamSlotQualityTarget {
+  staticContent?: boolean;
   stageId: StageId;
   bitrateBps: number;
   maxFps: number;
@@ -318,6 +319,8 @@ export interface StreamAudioTelemetry {
 }
 
 export interface StreamDeviceTelemetry {
+  /** Most recent real pointer down submitted to Android in this casting session. */
+  touchAccepted?: boolean;
   thermalStatus: number;
   wifiFreqMhz?: number;
   wifiBand?: WifiBand;

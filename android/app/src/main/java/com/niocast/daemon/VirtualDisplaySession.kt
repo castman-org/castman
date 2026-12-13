@@ -18,6 +18,7 @@ import com.niocast.protocol.LoopbackFlags
 import com.niocast.protocol.NioCastProtocol
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -93,7 +94,9 @@ class VirtualDisplaySession(
     @Volatile
     private var lastLogicalDensityDpi: Int? = null
 
-    private val firstUnansweredIdrReqMs = AtomicLong(0L)
+    private data class PendingIdr(val sinceMs: Long, val framesAtRequest: Long)
+
+    private val pendingIdr = AtomicReference<PendingIdr?>(null)
     private val codecFramesSinceStart = AtomicLong(0L)
 
     @Volatile
@@ -346,7 +349,12 @@ class VirtualDisplaySession(
      * Dynamically updates bitrate, max FPS, and optional IDR via `MediaCodec.setParameters()`
      * without tearing down the hardware encoder or VirtualDisplay Surface.
      */
-    fun updateEncoderConfig(bitrateBps: Int, maxFps: Int, requestIdr: Boolean = false) {
+    fun updateEncoderConfig(
+        bitrateBps: Int,
+        maxFps: Int,
+        requestIdr: Boolean = false,
+        staticContent: Boolean = false,
+    ) {
         val clampedBitrate = bitrateBps.coerceIn(MIN_BITRATE_BPS, MAX_BITRATE_BPS)
         val clampedFps = maxFps.coerceIn(MIN_FPS, MAX_FPS)
         currentBitrateBps = clampedBitrate
@@ -354,7 +362,14 @@ class VirtualDisplaySession(
         if (hidden) return
 
         val mc = codec ?: return
-        applyLiveEncoderParameters(mc, clampedBitrate, clampedFps, requestIdr)
+        staticRate = staticContent && Build.VERSION.SDK_INT >= 29
+        applyLiveEncoderParameters(mc, clampedBitrate, if (staticRate) MIN_FPS else clampedFps, requestIdr)
+    }
+
+    @Volatile private var staticRate = false
+
+    fun resumeInteractiveRate() {
+        if (staticRate) updateEncoderConfig(currentBitrateBps, targetMaxFps)
     }
 
     /**
@@ -419,6 +434,7 @@ class VirtualDisplaySession(
         Log.i(TAG, "[$stageId] visibility=$visible deep=$deep")
         if (!visible) {
             hidden = true
+            pendingIdr.set(null)
             detached = deep && virtualDisplay != null &&
                 runCatching { virtualDisplay!!.setSurface(null) }.isSuccess
             suspendEncoder(true)
@@ -503,19 +519,26 @@ class VirtualDisplaySession(
         val now = SystemClock.elapsedRealtime()
         val frames = codecFramesSinceStart.get()
         if (frames > 0L) {
-            firstUnansweredIdrReqMs.compareAndSet(0L, now)
-            if (shouldForceReconfigureForStalledIdr(
-                    firstUnansweredReqMs = firstUnansweredIdrReqMs.get(),
+            val pending = pendingIdr.get()
+            if (pending == null) {
+                pendingIdr.compareAndSet(null, PendingIdr(now, frames))
+            } else if (now - pending.sinceMs >= STALLED_IDR_RECONFIG_MS) {
+                // An idle Surface may have nothing to encode until the next real update.
+                // A retry must not replace that Surface solely because time elapsed.
+                val active = hasOutputBeyondRepeats(now - pending.sinceMs, frames - pending.framesAtRequest)
+                val stalled = active && shouldForceReconfigureForStalledIdr(
+                    firstUnansweredReqMs = pending.sinceMs,
                     nowMs = now,
                     framesSinceStart = frames,
                     lastForcedReconfigMs = lastForcedIdrReconfigMs,
                 )
-            ) {
-                firstUnansweredIdrReqMs.set(0L)
-                lastForcedIdrReconfigMs = now
-                Log.w(TAG, "[$stageId] stalled IDR > ${STALLED_IDR_RECONFIG_MS}ms; reconfiguring encoder")
-                reconfigureEncoder()
-                return
+                val next = if (stalled) null else PendingIdr(now, frames)
+                if (pendingIdr.compareAndSet(pending, next) && stalled) {
+                    lastForcedIdrReconfigMs = now
+                    Log.w(TAG, "[$stageId] stalled IDR > ${STALLED_IDR_RECONFIG_MS}ms; reconfiguring encoder")
+                    reconfigureEncoder()
+                    return
+                }
             }
         }
         val mc = codec ?: return
@@ -632,7 +655,7 @@ class VirtualDisplaySession(
             setInteger(MediaFormat.KEY_BIT_RATE, currentBitrateBps)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL_SEC)
-            setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_FRAME_AFTER_US)
+            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_FRAME_AFTER_US)
             setInteger(MediaFormat.KEY_PRIORITY, 0) // realtime
             setInteger(MediaFormat.KEY_OPERATING_RATE, maxOf(fps, 60))
 
@@ -674,7 +697,7 @@ class VirtualDisplaySession(
             setInteger(MediaFormat.KEY_BIT_RATE, currentBitrateBps)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL_SEC)
-            setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_FRAME_AFTER_US)
+            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_FRAME_AFTER_US)
             if (Build.VERSION.SDK_INT >= 29) {
                 setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps.toFloat())
                 setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
@@ -728,7 +751,7 @@ class VirtualDisplaySession(
     }
 
     private fun startDrainThread(mc: MediaCodec) {
-        firstUnansweredIdrReqMs.set(0L)
+        pendingIdr.set(null)
         codecFramesSinceStart.set(0L)
         if (hidden) suspendEncoder(true)
         val flag = AtomicBoolean(true)
@@ -768,7 +791,7 @@ class VirtualDisplaySession(
                         val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                         val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
                         if (isKey) {
-                            firstUnansweredIdrReqMs.set(0L)
+                            pendingIdr.set(null)
                         }
                         var frameFlags = LoopbackFlags.NONE
                         if (isKey) frameFlags = frameFlags or LoopbackFlags.KEYFRAME
@@ -817,13 +840,21 @@ class VirtualDisplaySession(
         const val STALLED_IDR_RECONFIG_MS = 2_500L
         const val FORCED_IDR_RECONFIG_COOLDOWN_MS = 8_000L
         private const val I_FRAME_INTERVAL_SEC = 1
-        private const val REPEAT_FRAME_AFTER_US = 300_000
+        // Surface-input fallback only. New frames are submitted at their normal cadence.
+        internal const val REPEAT_FRAME_AFTER_US = 1_000_000L
         private const val DEQUEUE_TIMEOUT_US = 10_000L
         private const val MAX_LOGICAL_EDGE = 3600.0
         private const val TARGET_LARGE_SCREEN_SW_DP = 620.0
         private const val MIN_LARGE_SCREEN_SW_DP = 600.0
 
         internal fun syncFrameParameterSequence(): IntArray = intArrayOf(-1, 0)
+
+        internal fun hasOutputBeyondRepeats(elapsedMs: Long, newFrames: Long): Boolean {
+            if (elapsedMs <= 0L) return false
+            // Include a possible repeat already scheduled at the start of this window.
+            val repeatBudget = 1L + (elapsedMs - 1L) / (REPEAT_FRAME_AFTER_US / 1_000L)
+            return newFrames > repeatBudget
+        }
 
         internal fun shouldForceReconfigureForStalledIdr(
             firstUnansweredReqMs: Long,

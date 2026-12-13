@@ -359,7 +359,7 @@ export class WebRtcManager {
     void this.pollStatsAndAdapt(true);
   }
 
-  setPhoneWifiStatus(wifiConnected: boolean, wifiIp?: string, prefixLength = 24): void {
+  setPhoneWifiStatus(wifiConnected: boolean | null, wifiIp?: string, prefixLength = 24): void {
     this.phoneWifiConnected = wifiConnected;
     this.phoneWifiIp = wifiIp?.trim() || null;
     this.phoneWifiPrefixLength = prefixLength;
@@ -1978,8 +1978,13 @@ export class WebRtcManager {
           this.lastSlotTargets.set(slotTarget.stageId, slotTarget);
         }
 
-        const slotsSig = abrDecision.slots
-          .map((s) => `${s.stageId}:${Math.round(s.bitrateBps / 100_000)}:${s.maxFps}`)
+        // Keep the negotiated budget for new encoders. The hint only adjusts a live input.
+        const liveTargets = abrDecision.slots.map((target) => ({
+          ...target,
+          staticContent: snapshots.find(s => s.stageId === target.stageId)?.metrics.staticContent === true,
+        }));
+        const slotsSig = liveTargets
+          .map((s) => `${s.stageId}:${Math.round(s.bitrateBps / 100_000)}:${s.maxFps}:${s.staticContent}`)
           .join("|");
         const bitrateChanged =
           Math.abs(abrDecision.targetBitrateBps - this.lastBitrateSentBps) > 250_000 ||
@@ -1995,7 +2000,7 @@ export class WebRtcManager {
             preset: this.qualityPreset,
             transportPath,
             rttMs,
-            slots: abrDecision.slots,
+            slots: liveTargets,
           });
           if (sent) {
             this.lastBitrateSentBps = abrDecision.targetBitrateBps;

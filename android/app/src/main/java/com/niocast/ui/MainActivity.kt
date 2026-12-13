@@ -665,6 +665,7 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
             NavRoute.Diagnostics -> {
                 DiagnosticsScreen(
                     modifier = Modifier.padding(innerPadding),
+                    activation = activeActivation,
                     serverUrl = serverUrl,
                     serviceState = serviceState,
                     wifi = activeWifi,
@@ -1146,7 +1147,7 @@ private fun HomeCockpitScreen(
                                 )
                             } else {
                                 Text(
-                                    text = "可退回桌面或按手机电源键锁屏省电",
+                                    text = "投屏出图后可在车机控制中心切换手机息屏",
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

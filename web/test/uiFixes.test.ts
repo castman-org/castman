@@ -305,7 +305,10 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
   assert.match(mainCss, /\.dock-screen-popover\s*\{[\s\S]*?border-left:\s*3px solid var\(--skin-accent\)/);
   assert.match(mainTs, /NC_CMD\.DEVICE_SCREEN_POWER\b/);
   assert.match(mainTs, /NC_CMD\.DEVICE_SCREEN_POWER_ACK\b/);
-  assert.match(mainTs, /onChannelsReady:[\s\S]*?pendingAutoScreenOffPopover = true;[\s\S]*?poweredOn:\s*false/);
+  assert.doesNotMatch(mainTs.split("onChannelsReady:")[1].split("onDiagnostics:")[0], /DEVICE_SCREEN_POWER/);
+  assert.match(mainTs, /onFrameRendered:[\s\S]*?if \(hasPresentedWindow \|\|[\s\S]*?poweredOn:\s*false/);
+  assert.match(mainTs, /active\.length === 0[\s\S]*?DEVICE_SCREEN_POWER, poweredOn: true/);
+  assert.match(mainTs, /"pagehide"[\s\S]*?NC_CMD.SESSION_TERMINATE/);
   assert.match(mainTs, /showDockScreenPopover\(/);
   assert.match(mainTs, /syncScreenPowerUI\(\)/);
   assert.match(mainTs, /requestNativeFullscreen/);

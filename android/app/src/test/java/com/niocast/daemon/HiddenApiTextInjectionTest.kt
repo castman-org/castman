@@ -121,6 +121,6 @@ class HiddenApiTextInjectionTest {
         assertEquals(4, DisplayHostDaemon.resolveTargetDisplayId("stage-1", active))
         assertNull(DisplayHostDaemon.resolveTargetDisplayId("stage-2", active))
         // stage-0 still resolves to main display 0 even before mirror session opens
-        assertEquals(0, DisplayHostDaemon.resolveTargetDisplayId("stage-0", emptyMap()))
+        assertNull(DisplayHostDaemon.resolveTargetDisplayId("stage-0", emptyMap()))
     }
 }

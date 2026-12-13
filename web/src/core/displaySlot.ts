@@ -208,6 +208,9 @@ export class DisplaySlot {
     this.rootEl.classList.remove("empty", "fullscreen");
     this.rootEl.classList.toggle("landscape-slot", this.landscape);
     this.decoder.setCinemaEligible(isCinemaApp(packageName));
+    this.decoder.monitorStaticContent(
+      ["com.xingin.xhs", "com.ss.android.ugc.aweme", "com.ss.android.ugc.aweme.lite"].includes(packageName),
+    );
     this.decoder.init();
 
     // Relayout slots FIRST so `screenWrap.getBoundingClientRect()` has the exact target
@@ -259,6 +262,7 @@ export class DisplaySlot {
     this.labelEl.textContent = "空闲槽位";
     this.syncActionButtonStates();
     this.decoder.setCinemaEligible(false);
+    this.decoder.monitorStaticContent(false);
     this.decoder.release();
     this.clearCanvas();
     this.rootEl.classList.add("empty");

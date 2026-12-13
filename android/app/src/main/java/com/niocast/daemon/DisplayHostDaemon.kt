@@ -327,7 +327,7 @@ object DisplayHostDaemon {
 
     private const val TAG = "DisplayHostDaemon"
     const val DAEMON_PORT = 39481
-    private const val APP_PACKAGE_NAME = "com.niocast.cloud"
+    private const val APP_PACKAGE_NAME = com.niocast.BuildConfig.APPLICATION_ID
     private const val NOTIFICATION_LISTENER_COMPONENT =
         "$APP_PACKAGE_NAME/com.niocast.service.CastNotificationListenerService"
     private const val DEFAULT_BITRATE_BPS = 5_000_000
@@ -378,33 +378,32 @@ object DisplayHostDaemon {
     @Volatile
     private var serverSocket: ServerSocket? = null
 
-    private val screenPowerLock = Any()
-
     @Volatile
-    private var screenOffStayAwakeLock: android.os.PowerManager.WakeLock? = null
+    private var touchAccepted: Boolean? = null
+    private var screenLock: android.os.PowerManager.WakeLock? = null
+    private val panel = PanelLease(
+        now = SystemClock::elapsedRealtime,
+        acquire = {
+            screenLock = HiddenApi.acquireShellScreenDimWakeLock(wakeIfAsleep = false)
+            screenLock?.isHeld == true
+        },
+        power = HiddenApi::setPhysicalScreenPower,
+        release = {
+            HiddenApi.releaseShellWakeLock(screenLock)
+            screenLock = null
+        },
+    )
 
-    @Volatile
-    private var physicalScreenPoweredOff = false
-
-    private fun restorePhysicalScreenPowerAndReleaseLock(
-        forcePowerOn: Boolean = false,
-        wakeUpIfAsleep: Boolean = false,
-    ): Boolean {
-        synchronized(screenPowerLock) {
-            val wasOff = physicalScreenPoweredOff
-            physicalScreenPoweredOff = false
-            runCatching { HiddenApi.releaseShellWakeLock(screenOffStayAwakeLock) }
-            screenOffStayAwakeLock = null
-            return if (wasOff || forcePowerOn) {
-                if (wakeUpIfAsleep && !HiddenApi.isInteractive()) {
-                    HiddenApi.wakeUpPhysicalDisplay()
-                    runCatching { Thread.sleep(40L) }
-                }
-                HiddenApi.setPhysicalScreenPower(true)
-            } else {
-                true
-            }
+    private fun sendPowerAck(scheduler: DaemonOutboundScheduler, poweredOn: Boolean, applied: Boolean) {
+        val ack = JSONObject().apply {
+            put("cmd", NcCmd.DEVICE_SCREEN_POWER_ACK)
+            put("poweredOn", poweredOn)
+            put("applied", applied)
         }
+        scheduler.enqueueControlOrTelemetry(
+            LoopbackStreamType.CONTROL_JSON,
+            ack.toString().toByteArray(Charsets.UTF_8),
+        )
     }
 
     @JvmStatic
@@ -415,8 +414,7 @@ object DisplayHostDaemon {
         runCatching {
             Runtime.getRuntime().addShutdownHook(
                 Thread({
-                    val wasOff = physicalScreenPoweredOff
-                    restorePhysicalScreenPowerAndReleaseLock(forcePowerOn = true, wakeUpIfAsleep = wasOff)
+                    panel.restore()
                     releaseAllManagedPackageProtectionsSync()
                 }, "daemon-screen-restore-hook"),
             )
@@ -461,6 +459,7 @@ object DisplayHostDaemon {
             HiddenApi.acquireShellPartialWakeLock("niocast:daemon_wakelock")
         }.getOrNull()
 
+        touchAccepted = null
         val clientAlive = AtomicBoolean(true)
         val bufferedOut = BufferedOutputStream(client.outputStream, 65_536)
         val dataIn = DataInputStream(BufferedInputStream(client.inputStream, 65_536))
@@ -542,6 +541,7 @@ object DisplayHostDaemon {
             if (!clientAlive.get()) return@scheduleAtFixedRate
             try {
                 val now = SystemClock.elapsedRealtime()
+                panel.expire()?.let { sendPowerAck(scheduler, true, it) }
                 val active = sessions.values.any { !it.hidden }
                 if (!active && !previouslyActive && now - lastTelemetryMs.get() < 4_900L) {
                     return@scheduleAtFixedRate
@@ -595,6 +595,8 @@ object DisplayHostDaemon {
         } finally {
             clientAlive.set(false)
             telemetryTask.cancel(false)
+            // Restore before codec drains or OEM cleanup can block.
+            panel.restore()
             runCatching { manager?.unregisterDisplayListener(listener) }
             displayThread.quitSafely()
             audioCapture.stop()
@@ -608,8 +610,7 @@ object DisplayHostDaemon {
             displaySizeCache.clear()
             touchDownTimes.clear()
             releaseAllManagedPackageProtectionsSync()
-            val wasOff = physicalScreenPoweredOff
-            restorePhysicalScreenPowerAndReleaseLock(forcePowerOn = true, wakeUpIfAsleep = wasOff)
+            panel.restore() // one retry on hardware failure
             HiddenApi.releaseShellWakeLock(shellWakeLock)
             runCatching { client.close() }
         }
@@ -645,6 +646,7 @@ object DisplayHostDaemon {
             }
         }
         return JSONObject().apply {
+            touchAccepted?.let { put("touchAccepted", it) }
             put("slots", slotsArr)
             put("audio", audioObj)
         }
@@ -701,6 +703,10 @@ object DisplayHostDaemon {
             NcCmd.SURFACE_CLOSE -> {
                 val stageId = cmd.optString("stageId")
                 val removed = sessions.remove(stageId)
+                if (removed != null && sessions.isEmpty()) {
+                    touchAccepted = null
+                    panel.restore()?.let { sendPowerAck(scheduler, true, it) }
+                }
                 orientationTracker.clear(stageId)
                 if (removed != null) {
                     invalidateDisplaySizeCache(removed.displayId)
@@ -834,40 +840,18 @@ object DisplayHostDaemon {
                     Log.w(TAG, "Ignoring input.text for inactive stage [$stageId]")
                 }
             }
+            NcCmd.DAEMON_PANEL_RENEW -> panel.renew()
             NcCmd.DEVICE_SCREEN_POWER -> {
-                val poweredOn = cmd.optBoolean("poweredOn", true)
-                val applied = synchronized(screenPowerLock) {
-                    if (!poweredOn) {
-                        val wasInteractive = HiddenApi.isInteractive()
-                        if (screenOffStayAwakeLock?.isHeld != true) {
-                            screenOffStayAwakeLock = HiddenApi.acquireShellScreenDimWakeLock(
-                                tag = "niocast:screen_off_stay_awake",
-                                wakeIfAsleep = !wasInteractive,
-                            )
-                        }
-                        if (!wasInteractive && screenOffStayAwakeLock?.isHeld == true) {
-                            runCatching { Thread.sleep(80L) }
-                        }
-                        val offApplied = HiddenApi.setPhysicalScreenPower(false)
-                        physicalScreenPoweredOff = offApplied
-                        if (!offApplied) {
-                            runCatching { HiddenApi.releaseShellWakeLock(screenOffStayAwakeLock) }
-                            screenOffStayAwakeLock = null
-                        }
-                        offApplied
-                    } else {
-                        restorePhysicalScreenPowerAndReleaseLock(forcePowerOn = true, wakeUpIfAsleep = true)
+                val on = cmd.optBoolean("poweredOn", true)
+                val applied = if (on) {
+                    panel.restore() ?: true
+                } else {
+                    val active = sessions.values.any {
+                        !it.hidden && (it.displayId > 0 || it.packageName == NioCastProtocol.HOME_SCREEN_TARGET)
                     }
+                    panel.blank(active, active && HiddenApi.isInteractive())
                 }
-                val ack = JSONObject().apply {
-                    put("cmd", NcCmd.DEVICE_SCREEN_POWER_ACK)
-                    put("poweredOn", poweredOn)
-                    put("applied", applied)
-                }
-                scheduler.enqueueControlOrTelemetry(
-                    LoopbackStreamType.CONTROL_JSON,
-                    ack.toString().toByteArray(Charsets.UTF_8),
-                )
+                sendPowerAck(scheduler, on, applied)
             }
             NcCmd.STREAM_QUALITY -> handleStreamQuality(cmd)
         }
@@ -883,7 +867,8 @@ object DisplayHostDaemon {
                 val session = sessions[stageId] ?: continue
                 val bitrate = entry.optInt("bitrateBps", session.getCurrentBitrateBps())
                 val fps = entry.optInt("maxFps", session.getTargetMaxFps())
-                session.updateEncoderConfig(bitrate, fps, requestIdr = false)
+                session.updateEncoderConfig(bitrate, fps, requestIdr = false,
+                    staticContent = entry.optBoolean("staticContent", false))
             }
         }
 
@@ -926,11 +911,10 @@ object DisplayHostDaemon {
 
     internal fun resolveTargetDisplayId(
         stageId: String,
-        activeDisplayIds: Map<String, Int> = sessions.mapValues { it.value.displayId },
-    ): Int? {
-        activeDisplayIds[stageId]?.let { return it }
-        return if (stageId == "stage-0") 0 else null
-    }
+        activeDisplayIds: Map<String, Int> = sessions.filterValues {
+            it.displayId > 0 || it.packageName == NioCastProtocol.HOME_SCREEN_TARGET
+        }.mapValues { it.value.displayId },
+    ): Int? = activeDisplayIds[stageId]
 
     private fun computeAdaptiveDpi(
         width: Int,
@@ -1104,6 +1088,7 @@ object DisplayHostDaemon {
     private fun handlePointerEvent(cmd: JSONObject) {
         val stageId = cmd.optString("stageId", "stage-0")
         val session = sessions[stageId] ?: return
+        if (session.displayId <= 0 && session.packageName != NioCastProtocol.HOME_SCREEN_TARGET) return
         val (targetW, targetH) = getCachedDisplayLogicalSize(session)
         val viewportW = cmd.optDouble("viewportW", targetW.toDouble()).coerceAtLeast(1.0)
         val viewportH = cmd.optDouble("viewportH", targetH.toDouble()).coerceAtLeast(1.0)
@@ -1116,9 +1101,10 @@ object DisplayHostDaemon {
         when (action) {
             "down" -> {
                 cancelActiveGesture()
+                session.resumeInteractiveRate()
                 val now = SystemClock.uptimeMillis()
                 touchDownTimes[stageId] = now
-                HiddenApi.injectMotionEvent(session.displayId, MotionEvent.ACTION_DOWN, x, y, now, now)
+                touchAccepted = HiddenApi.injectMotionEvent(session.displayId, MotionEvent.ACTION_DOWN, x, y, now, now)
             }
             "move" -> {
                 val down = touchDownTimes[stageId] ?: SystemClock.uptimeMillis()

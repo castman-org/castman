@@ -364,8 +364,12 @@ class PrivilegeManager(private val context: Context) {
         return try {
             val cls = Class.forName("android.os.SystemProperties")
             val get = cls.getMethod("get", String::class.java, String::class.java)
-            val v = get.invoke(null, "persist.security.adbinput", "0") as? String
-            v == "1"
+            // An unreadable or missing property gives no evidence that input is disabled.
+            when (get.invoke(null, "persist.security.adbinput", "")) {
+                "1" -> true
+                "0" -> false
+                else -> null
+            }
         } catch (_: Throwable) {
             null
         }

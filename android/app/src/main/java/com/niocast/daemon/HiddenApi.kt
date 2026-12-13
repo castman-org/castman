@@ -677,8 +677,7 @@ object HiddenApi {
         )
         ev.source = InputDevice.SOURCE_TOUCHSCREEN
         return try {
-            setDisplayId(ev, displayId)
-            injectEvent(ev)
+            setDisplayId(ev, displayId) && injectEvent(ev)
         } finally {
             ev.recycle()
         }
@@ -710,8 +709,7 @@ object HiddenApi {
             0,
             InputDevice.SOURCE_KEYBOARD,
         )
-        setDisplayId(down, displayId)
-        setDisplayId(up, displayId)
+        if (!setDisplayId(down, displayId) || !setDisplayId(up, displayId)) return false
         return injectEvent(down) && injectEvent(up)
     }
 
@@ -1073,8 +1071,7 @@ object HiddenApi {
             var allOk = true
             for (ev in events) {
                 ev.source = InputDevice.SOURCE_KEYBOARD
-                setDisplayId(ev, displayId)
-                if (!injectEvent(ev)) {
+                if (!setDisplayId(ev, displayId) || !injectEvent(ev)) {
                     allOk = false
                 }
             }
@@ -1087,17 +1084,20 @@ object HiddenApi {
 
     internal fun shouldApplyDisplayId(displayId: Int): Boolean = displayId >= 0
 
-    private fun setDisplayId(event: InputEvent, displayId: Int) {
-        if (!shouldApplyDisplayId(displayId)) return
-        try {
+    private fun setDisplayId(event: InputEvent, displayId: Int): Boolean {
+        if (!shouldApplyDisplayId(displayId)) return false
+        return try {
             if (setDisplayIdMethod == null) {
                 setDisplayIdMethod = InputEvent::class.java.getMethod(
                     "setDisplayId",
                     Int::class.javaPrimitiveType,
                 )
             }
-            setDisplayIdMethod?.invoke(event, displayId)
+            val setter = setDisplayIdMethod ?: return false
+            setter.invoke(event, displayId)
+            true
         } catch (_: Throwable) {
+            false
         }
     }
 
@@ -1334,8 +1334,8 @@ object HiddenApi {
     fun isInteractive(): Boolean {
         return runCatching {
             val pm = getShellContext()?.getSystemService(android.os.PowerManager::class.java)
-            pm?.isInteractive ?: true
-        }.getOrDefault(true)
+            pm?.isInteractive == true
+        }.getOrDefault(false)
     }
 
     /**

@@ -1,10 +1,58 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { formatTouchDiagnostics } from "../src/core/touchDiagnostics.ts";
 
 const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const mainCss = readFileSync(new URL("../src/styles/main.css", import.meta.url), "utf8");
 const readmeMd = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
+
+test("manual links touch setup to the observable result and distinguishes wired activation", () => {
+  assert.match(indexHtml, /模拟点击<\/span><strong id="diag-touch"/);
+  const brands = extractBrandsPanelSlice(extractManualModalSlice(indexHtml));
+  for (const tip of [
+    "USB 调试（安全设置）", "开启「禁止权限监控」", "若名称为「权限监控」，则关闭",
+    "USB 模拟点击", "最近按下已受理", "不能用于判断模拟点击权限",
+  ]) assert.ok(brands.includes(tip), tip);
+  assert.doesNotMatch(indexHtml, /必先关闭「自动拦截程序」|关闭.*Flyme 支付保护/);
+});
+
+test("touch diagnostics distinguish OEM settings, Android acceptance and unknown reports", () => {
+  const connected = {
+    readiness: { brand: "REDMI", miuiInputAllowed: true },
+    readinessAgeMs: 100, telemetryAgeMs: 200, phoneOnline: true,
+    casting: true, transportHealthy: true,
+  };
+  assert.match(formatTouchDiagnostics(connected), /按下结果未知.*已开/);
+  assert.match(formatTouchDiagnostics({ ...connected, touchAccepted: false }), /未受理.*已开/);
+  assert.match(formatTouchDiagnostics({
+    ...connected, readiness: { brand: "poco", miuiInputAllowed: false },
+  }), /未开/);
+  assert.match(formatTouchDiagnostics({
+    ...connected, readiness: { brand: "xiaomi", miuiInputAllowed: null },
+  }), /待核对/);
+  for (const brand of ["oppo", "oneplus", "realme"]) {
+    assert.match(formatTouchDiagnostics({ ...connected, readiness: { brand } }), /核对权限监控/);
+  }
+  for (const brand of ["vivo", "iQOO"]) {
+    assert.match(formatTouchDiagnostics({ ...connected, readiness: { brand } }), /核对 USB 模拟点击/);
+  }
+});
+
+test("touch diagnostics expire independently on signaling loss, stale telemetry and cast closure", () => {
+  const ok = {
+    readiness: { brand: "Xiaomi", miuiInputAllowed: true }, touchAccepted: true,
+    readinessAgeMs: 1000, telemetryAgeMs: 200, phoneOnline: true,
+    casting: true, transportHealthy: true,
+  };
+  assert.match(formatTouchDiagnostics(ok), /已受理.*已开/);
+  assert.match(formatTouchDiagnostics({ ...ok, phoneOnline: false }), /已受理.*待核对/);
+  assert.match(formatTouchDiagnostics({ ...ok, readinessAgeMs: 55_000 }), /已受理.*待核对/);
+  assert.match(formatTouchDiagnostics({ ...ok, transportHealthy: false }), /等待手机投屏数据/);
+  assert.match(formatTouchDiagnostics({ ...ok, telemetryAgeMs: 5000 }), /等待手机投屏数据/);
+  assert.match(formatTouchDiagnostics({ ...ok, casting: false }), /待投屏验证.*已开/);
+  assert.equal(formatTouchDiagnostics({ ...ok, casting: false, phoneOnline: false }), "手机未连接");
+});
 
 type BrandKey =
   | "pixel_aosp"

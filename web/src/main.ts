@@ -46,6 +46,7 @@ import {
   evaluatePhoneAppVersion,
   resolvePhoneBrand,
 } from "./core/phoneBrand.ts";
+import { formatTouchDiagnostics } from "./core/touchDiagnostics.ts";
 import {
   buildNotificationDismissCommand,
   createNotificationItemElement,
@@ -279,11 +280,16 @@ let lastRoomProbedId = "";
 let regeneratingRoom = false;
 let autoRegenerateCount = 0;
 let phoneOnline = false;
+let phoneCheck: "checking" | "unresponsive" | null = null;
 let phoneScreenOn = true;
 let pendingAutoScreenOffPopover = false;
+let hasPresentedWindow = false;
 let dockScreenPopoverTimer: number | null = null;
 let audioRouteTarget: AudioOutputRoute = "device";
 let phoneReadiness: DeviceReadinessPayload | null = null;
+let touchReadinessAt = -Infinity;
+let touchTelemetryAt = -Infinity;
+let touchAccepted: boolean | undefined;
 let lastKnownPhoneVersion: {
   phoneKey: string;
   appVersionName?: string;
@@ -485,8 +491,10 @@ function showConnectionError(err: ConnectionErrorState): void {
     btnStartCast.style.display = "none";
     btnRetryConnect.style.display = err.canRetry ? "inline-block" : "none";
     btnResetConnection.style.display = "inline-block";
-    btnStandbyStartCast.disabled = false;
-    if (phoneOnline) {
+    btnStandbyStartCast.disabled = phoneCheck === "checking";
+    if (phoneCheck === "checking") {
+      btnStandbyStartCast.textContent = "正在确认手机状态…";
+    } else if (phoneOnline) {
       btnStandbyStartCast.textContent = "重试投屏";
     } else if (isPendingWakeActive()) {
       btnStandbyStartCast.textContent = "取消远程唤醒投屏（等待手机打开 App…）";
@@ -839,6 +847,23 @@ function handleNetworkMismatch(payload: NetworkMismatchPayload): void {
 }
 
 const signaling = new SignalingClient({
+  onPhonePresence: (state) => {
+    phoneOnline = state === "online";
+    phoneCheck = state === "checking" || state === "unresponsive" ? state : null;
+    if (!phoneOnline) {
+      phoneReadiness = null;
+      touchReadinessAt = -Infinity;
+      webrtc.setPhoneWifiStatus(null);
+    }
+    refreshLiveDiagPanel();
+    updatePairingUiVisibility();
+    if (isInActiveCast()) {
+      refreshActiveCastIndicator();
+      if (phoneOnline) webrtc.onSignalingAvailable();
+    } else {
+      updatePhoneStatusCard();
+    }
+  },
   onOpen: () => {
     $<HTMLElement>("diag-room").textContent = currentRoomId;
     if (isInActiveCast()) {
@@ -872,6 +897,7 @@ const signaling = new SignalingClient({
     }
   },
   onClose: (code, reason, meta) => {
+    touchReadinessAt = -Infinity;
     const action = evaluateSignalingCloseRecovery({
       code,
       openedBeforeClose: meta.openedBeforeClose,
@@ -975,6 +1001,7 @@ const webrtc = new WebRtcManager(signaling, {
   },
   onControlMessage: (msg) => handleControlMessage(msg),
   onConnectionStateChange: (state) => {
+    if (state !== "connected") touchTelemetryAt = -Infinity;
     if (state === "connected") {
       diagMismatchAlert.style.display = "none";
     }
@@ -1010,11 +1037,12 @@ const webrtc = new WebRtcManager(signaling, {
   },
   canRenegotiateViaSignaling: () => signaling.isConnected() && phoneOnline,
   onChannelsReady: () => {
+    touchTelemetryAt = -Infinity;
     const wasAlreadyInCastView = castView.style.display !== "none";
     clearConnectionUiState();
     diagMismatchAlert.style.display = "none";
     sentVisibility.clear();
-    enterCastView();
+    if (!wasAlreadyInCastView) enterCastView();
     refreshActiveCastIndicator();
     webrtc.sendControl({ cmd: NC_CMD.APPS_LIST_REQ });
     webrtc.sendControl({ cmd: NC_CMD.NOTIFICATION_LIST_REQ });
@@ -1024,13 +1052,6 @@ const webrtc = new WebRtcManager(signaling, {
       for (const slot of active) webrtc.requestKeyFrame(slot.stageId);
     } else {
       setCarView("launcher");
-    }
-    if (!wasAlreadyInCastView) {
-      pendingAutoScreenOffPopover = true;
-      webrtc.sendControl({
-        cmd: NC_CMD.DEVICE_SCREEN_POWER,
-        poweredOn: false,
-      });
     }
     showToast("热点直连通道已就绪，点击应用即可开启独立虚拟屏", "success");
   },
@@ -1055,12 +1076,41 @@ const webrtc = new WebRtcManager(signaling, {
   onNetworkMismatch: (payload) => handleNetworkMismatch(payload),
 });
 
+let touchRefreshTimer: number | undefined;
+
+function openDiagnostics(): void {
+  const modal = $<HTMLElement>("diag-modal");
+  modal.style.display = "flex";
+  refreshLiveDiagPanel();
+  if (phoneOnline && signaling.isConnected()) {
+    signaling.send({ type: "command", cmdType: "device.probe", payload: { action: "query" } });
+  }
+
+  // Refresh while visible even if missing data means there are no further callbacks.
+  const refreshTouch = () => {
+    if (modal.style.display === "none") return;
+    const now = performance.now();
+    $<HTMLElement>("diag-touch").textContent = formatTouchDiagnostics({
+      readiness: phoneReadiness,
+      readinessAgeMs: now - touchReadinessAt,
+      telemetryAgeMs: now - touchTelemetryAt,
+      touchAccepted,
+      phoneOnline: phoneOnline && signaling.isConnected(),
+      casting: isInActiveCast(),
+      transportHealthy: webrtc.isTransportHealthy(),
+    });
+    touchRefreshTimer = window.setTimeout(refreshTouch, 500);
+  };
+  window.clearTimeout(touchRefreshTimer);
+  refreshTouch();
+}
+
 function refreshLiveDiagPanel(): void {
   const summary = webrtc.getDiagnosticSummary();
   const stateEl = document.getElementById("diag-live-state");
   if (stateEl) {
-    stateEl.textContent = `信令:${signaling.isConnected() ? "在线" : "离线"} · 手机:${
-      phoneOnline ? "在线" : "离线"
+    stateEl.textContent = `云信令:${signaling.isConnected() ? "在线" : "离线"} · 手机信令:${
+      phoneOnline ? "在线" : phoneCheck === "checking" ? "确认中" : phoneCheck === "unresponsive" ? "未响应" : "离线"
     } · PC:${String(summary.connectionState)} · ICE:${String(summary.iceConnectionState)} · DC:${String(
       summary.controlChannel,
     )}/${String(summary.video0Channel)}`;
@@ -1193,7 +1243,16 @@ function initDisplaySlots(): void {
     (stageId, idx) =>
       new DisplaySlot(idx, stageId, {
         sendControl: (m) => webrtc.sendControl(m),
-        onFrameRendered: () => webrtc.onVideoFrameRendered(),
+        onFrameRendered: () => {
+          webrtc.onVideoFrameRendered();
+          if (hasPresentedWindow || !slots[idx]?.isPlaying || !isInActiveCast()) return;
+          hasPresentedWindow = true;
+          syncScreenPowerUI();
+          pendingAutoScreenOffPopover = webrtc.sendControl({
+            cmd: NC_CMD.DEVICE_SCREEN_POWER,
+            poweredOn: false,
+          });
+        },
         onFocusChanged: (target) => {
           const prevFocused = slots.find((s) => s.isFocused);
           slots.forEach((s) => s.setFocused(s === target));
@@ -1206,6 +1265,16 @@ function initDisplaySlots(): void {
         onSlotStateChanged: () => {
           const active = getOrderedActiveSlots();
           if (active.length === 0) {
+            // Older daemons need an explicit restore on last close. New ones also
+            // restore locally when the browser vanishes before this message arrives.
+            if (hasPresentedWindow && (!phoneScreenOn || pendingAutoScreenOffPopover)) {
+              webrtc.sendControl({ cmd: NC_CMD.DEVICE_SCREEN_POWER, poweredOn: true });
+            }
+            hasPresentedWindow = false;
+            pendingAutoScreenOffPopover = false;
+            phoneScreenOn = true;
+            hideDockScreenPopover();
+            syncScreenPowerUI();
             webrtc.cancelFirstFrameWatchdog();
             if (immersiveMode) {
               immersiveMode = false;
@@ -1583,6 +1652,7 @@ function updateAudioRouteUI(): void {
 }
 
 function syncScreenPowerUI(): void {
+  btnDockScreen.disabled = btnScreenToggle.disabled = !hasPresentedWindow;
   const isScreenOff = !phoneScreenOn;
   btnDockScreen.classList.toggle("active", isScreenOff);
   btnDockScreen.setAttribute("aria-pressed", isScreenOff ? "true" : "false");
@@ -1590,7 +1660,8 @@ function syncScreenPowerUI(): void {
     ? "手机已息屏（点击恢复手机亮屏）"
     : "手机息屏（点击关闭手机屏幕省电投屏）";
   btnScreenToggle.classList.toggle("active", isScreenOff);
-  screenToggleSub.textContent = isScreenOff ? "已熄屏投屏" : "当前亮屏";
+  screenToggleSub.textContent = !hasPresentedWindow ? "打开应用后可用" : isScreenOff ? "已熄屏投屏" : "当前亮屏";
+  if (!hasPresentedWindow) btnDockScreen.title = "打开投屏应用后可用";
 }
 
 function hideDockScreenPopover(): void {
@@ -1621,6 +1692,7 @@ function showDockScreenPopover(
 }
 
 function requestTogglePhoneScreenPower(): void {
+  if (!hasPresentedWindow) return;
   const wantOn = !phoneScreenOn;
   if (wantOn) {
     hideDockScreenPopover();
@@ -1663,6 +1735,8 @@ function enterCastView(): void {
 }
 
 function exitCastView(): void {
+  touchTelemetryAt = -Infinity;
+  touchAccepted = undefined;
   setImmersiveMode(false);
   setDockUnpinMode(false);
   slots.forEach((s) => s.closeSlot(false));
@@ -1766,16 +1840,22 @@ function updatePairingUiVisibility(): void {
     pairedPhonePresence.classList.toggle("waking", pendingWake);
     if (phoneOnline) {
       pairedPhonePresenceText.textContent = "在线待命";
+    } else if (phoneCheck === "checking") {
+      pairedPhonePresenceText.textContent = "确认中…";
     } else if (pendingWake) {
       pairedPhonePresenceText.textContent = "远程唤醒中…";
     } else if (standbyMode) {
       pairedPhonePresenceText.textContent = "手机待机";
+    } else if (phoneCheck === "unresponsive") {
+      pairedPhonePresenceText.textContent = "手机未响应";
     } else {
       pairedPhonePresenceText.textContent = "等待上线";
     }
 
     if (!phoneOnline) {
-      if (pendingWake) {
+      if (phoneCheck === "checking") {
+        pairedReadinessSummary.textContent = "正在等待手机确认连接…";
+      } else if (pendingWake) {
         pairedReadinessSummary.textContent =
           "已预约开投（2 分钟有效）· 打开手机 App 自动开投";
       } else if (standbyMode) {
@@ -1785,7 +1865,9 @@ function updatePairingUiVisibility(): void {
         pairedReadinessSummary.textContent =
           "正在等待手机连入车机热点或打开手机 NIO Cast…";
       }
-    } else if (!phoneReadiness || phoneReadiness.readyState === 3) {
+    } else if (!phoneReadiness) {
+      pairedReadinessSummary.textContent = "正在获取手机权限与网络状态…";
+    } else if (phoneReadiness.readyState === 3) {
       const bandStr = phoneReadiness?.wifiConnected
         ? `${formatWifiBandLabel(phoneReadiness.wifiBand)} 热点已连接`
         : "手机尚未连接车机 Wi-Fi 热点";
@@ -1804,9 +1886,11 @@ function updatePairingUiVisibility(): void {
         "手机端虚拟屏权限尚未激活，可点击下方「激活指引」按引导 1 分钟免电脑激活。";
     }
 
-    btnStandbyStartCast.disabled = isNegotiatingConnection;
+    btnStandbyStartCast.disabled = isNegotiatingConnection || phoneCheck === "checking";
     if (!isNegotiatingConnection) {
-      if (phoneOnline) {
+      if (phoneCheck === "checking") {
+        btnStandbyStartCast.textContent = "正在确认手机状态…";
+      } else if (phoneOnline) {
         btnStandbyStartCast.textContent = activeConnectionError
           ? "重试投屏"
           : "开始投屏";
@@ -1820,13 +1904,12 @@ function updatePairingUiVisibility(): void {
 }
 
 async function handlePairingRevoked(reasonText: string): Promise<void> {
+  signaling.disconnect();
   clearConnectionUiState();
   occupiedMode = null;
   exitCastView();
   roomPairingState = null;
   syncWakeExpiryTimer();
-  phoneOnline = false;
-  phoneReadiness = null;
   lastKnownPhoneVersion = null;
   clearStoredRoomState();
   currentRoomId = "";
@@ -2060,36 +2143,13 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
     case "session.joined": {
       autoRegenerateCount = 0;
       occupiedMode = null;
-      const hasPhone = msg.peers.some((p) => p.role === "phone");
-      phoneOnline = hasPhone;
       btnStartCast.style.display = "inline-block";
       if (msg.pairing) {
         applyRoomPairingState(msg.pairing);
       } else {
         updatePairingUiVisibility();
       }
-      if (isInActiveCast()) {
-        refreshActiveCastIndicator();
-        if (hasPhone) {
-          webrtc.onSignalingAvailable();
-        }
-      } else {
-        updatePhoneStatusCard();
-        if (hasPhone) {
-          signaling.send({
-            type: "command",
-            cmdType: "device.probe",
-            payload: { action: "query" },
-          });
-          if (
-            isPendingWakeActive(msg.pairing ?? roomPairingState) &&
-            !isNegotiatingConnection
-          ) {
-            showToast("检测到手机已唤醒上线，正在自动开始投屏…", "info");
-            startCastFlowTrigger?.();
-          }
-        }
-      }
+      updatePhoneStatusCard();
       break;
     }
     case "pairing.state": {
@@ -2104,38 +2164,16 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
     }
     case "peer.online": {
       if (msg.role === "phone") {
-        phoneOnline = true;
         if (roomPairingState) {
           roomPairingState = { ...roomPairingState, phoneStandby: false };
         }
         updatePairingUiVisibility();
-        if (isInActiveCast()) {
-          refreshActiveCastIndicator();
-          webrtc.onSignalingAvailable();
-        } else {
-          const autoStartWake = isPendingWakeActive() && !isNegotiatingConnection;
-          showToast(
-            autoStartWake
-              ? `手机 ${msg.name} 已唤醒上线，正在自动开始投屏…`
-              : `手机 ${msg.name} 已上线`,
-            "success",
-          );
-          updatePhoneStatusCard();
-          signaling.send({
-            type: "command",
-            cmdType: "device.probe",
-            payload: { action: "query" },
-          });
-          if (autoStartWake) {
-            startCastFlowTrigger?.();
-          }
-        }
+        updatePhoneStatusCard();
       }
       break;
     }
     case "peer.offline": {
       if (msg.role === "phone") {
-        phoneOnline = false;
         updatePairingUiVisibility();
         if (
           shouldIgnoreSignalingPeerOffline({
@@ -2175,7 +2213,10 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
     }
     case "command": {
       if (msg.cmdType === "device.readiness" && msg.payload) {
+        if (!phoneOnline || msg.role !== "phone") break;
+        const firstReadiness = phoneReadiness === null;
         phoneReadiness = msg.payload as unknown as DeviceReadinessPayload;
+        touchReadinessAt = performance.now();
         if (phoneReadiness.appVersionName || phoneReadiness.appVersionCode) {
           const phoneKey =
             roomPairingState?.pairedPhoneId ||
@@ -2196,9 +2237,13 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
         updatePairingUiVisibility();
         if (!isInActiveCast()) {
           updatePhoneStatusCard();
+          if (firstReadiness && isPendingWakeActive() && !isNegotiatingConnection && !skipPendingPermission) {
+            showToast("检测到手机已唤醒上线，正在自动开始投屏…", "info");
+            startCastFlowTrigger?.();
+          }
         }
       } else if (msg.cmdType === "session.start_request") {
-        if (!isInActiveCast() && !isNegotiatingConnection && phoneOnline) {
+        if (!isInActiveCast() && !isNegotiatingConnection && !skipPendingPermission && phoneOnline) {
           showToast("手机端已发起一键投屏，正在建立热点直连…", "info");
           startCastFlowTrigger?.();
         }
@@ -2296,6 +2341,7 @@ function handleControlMessage(msg: ControlMessage): void {
       break;
     }
     case NC_CMD.DEVICE_SCREEN_POWER_ACK: {
+      if (!hasPresentedWindow) break;
       const wasAutoOff = pendingAutoScreenOffPopover;
       pendingAutoScreenOffPopover = false;
       if (msg.applied) {
@@ -2365,6 +2411,8 @@ function handleControlMessage(msg: ControlMessage): void {
       break;
     }
     case NC_CMD.STREAM_TELEMETRY: {
+      touchTelemetryAt = performance.now();
+      touchAccepted = msg.device?.touchAccepted;
       handleTelemetryAlerts(msg);
       break;
     }
@@ -2386,6 +2434,10 @@ function formatWifiBandLabel(band?: string): string {
 }
 
 function updatePhoneStatusCard(): void {
+  if (isInActiveCast()) {
+    refreshActiveCastIndicator();
+    return;
+  }
   if (activeConnectionError) {
     showConnectionError(activeConnectionError);
     return;
@@ -2399,6 +2451,10 @@ function updatePhoneStatusCard(): void {
 
   if (!phoneOnline) {
     phoneStatusBox.style.display = "none";
+    if (phoneCheck === "checking") {
+      setConnectionIndicator("connecting", "正在确认手机状态…");
+      return;
+    }
     const pendingWake = isPendingWakeActive();
     const pairedStatusText = pendingWake
       ? "已预约唤醒投屏（等待手机上线）"
@@ -2432,7 +2488,7 @@ function updatePhoneStatusCard(): void {
   const model = rd?.model
     ? `${rd.brand ?? ""} ${rd.model}`.trim()
     : "Android 手机";
-  phoneStatusTitle.textContent = `${model} 已就绪`;
+  phoneStatusTitle.textContent = `${model} ${rd?.readyState === 3 ? "已就绪" : "在线"}`;
 
   const updateHint =
     rd?.appVersionCode &&
@@ -2450,7 +2506,9 @@ function updatePhoneStatusCard(): void {
         ? ` · ${formatWifiBandLabel(rd.wifiBand)} 热点（建议切 5 GHz 避开蓝牙干扰）`
         : ` · ${formatWifiBandLabel(rd.wifiBand)} 热点${rd.wifiIp ? ` (${rd.wifiIp})` : ""}`;
 
-  if (!rd || rd.readyState === 3) {
+  if (!rd) {
+    phoneStatusDesc.textContent = "正在获取手机权限与网络状态…";
+  } else if (rd.readyState === 3) {
     const modeLabel =
       rd?.activationMode === "wireless_adb"
         ? "内置无线调试已激活"
@@ -2530,7 +2588,7 @@ function updateDiagnosticsUI(diag: TransportDiagnostics): void {
     diag.actualRecvBps / 1_000_000
   ).toFixed(2)} / ${(diag.targetBitrateBps / 1_000_000).toFixed(2)} Mbps · ${
     diag.decodedFps
-  }/${diag.maxFps}fps · ${diag.isHardwareAccelerated ? "硬解" : "软解"} · ${modeLabel}`;
+  }fps（上限 ${diag.maxFps}） · ${diag.isHardwareAccelerated ? "硬解" : "软解"} · ${modeLabel}`;
 
   if (diag.remoteTelemetry) {
     const t = diag.remoteTelemetry;
@@ -2539,7 +2597,9 @@ function updateDiagnosticsUI(diag: TransportDiagnostics): void {
     );
     const dDrops = t.slots.reduce((a, s) => a + s.daemonDrops, 0);
     const sDrops = t.slots.reduce((a, s) => a + s.sendDrops, 0);
-    $<HTMLElement>("diag-sender").textContent = `${formatThermalLabel(
+    const enc = t.slots.filter(s => slots[s.slot]?.isPlaying)
+      .map(s => `窗口${s.slot + 1} 编码 ${s.encodeFps}fps`).join(" · ");
+    $<HTMLElement>("diag-sender").textContent = `${enc ? enc + " · " : ""}${formatThermalLabel(
       t.device.thermalStatus,
     )} · 队列 ${maxBufKb}KB · 丢帧 ${dDrops}/${sDrops}`;
   } else {
@@ -2788,8 +2848,6 @@ async function handleUnrecoverableRoomError(reason: string): Promise<void> {
     currentRoomId = "";
     roomPairingState = null;
     occupiedMode = null;
-    phoneOnline = false;
-    phoneReadiness = null;
     lastKnownPhoneVersion = null;
     updatePairingUiVisibility();
     updatePhoneStatusCard();
@@ -2868,8 +2926,6 @@ function connectToRoom(roomId: string, takeover: boolean): boolean {
   saveStoredRoomId(clean);
   occupiedMode = null;
   if (switchedRoom) {
-    phoneOnline = false;
-    phoneReadiness = null;
     lastKnownPhoneVersion = null;
     roomPairingState = null;
     updatePhoneStatusCard();
@@ -3721,10 +3777,7 @@ function bindUI(): void {
   });
 
   // Paired Standby secondary shortcuts
-  btnStandbyDiag.addEventListener("click", () => {
-    refreshLiveDiagPanel();
-    $<HTMLElement>("diag-modal").style.display = "flex";
-  });
+  btnStandbyDiag.addEventListener("click", openDiagnostics);
   btnStandbyActivateGuide.addEventListener("click", () => {
     openManualModal("wireless");
   });
@@ -3742,14 +3795,10 @@ function bindUI(): void {
 
   $<HTMLButtonElement>("btn-diagnostics").addEventListener("click", () => {
     controlCenterModal.style.display = "none";
-    refreshLiveDiagPanel();
-    $<HTMLElement>("diag-modal").style.display = "flex";
+    openDiagnostics();
   });
 
-  const openDiagFromVersion = () => {
-    refreshLiveDiagPanel();
-    $<HTMLElement>("diag-modal").style.display = "flex";
-  };
+  const openDiagFromVersion = openDiagnostics;
   document.getElementById("topbar-version-badge")?.addEventListener(
     "click",
     openDiagFromVersion,
@@ -4244,7 +4293,10 @@ function bindUI(): void {
       void createAndConnectNewRoom({ reason: "initial" });
     }
   });
-  window.addEventListener("pagehide", () => {
+  window.addEventListener("pagehide", (event) => {
+    if (!event.persisted && isInActiveCast()) {
+      webrtc.sendControl({ cmd: NC_CMD.SESSION_TERMINATE, reason: "web_user_stop" });
+    }
     stopPairingPoll();
     signaling.disconnect();
   });

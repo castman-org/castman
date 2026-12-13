@@ -457,6 +457,7 @@
         <div class="diag-row"><span>本地 / 远端地址</span><strong id="diag-ice-addrs">--</strong></div>
         <div class="diag-row"><span>本地 Host / mDNS 状态</span><strong id="diag-local-hosts">--</strong></div>
         <div class="diag-row"><span>实时 / 峰值 RTT</span><strong id="diag-rtt">--</strong></div>
+        <div class="diag-row"><span>模拟点击</span><strong id="diag-touch">等待手机数据</strong></div>
         <div class="diag-row"><span>手机 Wi-Fi 频段与信号</span><strong id="diag-wifi">--</strong></div>
         <div class="diag-row"><span>视频码率 / 帧率 / 硬解</span><strong id="diag-bitrate">--</strong></div>
         <div class="diag-row"><span>手机温控与发送背压</span><strong id="diag-sender">--</strong></div>
@@ -504,7 +505,7 @@
         </div>
         <div class="activate-option">
           <h3>方式二：浏览器 WebUSB 一键开启 5555 端口</h3>
-          <p>用数据线将手机连接到电脑 Chrome / Edge，开启「USB 调试」（小米/红米需同时开启「USB 调试（安全设置）」，三星 One UI 6/7 需先关闭「设置 → 安全和隐私 → 自动拦截程序」），点击下方按钮直接执行 <code>adb tcpip 5555</code>：</p>
+          <p>打开手机「USB 调试」，用数据线连接电脑并打开 Chrome / Edge。三星手机若提示 USB 指令被拦截，请检查「设置 → 安全和隐私 → 自动拦截程序」。仅在信任这台电脑时授权。下方按钮将执行 <code>adb tcpip 5555</code>。</p>
           <div class="webusb-status" id="webusb-status">准备就绪（需在支持 WebUSB 的桌面浏览器使用）</div>
           <div class="webusb-actions">
             <button class="primary-btn" id="btn-webusb-run">连接手机并激活 tcpip 5555</button>
@@ -591,7 +592,7 @@
         <!-- Tab 1: Quickstart -->
         <div class="manual-panel active" data-manual-panel="quickstart">
           <div class="manual-callout success">
-            <strong>为什么需要激活？</strong> NIO Cast 通过 Android 系统调试权限（Shell UID）在手机端创建独立虚拟屏、注入触控并支持物理熄屏投屏（开始投屏后会自动熄屏省电并防止锁屏冻结后台应用，可通过左侧 Dock 底部 <strong>「手机息屏」</strong> 按钮或控制中心随时切换亮屏/息屏），无需任何特权破解，重启前激活一次即可持续使用。
+            <strong>为什么需要激活？</strong> NIO Cast 通过 Android 系统调试权限（Shell UID）在手机端创建独立虚拟屏、注入触控并控制物理面板。仅连接时保留原屏幕状态。首个应用或主屏镜像出图后会尝试自动息屏。物理息屏期间手机可能仍处于解锁状态。
           </div>
           <div class="manual-steps">
             <div class="manual-step">
@@ -620,16 +621,10 @@
               </div>
             </div>
             <div class="manual-callout warn">
-              <strong>⚠️ 必开设置：在开发者选项中开启「反向触控」开关（否则只能看画面无法点击）：</strong>
-              <ul>
-                <li><strong>小米 / 红米 / POCO（HyperOS / MIUI）</strong>：在「开发者选项」开启 <strong>「USB 调试（安全设置）」</strong>（需插有效 SIM 卡 + 登录小米账号 + 联网确认）。</li>
-                <li><strong>OPPO / 一加 / 真我（ColorOS / Realme UI / OxygenOS）</strong>：在「开发者选项」底部开启 <strong>「禁止权限监控」</strong>（<code>Disable permission monitoring</code>）。</li>
-                <li><strong>vivo / iQOO（OriginOS / FuntouchOS）</strong>：开启 <strong>「USB 调试（安全设置）」/「USB 模拟点击」</strong>。</li>
-                <li><strong>魅族（Flyme / Flyme AIOS）</strong>：开启 <strong>「允许安全输入 / USB 调试（安全设置）」</strong>（若遇拦截临时关闭 Flyme 支付保护）。</li>
-                <li><strong>华为（HarmonyOS 2–4 / EMUI）/ 荣耀（MagicOS）</strong>：开启 <strong>「仅充电模式下允许 ADB 调试」</strong>（有线/WebUSB 必开）。</li>
-                <li><strong>三星（One UI 5–7）</strong>：One UI 6/7 需先关闭 <strong>「设置 → 安全和隐私 → 自动拦截程序」</strong>，开启调试后触控即用。</li>
-                <li><strong>Google Pixel / 摩托罗拉 / Nothing / 类原生 AOSP</strong>：开启 USB / 无线调试后触控开箱即用。</li>
-              </ul>
+              <strong>能看到画面，但点不动？</strong> 部分手机需要单独允许模拟点击（反向触控）。先在投屏应用内点一次可安全操作的按钮，再到「控制中心 → 链路诊断 → 模拟点击」查看结果。
+              <div class="step-actions">
+                <button class="ghost-btn" data-jump-manual="brands" type="button">按手机品牌查找模拟点击设置 →</button>
+              </div>
             </div>
             <div class="manual-step">
               <div class="step-num">3</div>
@@ -666,7 +661,7 @@
               <ul>
                 <li><strong>App Launcher 应用桌面</strong>：投屏后默认进入，支持顶部搜索框过滤、右侧 <strong>A–Z 字母索引条</strong>快速定位、右上角 <strong>「手机主屏」</strong>（打开手机系统桌面）和 <strong>「结束投屏」</strong>。</li>
                 <li><strong>固定 / 取消固定 Dock 应用</strong>：在 App Launcher 中<strong>长按</strong>（或鼠标右键）应用图标即可固定到左侧 Dock；在左侧 Dock <strong>长按已固定图标</strong>进入编辑模式，点右上角 <code>×</code> 移除，再点顶部 <strong>「完成」</strong> 退出。</li>
-                <li><strong>Dock 快捷切换与手机息屏</strong>：左侧 Dock 中段自动保留最近启动的应用；底部通知中心旁提供 <strong>「手机息屏」</strong> 快捷按钮（投屏开始后自动物理息屏并在按钮旁弹出提示，点击可随时恢复亮屏/重新息屏）；点击左上角<strong>四宫格图标</strong>可在 <strong>App Launcher</strong> 与 <strong>多屏舞台</strong> 间一键切换。</li>
+                <li><strong>Dock 快捷切换与手机息屏</strong>。左侧 Dock 保留最近启动的应用。投屏出图后可用 <strong>「手机息屏」</strong> 恢复亮屏或再次息屏。关闭最后一个窗口或结束投屏时，手机会尝试恢复本次投屏关闭的面板。浏览器异常退出时，手机检测到直连中断后会延迟恢复。若仍黑屏，请用手机电源键恢复。系统锁屏需手动解锁。点击左上角<strong>四宫格图标</strong>切换 <strong>App Launcher</strong> 与 <strong>多屏舞台</strong>。</li>
               </ul>
             </div>
 
@@ -742,18 +737,12 @@
             <div class="manual-step">
               <div class="step-num">2</div>
               <div class="step-content">
-                <h3>打开「无线调试」、反向触控开关，并点击「使用配对码配对设备」</h3>
+                <h3>打开「无线调试」，选择「使用配对码配对设备」</h3>
                 <p>在「开发者选项」中向下滚动，打开 <strong>「无线调试」</strong> 开关（弹窗勾选「始终允许在此网络上进行调试」），然后点击「无线调试」文字进入详情页，点击 <strong>「使用配对码配对设备」</strong>。</p>
                 <p class="step-tip">⚠️ 屏幕上会出现 <strong>6 位配对码</strong> 与 <strong>IP 地址和端口</strong>，此时请<strong>保持此弹窗停留在屏幕上不要关闭</strong>！</p>
                 <div class="manual-callout warn" style="margin-top:6px;">
-                  <strong>顺手开启「反向触控」开关（非常重要）：</strong> 在当前「开发者选项」页面请一并确认已开启对应品牌的远程触控/安全调试开关，否则只能看画面无法点击操作：
-                  <strong>小米 / 红米</strong> 开「USB 调试（安全设置）」；
-                  <strong>OPPO / 一加 / 真我</strong> 开「禁止权限监控」；
-                  <strong>vivo / iQOO</strong> 开「USB 调试（安全设置）」/「USB 模拟点击」；
-                  <strong>魅族</strong> 开「允许安全输入 / USB 调试（安全设置）」；
-                  <strong>荣耀 / 华为</strong> 建议同时开「仅充电模式下允许 ADB 调试」；
-                  <strong>三星 One UI 6/7</strong> 先关闭「自动拦截程序」；
-                  <strong>Pixel / 类原生</strong> 默认已支持反向触控。
+                  配对完成后，如能看到画面却无法反向触控，请按品牌核对模拟点击权限。部分手机即使用无线调试，也需要打开名称中带「USB」的触控开关。
+                    <button class="ghost-btn" data-jump-manual="brands" type="button">查看模拟点击设置 →</button>
                 </div>
               </div>
             </div>
@@ -788,16 +777,10 @@
             <div class="manual-step">
               <div class="step-num">1</div>
               <div class="step-content">
-                <h3>手机开启「USB 调试」与「反向触控」选项</h3>
-                <p>先按「无线激活（推荐）」中的第一步开启开发者选项，然后进入 <strong>设置 → 开发者选项</strong>，打开 <strong>「USB 调试」</strong>，并务必按品牌开启<strong>反向触控</strong>权限（否则大屏只能看不能点）：</p>
-                <ul>
-                  <li><strong>小米 / 红米 / POCO</strong>：必须同时开启 <strong>「USB 调试（安全设置）」</strong>（需插 SIM 卡 + 登录小米账号 + 联网确认）。</li>
-                  <li><strong>OPPO / 一加 / 真我</strong>：滑至底部开启 <strong>「禁止权限监控」</strong>（<code>Disable permission monitoring</code>）。</li>
-                  <li><strong>vivo / iQOO</strong>：开启 <strong>「USB 调试（安全设置）」/「USB 模拟点击」</strong>。</li>
-                  <li><strong>魅族</strong>：开启 <strong>「允许安全输入 / USB 调试（安全设置）」</strong>（遇拦截临时关闭 Flyme 支付保护）。</li>
-                  <li><strong>华为（HarmonyOS 2–4）/ 荣耀</strong>：开启 <strong>「仅充电模式下允许 ADB 调试」</strong>。</li>
-                  <li><strong>三星 One UI 6/7</strong>：先关闭 <strong>「设置 → 安全和隐私 → 自动拦截程序」</strong>（Pixel / 类原生开 USB 调试即支持触控）。</li>
-                </ul>
+                <h3>打开手机的「USB 调试」</h3>
+                <p>先按「无线激活（推荐）」中的第一步开启开发者选项，然后打开「USB 调试」。华为（HarmonyOS 2–4）/荣耀在仅充电时无法连接，可检查「仅充电模式下允许 ADB 调试」。三星若提示 USB 指令被拦截，可检查「自动拦截程序」。这些设置影响有线连接。</p>
+                <p>能连接但无法反向触控时，另查手机的模拟点击权限。</p>
+                <button class="ghost-btn" data-jump-manual="brands" type="button">查看模拟点击设置 →</button>
               </div>
             </div>
             <div class="manual-step">
@@ -826,15 +809,16 @@
         <!-- Tab 5: Brand Settings & Device Compatibility -->
         <div class="manual-panel" data-manual-panel="brands">
           <div class="manual-callout warn">
-            <strong>各品牌开发者模式「反向触控」选项速查（必看）：</strong>
-            若投屏画面正常但无法在车机端点击滑动，请进入手机 <strong>设置 → 开发者选项</strong> 开启对应品牌的反向触控授权：
-            <strong>小米 / 红米 / POCO</strong> → <strong>「USB 调试（安全设置）」</strong>；
-            <strong>OPPO / 一加 / 真我</strong> → <strong>「禁止权限监控」</strong>；
-            <strong>vivo / iQOO</strong> → <strong>「USB 调试（安全设置）」/「USB 模拟点击」</strong>；
-            <strong>魅族</strong> → <strong>「允许安全输入 / USB 调试（安全设置）」</strong>；
-            <strong>华为（HarmonyOS 2–4）/ 荣耀</strong> → <strong>「仅充电模式下允许 ADB 调试」</strong>；
-            <strong>三星 One UI 6/7</strong> → 先关闭 <strong>「自动拦截程序」</strong>；
-            <strong>Pixel / 摩托罗拉 / Nothing / AOSP</strong> → 开启调试后开箱即用。
+            <strong>按品牌开启模拟点击（反向触控）</strong>
+            <p>先在手机设置中搜索「开发者选项」或「开发人员选项」。菜单名称随系统版本变化，只核对本机提供的选项。</p>
+            <ul>
+              <li><strong>小米 / 红米 / POCO</strong>　更多设置 → 开发者选项 → 打开「USB 调试（安全设置）」。它与「USB 调试」分开。若仍无效，重启手机并重新激活。</li>
+              <li><strong>OPPO / 一加 / 真我</strong>　其他设置或系统设置 → 开发者选项 → 开启「禁止权限监控」。若名称为「权限监控」，则关闭该项。此设置会扩大调试权限，请确认风险，使用后恢复原设置。</li>
+              <li><strong>vivo / iQOO</strong>　系统管理或系统管理与升级 → 开发者选项 → 打开「USB 模拟点击」。部分版本请查看「USB 调试（安全设置）」的说明。</li>
+              <li><strong>魅族 / 努比亚 / 红魔</strong>　在开发者选项查找「模拟点击」或「USB 调试（安全设置）」，若说明中含允许模拟输入，再按提示开启。</li>
+              <li><strong>华为（HarmonyOS 2–4）/荣耀、三星、Pixel、摩托罗拉、Nothing 等</strong>　完成调试激活后先试点。没有单独开关时，按下方步骤验证，不必寻找名为「反向触控」的选项。</li>
+            </ul>
+            <p>在投屏画面里手动点一次按钮，打开「控制中心 → 链路诊断 → 模拟点击」。最近按下已受理表示系统接受了按下事件，应用是否响应还要看画面。未受理时，检查上述设置后重试。结果未知可能是尚未触摸、手机未上报或版本较旧。只有部分小米系设备能另外读取开关状态，修改后请重新打开诊断。</p>
           </div>
 
           <div class="manual-callout danger">
@@ -870,7 +854,7 @@
                   <td><strong>小米 / 红米 / POCO</strong><br><small>MIUI 12–14 / HyperOS 1–2</small></td>
                   <td><span class="support-badge conditional">需额外设置</span></td>
                   <td>无线调试</td>
-                  <td>必开「USB 调试（安全设置）」（插 SIM 卡 + 小米账号 + 联网）；通知改原生样式或分屏输入；放行「读取应用列表」</td>
+                  <td>核对「USB 调试（安全设置）」并按系统提示验证账号。通知可改原生样式或分屏输入。按需放行「读取应用列表」</td>
                 </tr>
                 <tr>
                   <td><strong>荣耀（Honor）</strong><br><small>MagicOS 7–9（Android 13–15）</small></td>
@@ -882,25 +866,25 @@
                   <td><strong>OPPO / 一加 / 真我</strong><br><small>ColorOS 12–15 / Realme UI / OxygenOS</small></td>
                   <td><span class="support-badge conditional">需额外设置</span></td>
                   <td>无线调试</td>
-                  <td>开发者选项底部必开「禁止权限监控」；耗电管理允许完全后台行为 + 加锁对抗墓碑；放行「读取应用列表」</td>
+                  <td>反控受限时核对「禁止权限监控」。按需允许后台活动、加锁并放行「读取应用列表」</td>
                 </tr>
                 <tr>
                   <td><strong>vivo / iQOO</strong><br><small>OriginOS 3–5 / FuntouchOS</small></td>
                   <td><span class="support-badge conditional">需额外设置</span></td>
                   <td>无线调试</td>
-                  <td>必开「USB 调试（安全设置）」/「USB 模拟点击」；允许后台高耗电 + 加锁；开启悬浮/锁屏通知及后台 Wi-Fi</td>
+                  <td>核对「USB 模拟点击」。按需允许后台高耗电、加锁、悬浮通知和后台 Wi-Fi</td>
                 </tr>
                 <tr>
                   <td><strong>三星（Samsung）</strong><br><small>One UI 5–7（Android 13–15）</small></td>
                   <td><span class="support-badge conditional">需额外设置</span></td>
                   <td>无线调试</td>
-                  <td><strong>One UI 6/7 必先关闭「自动拦截程序」</strong>；电池「不受限制」并移出休眠/深度休眠列表；勿同时开启 Samsung DeX</td>
+                  <td>有线激活受阻时检查「自动拦截程序」。电池设为「不受限制」并移出休眠列表。勿同时开启 Samsung DeX</td>
                 </tr>
                 <tr>
                   <td><strong>魅族 / 努比亚（红魔）等国内分支</strong><br><small>Flyme / MyOS / RedMagic OS</small></td>
                   <td><span class="support-badge conditional">需额外设置</span></td>
                   <td>无线调试</td>
-                  <td>魅族开启安全输入/关闭支付保护；努比亚/红魔关闭「应用冻结/休眠优化」（NeoPower）+ 允许后台运行 + 加锁</td>
+                  <td>根据开发者选项说明核对模拟输入权限。按需允许后台运行并加锁</td>
                 </tr>
                 <tr>
                   <td><strong>华为（HarmonyOS 2–4 / EMUI）</strong><br><small>兼容安卓版（Android 10 / 12）</small></td>
@@ -926,7 +910,7 @@
                 <span class="support-badge conditional">需额外设置</span>
               </div>
               <ul>
-                <li><strong>必开触控开关</strong>：开发者选项中开启 <strong>「USB 调试（安全设置）」</strong>（需插有效 SIM 卡 + 登录小米账号 + 联网通过倒计时确认），否则大屏只能看画面无法点击滑动；开启后若仍无效建议重启一次手机。</li>
+                <li><strong>模拟点击</strong>　开启「USB 调试（安全设置）」，部分机型会要求插入 SIM 卡、登录小米账号并联网确认。仅在本人信任的设备和网络上授权。</li>
                 <li><strong>配对通知处理</strong>：若无线配对通知无输入框，前往 <code>设置 → 通知与状态栏 → 通知样式</code> 切换为 <strong>「原生样式」</strong>，或直接用分屏/小窗在 App 内手动输入端口与配对码。</li>
                 <li><strong>保活与权限</strong>：省电策略设为 <strong>「无限制」</strong> + 开启「自启动」+ 最近任务卡片<strong>加锁</strong>；隐私保护中放行 <strong>「读取应用列表」</strong>（避免 App Launcher 应用列表空白）；安装被拦截见「纯净模式」。</li>
                 <li><strong>避坑提醒</strong>：<strong>切勿盲目关闭「MIUI 优化 / 系统优化」</strong>（HyperOS 多已隐藏，关闭会重置已授予的应用权限）。</li>
@@ -975,7 +959,7 @@
                 <span class="support-badge conditional">需额外设置</span>
               </div>
               <ul>
-                <li><strong>必开触控开关</strong>：<code>设置 → 其他设置 → 开发者选项</code> 滑至最底部，务必开启 <strong>「禁止权限监控」</strong>（若有「USB 调试（安全设置）」一并开启），否则无法在车机端触控操作。</li>
+                <li><strong>模拟点击</strong>　反控受限时，按上方速查核对「禁止权限监控」（Disable permission monitoring）或「权限监控」的开关方向。</li>
                 <li><strong>对抗墓碑冻结</strong>：<code>应用信息 → 耗电管理（电池）</code> 设为 <strong>允许完全后台行为 / 允许后台活动</strong>，同时开启「允许自启动」「允许关联启动」并在多任务卡片右上角<strong>加锁</strong>。</li>
                 <li><strong>权限与版本差异</strong>：允许 <strong>「读取应用列表」</strong> 以便车机侧展示全部手机应用；国内 ColorOS 的 10 分钟空闲 USB 超时不会影响已启动的本地投屏守护进程；海外一加 <strong>OxygenOS</strong> 限制更轻，但仍须开启 <code>Disable permission monitoring</code>。</li>
               </ul>
@@ -987,7 +971,7 @@
                 <span class="support-badge conditional">需额外设置</span>
               </div>
               <ul>
-                <li><strong>必开触控开关</strong>：<code>设置 → 系统管理 → 开发者选项</code> 开启「USB 调试」「无线调试」及 <strong>「USB 调试（安全设置）」/「USB 模拟点击」</strong>（部分版本需登录 vivo 账号并联网开启）。</li>
+                <li><strong>模拟点击</strong>　进入「系统管理 → 开发者选项」开启「USB 模拟点击」，部分机型会要求登录 vivo 账号并联网确认。</li>
                 <li><strong>保活设置</strong>：<code>应用信息 → 电池</code> 选择 <strong>允许后台高耗电</strong> + 开启「自启动」+ 最近任务下拉卡片<strong>加锁</strong>。</li>
                 <li><strong>配对通知与联网</strong>：开启 NIO Cast 的 <strong>悬浮/横幅通知与锁屏通知</strong>，并在「联网控制」允许后台 Wi-Fi 联网；若通知栏仍被折叠，直接使用分屏在 App 内手动输入端口与 6 位配对码。</li>
               </ul>
@@ -999,9 +983,9 @@
                 <span class="support-badge conditional">需额外设置</span>
               </div>
               <ul>
-                <li><strong>One UI 6/7 必做前置</strong>：务必先进入 <code>设置 → 安全和隐私 → 自动拦截程序</code> 并<strong>关闭</strong>，否则系统会直接拦截侧载 APK 安装与 USB ADB 调试。</li>
+                <li><strong>One UI 6/7</strong>　若 USB 指令被阻止，请查看「设置 → 安全和隐私 → 自动拦截程序」的提示。这项保护影响有线激活，不能用于判断模拟点击权限。</li>
                 <li><strong>电池与休眠白名单</strong>：<code>应用程序 → NIO Cast → 电池</code> 设为 <strong>「不受限制」</strong>；同时到 <code>电池 → 后台使用限制</code> 将 NIO Cast 移出 <strong>「休眠 / 深度休眠应用程序」</strong>，并加入 <strong>「从不自动休眠」</strong>。</li>
-                <li><strong>触控与多屏</strong>：消费级机型触控反控开箱即用；投屏期间请勿同时开启 <strong>Samsung DeX</strong>，避免虚拟屏焦点与分辨率冲突。</li>
+                <li><strong>触控与多屏</strong>　激活后先试点，投屏期间请勿同时开启 Samsung DeX，以免虚拟屏焦点与分辨率冲突。</li>
               </ul>
             </div>
 
@@ -1023,7 +1007,7 @@
                 <span class="support-badge conditional">需额外设置</span>
               </div>
               <ul>
-                <li><strong>魅族（Flyme / Flyme AIOS）</strong>：开发者选项开启「USB 调试」「无线调试」及 <strong>「允许安全输入 / USB 调试（安全设置）」</strong>，如拦截调试请临时关闭 <strong>Flyme 支付保护</strong>；后台管理设为 <strong>「允许后台运行」</strong> + 加锁。</li>
+                <li><strong>魅族（Flyme / Flyme AIOS）</strong>　按上方速查核对调试选项。若切到后台后断开，在后台管理中设为「允许后台运行」并加锁。</li>
                 <li><strong>努比亚 / 红魔（MyOS / RedMagic OS）</strong>：电池与 NeoPower 设置中关闭 NIO Cast 的 <strong>「应用冻结 / 休眠优化」</strong>，设为 <strong>「允许后台运行」</strong> 并锁定最近任务卡片，投屏前避开红魔游戏空间接管。</li>
               </ul>
             </div>
@@ -1055,7 +1039,8 @@
             </div>
             <div class="faq-item">
               <h4>Q3：画面可以正常投屏，但在车机屏幕上点击没有反应？</h4>
-              <p>小米/红米/vivo/OPPO 手机请检查开发者选项是否开启了「USB 调试（安全设置）」「USB 模拟点击」或「禁止权限监控」；三星 One UI 6/7 请先关闭「自动拦截程序」；华为（HarmonyOS 2–4）/荣耀使用有线激活请开启「仅充电模式下允许 ADB 调试」（详见 <strong>「机型与品牌设置」</strong> 标签页）。</p>
+              <p>在投屏画面里点击后，到「控制中心 → 链路诊断」查看「模拟点击」。若最近按下未受理，请按品牌核对设置并重新激活。已受理但画面无变化时，换一个应用试点，检查是否只有原应用卡住。</p>
+              <button class="ghost-btn" data-jump-manual="brands" type="button">查看机型与品牌设置 →</button>
             </div>
             <div class="faq-item">
               <h4>Q4：手机连着车机热点，网页一直转圈或提示连接失败？</h4>

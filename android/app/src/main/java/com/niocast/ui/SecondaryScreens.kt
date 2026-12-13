@@ -1350,6 +1350,7 @@ private fun SettingsNavRow(
 @Composable
 internal fun DiagnosticsScreen(
     serverUrl: String,
+    activation: ActivationSnapshot?,
     serviceState: CastServiceState,
     wifi: HotspotWifiSnapshot,
     onRefreshWifi: () -> Unit,
@@ -1427,6 +1428,21 @@ internal fun DiagnosticsScreen(
 
                 DiagnosticKvRow("信令连接", serviceState.signalingStatus)
                 DiagnosticKvRow("WebRTC 路径", pathLabel)
+                val lastTouch = serviceState.liveMetrics.touchAccepted.takeIf {
+                    serviceState.casting && serviceState.webrtcState == "CONNECTED"
+                }
+                DiagnosticKvRow("模拟点击", when (lastTouch) {
+                    true -> "最近按下已受理"
+                    false -> "最近按下未受理，请核对开发者选项"
+                    null -> "待在投屏窗口中点击验证"
+                })
+                if (activation?.brand?.lowercase() in listOf("xiaomi", "redmi", "poco")) {
+                    DiagnosticKvRow("USB 调试（安全设置）", when (activation?.miuiInputAllowed) {
+                        true -> "已开启"
+                        false -> "未开启"
+                        null -> "请在开发者选项核对"
+                    })
+                }
                 DiagnosticKvRow("热点地址", wifiValue)
                 DiagnosticKvRow(
                     "实时 RTT",
