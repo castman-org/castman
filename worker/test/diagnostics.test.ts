@@ -8,36 +8,45 @@ import {
 
 function createMockKv() {
   const store = new Map<string, ArrayBuffer>();
+  const metadata = new Map<string, unknown>();
   return {
-    store,
+    store, metadata,
     kv: {
-      async put(key: string, value: ArrayBuffer) {
+      async put(key: string, value: ArrayBuffer | Uint8Array, options: { metadata: unknown; expirationTtl: number }) {
+        assert.equal(options.expirationTtl, 604800);
+        metadata.set(key, options.metadata);
+        if (value instanceof Uint8Array) value = new Uint8Array(value).buffer;
         store.set(key, value);
       },
-      async get(key: string, type?: string) {
+      async getWithMetadata(key: string, type?: string) {
         const val = store.get(key);
-        if (val === undefined) return null;
+        if (val === undefined) return { value: null, metadata: null };
         assert.equal(type, "arrayBuffer");
-        return val;
+        return { value: val, metadata: metadata.get(key) };
       },
     } as unknown as KVNamespace,
   };
 }
 
 test("gzip roundtrip retains all saved events and legacy uncompressed logs remain readable", async () => {
-  const { kv, store } = createMockKv();
-  const events = Array.from({ length: 500 }, (_, i) => ({
+  const { kv, store, metadata } = createMockKv();
+  const events = Array.from({ length: 10_000 }, (_, i) => ({
     ts: Date.now(), level: "info", tag: "APP", msg: i === 0 ? "日志".repeat(1200) : "event " + i,
   }));
   const body = JSON.stringify({ events });
-  const res = await handleUploadDiagnosticLog(new Request("https://example.org/", { method: "POST", body }), { APK_RELEASES: kv }, {});
+  const wire = await new Response(new Response(body).body!.pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
+  const res = await handleUploadDiagnosticLog(new Request("https://example.org/", {
+    method: "POST", body: wire, headers: { "Content-Type": "application/gzip" },
+  }), { APK_RELEASES: kv }, {});
   const { id } = await res.json() as { id: string };
   const bytes = new Uint8Array(store.get("diaglog:" + id)!);
   assert.deepEqual([...bytes.slice(0, 2)], [31, 139]);
   assert.ok(bytes.byteLength < body.length);
+  assert.deepEqual(bytes, new Uint8Array(wire));
   const get = () => handleGetDiagnosticLog(id, null, { APK_RELEASES: kv }, {}).then(r => r.json());
   const saved = await get() as { events: unknown[] };
   assert.deepEqual(saved.events, events);
+  metadata.clear();
   store.set("diaglog:" + id, await new Response(JSON.stringify(saved)).arrayBuffer());
   assert.deepEqual(await get(), saved);
 });
@@ -87,4 +96,18 @@ test("diagnostic log retrieval rejects invalid IDs and missing records cleanly",
 
   const missingRes = await handleGetDiagnosticLog("W-234567", null, { APK_RELEASES: kv }, {});
   assert.equal(missingRes.status, 404);
+});
+
+test("malformed gzip and over-limit reports never reach KV", async () => {
+  const { kv, store } = createMockKv();
+  const post = (body: ArrayBuffer | string) => handleUploadDiagnosticLog(new Request("https://example.org/", {
+    method: "POST", body, headers: { "Content-Type": typeof body === "string" ? "application/json" : "application/gzip" },
+  }), { APK_RELEASES: kv }, {});
+  assert.equal((await post(new ArrayBuffer(10))).status, 400);
+  assert.equal((await post(JSON.stringify({ events: Array(10001).fill({}) }))).status, 413);
+  const large = "x".repeat(4 * 1024 * 1024 + 1);
+  assert.equal((await post(large)).status, 413);
+  const compressed = new Response(large).body!.pipeThrough(new CompressionStream("gzip"));
+  assert.equal((await post(await new Response(compressed).arrayBuffer())).status, 413);
+  assert.equal(store.size, 0);
 });

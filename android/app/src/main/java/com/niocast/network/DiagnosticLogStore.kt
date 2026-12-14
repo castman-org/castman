@@ -11,7 +11,7 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
-import java.io.OutputStreamWriter
+import java.util.zip.GZIPOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
@@ -26,6 +26,8 @@ data class DiagLogEntry(
     val tag: String,
     val msg: String,
     val data: Map<String, Any?>? = null,
+    val firstTs: Long = ts,
+    val count: Int = 1,
 ) {
     fun formatShort(): String {
         val time = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date(ts))
@@ -35,11 +37,16 @@ data class DiagLogEntry(
             else -> "I"
         }
         val extra = if (data.isNullOrEmpty()) "" else " ${JSONObject(data)}"
-        return "$time $mark/$tag: $msg$extra"
+        val repeats = if (count > 1) " ×$count (首次 ${SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date(firstTs))})" else ""
+        return "$time $mark/$tag: $msg$repeats$extra"
     }
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("ts", ts)
+        if (count > 1) {
+            put("firstTs", firstTs)
+            put("count", count)
+        }
         put("level", level)
         put("tag", tag)
         put("msg", msg)
@@ -61,8 +68,8 @@ data class DiagUploadResult(
  */
 object DiagnosticLogStore {
     private const val TAG = "DiagLog"
-    private const val MAX_ENTRIES = 500
-    private const val MAX_BYTES = 384 * 1024
+    private const val MAX_ENTRIES = 10_000
+    private const val MAX_BYTES = 3 * 1024 * 1024
     private const val RETENTION_MS = 24 * 60 * 60 * 1000L
     private val writer = Executors.newSingleThreadScheduledExecutor()
     private var file: AtomicFile? = null
@@ -70,17 +77,27 @@ object DiagnosticLogStore {
     private val rows = ArrayDeque<String>()
     private var bytes = 2
 
-    private val lock = Any()
+    // Only the writer thread touches history. Compose receives a bounded preview.
     private val buffer = ArrayDeque<DiagLogEntry>(MAX_ENTRIES)
-    private val _entries = MutableStateFlow<List<DiagLogEntry>>(emptyList())
-    val entries: StateFlow<List<DiagLogEntry>> = _entries
+    data class Preview(val size: Int, val recent: List<DiagLogEntry>)
+    private val _entries = MutableStateFlow(Preview(0, emptyList()))
+    val entries: StateFlow<Preview> = _entries
 
-    fun initialize(context: Context) = synchronized(lock) {
-        if (file != null) return@synchronized
+    private fun publish() {
+        _entries.value = Preview(buffer.size, buffer.takeLast(80))
+    }
+
+    @Synchronized
+    fun initialize(context: Context) {
+        if (file != null) return
         val history = AtomicFile(File(context.noBackupFilesDir, "diagnostics-v1.json"))
         file = history
-        writer.scheduleWithFixedDelay({ synchronized(lock) { prune() } }, 1, 1, TimeUnit.MINUTES)
-        if (!history.baseFile.exists()) return@synchronized
+        writer.execute { restore(history) }
+        writer.scheduleWithFixedDelay({ prune() }, 1, 1, TimeUnit.MINUTES)
+    }
+
+    private fun restore(history: AtomicFile) {
+        if (!history.baseFile.exists()) return
         runCatching {
             val saved = JSONArray(history.readFully().toString(Charsets.UTF_8))
             val now = System.currentTimeMillis()
@@ -92,32 +109,43 @@ object DiagnosticLogStore {
                     json.keys().asSequence().associateWith { json.opt(it) }
                 }
                 append(DiagLogEntry(timestamp, obj.optString("level", "info"),
-                    obj.optString("tag", "diag"), obj.optString("msg"), data))
+                    obj.optString("tag", "diag"), obj.optString("msg"), data,
+                    obj.optLong("firstTs", timestamp), obj.optInt("count", 1).coerceAtLeast(1)))
             }
             if (saved.length() != rows.size) persist()
-            _entries.value = buffer.toList()
+            publish()
         }.onFailure {
             Log.w(TAG, "Cannot restore diagnostics", it)
             persist()
         }
-        Unit
     }
 
     private fun prune(now: Long = System.currentTimeMillis()) {
-        if (buffer.none { it.ts <= now - RETENTION_MS || it.ts > now }) return
-        val kept = buffer.filter { it.ts > now - RETENTION_MS && it.ts <= now }
-        buffer.clear()
-        rows.clear()
-        bytes = 2
-        kept.forEach(::append)
-        _entries.value = buffer.toList()
-        persist()
+        var changed = false
+        while (buffer.isNotEmpty() && buffer.first().ts <= now - RETENTION_MS) {
+            buffer.removeFirst()
+            bytes -= rows.removeFirst().toByteArray().size + 1
+            changed = true
+        }
+        if (changed) {
+            publish()
+            persist()
+        }
     }
 
     private fun append(entry: DiagLogEntry) {
-        val encoded = runCatching { entry.toJson().toString() }.getOrNull()
+        val previous = buffer.lastOrNull()
+        val merged = if (previous != null && previous.level == entry.level &&
+            previous.tag == entry.tag && previous.msg == entry.msg && previous.data == entry.data &&
+            entry.ts >= previous.ts && entry.ts - previous.firstTs < RETENTION_MS
+        ) {
+            buffer.removeLast()
+            bytes -= rows.removeLast().toByteArray().size + 1
+            entry.copy(firstTs = previous.firstTs, count = previous.count + entry.count)
+        } else entry
+        val encoded = runCatching { merged.toJson().toString() }.getOrNull()
         val valid = encoded != null && encoded.toByteArray().size + 3 <= MAX_BYTES
-        val stored = if (valid) entry else DiagLogEntry(entry.ts, "warn", "diag", "Skipped invalid or oversized event")
+        val stored = if (valid) merged else DiagLogEntry(entry.ts, "warn", "diag", "Skipped invalid or oversized event")
         val row = if (valid) requireNotNull(encoded) else stored.toJson().toString()
         buffer.addLast(stored)
         rows.addLast(row)
@@ -133,26 +161,30 @@ object DiagnosticLogStore {
         val target = file ?: return
         if (writePending) return
         writePending = true
-        writer.execute {
-            val snapshot = synchronized(lock) {
-                writePending = false
-                rows.toList()
-            }
+        writer.schedule({
+            writePending = false
             runCatching {
-                if (snapshot.isEmpty()) {
+                if (rows.isEmpty()) {
                     target.delete()
                     return@runCatching
                 }
                 val output = target.startWrite()
                 try {
-                    output.write(snapshot.joinToString(",", "[", "]").toByteArray())
+                    val stream = output.buffered()
+                    stream.write('['.code)
+                    rows.forEachIndexed { index, row ->
+                        if (index > 0) stream.write(','.code)
+                        stream.write(row.toByteArray())
+                    }
+                    stream.write(']'.code)
+                    stream.flush()
                     target.finishWrite(output)
                 } catch (e: Exception) {
                     target.failWrite(output)
                     throw e
                 }
             }.onFailure { Log.w(TAG, "Cannot persist diagnostics", it) }
-        }
+        }, 150, TimeUnit.MILLISECONDS)
     }
 
     fun record(level: String, tag: String, msg: String, data: Map<String, Any?>? = null) {
@@ -163,11 +195,11 @@ object DiagnosticLogStore {
             msg = msg,
             data = data,
         )
-        synchronized(lock) {
+        writer.execute {
             prune()
             append(entry)
             persist()
-            _entries.value = buffer.toList()
+            publish()
         }
         val logLine = "[$tag] $msg" + if (data.isNullOrEmpty()) "" else " ${JSONObject(data)}"
         when (level) {
@@ -187,12 +219,12 @@ object DiagnosticLogStore {
         record("error", tag, msg, data)
 
     fun clear() {
-        synchronized(lock) {
+        writer.execute {
             buffer.clear()
             rows.clear()
             bytes = 2
             persist()
-            _entries.value = emptyList()
+            publish()
         }
     }
 
@@ -204,12 +236,11 @@ object DiagnosticLogStore {
     ): DiagUploadResult {
         val base = serverUrl.trim().trimEnd('/').ifBlank { "https://nio-cast.wnli.cc" }
         val endpoint = "$base/api/diagnostics/logs"
-        val snapshot = synchronized(lock) {
-            prune()
-            rows.toList()
-        }
-
         return try {
+            val snapshot = writer.submit<List<String>> {
+                prune()
+                rows.toList()
+            }.get()
             val payload = JSONObject().apply {
                 put("source", "android")
                 put("roomId", roomId)
@@ -219,7 +250,6 @@ object DiagnosticLogStore {
                     "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, SDK ${Build.VERSION.SDK_INT})",
                 )
                 put("summary", JSONObject(summary))
-                put("events", JSONArray(snapshot.joinToString(",", "[", "]")))
             }
 
             val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
@@ -227,10 +257,16 @@ object DiagnosticLogStore {
                 connectTimeout = 10_000
                 readTimeout = 15_000
                 doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Content-Type", "application/gzip")
             }
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                writer.write(payload.toString())
+            GZIPOutputStream(conn.outputStream).bufferedWriter(Charsets.UTF_8).use { out ->
+                out.write(payload.toString().dropLast(1))
+                out.write(",\"events\":[")
+                snapshot.forEachIndexed { index, row ->
+                    if (index > 0) out.write(",")
+                    out.write(row)
+                }
+                out.write("]}")
             }
 
             val code = conn.responseCode

@@ -1146,8 +1146,14 @@ function refreshLiveDiagPanel(): void {
   }
 }
 
+let logRefreshPending = false;
 webDiagLog.subscribe(() => {
-  refreshLiveDiagPanel();
+  if (logRefreshPending || document.getElementById("diag-modal")?.style.display !== "flex") return;
+  logRefreshPending = true;
+  requestAnimationFrame(() => {
+    logRefreshPending = false;
+    refreshLiveDiagPanel();
+  });
 });
 
 const mediaKeyCtrl = new SteeringWheelMediaController(() =>

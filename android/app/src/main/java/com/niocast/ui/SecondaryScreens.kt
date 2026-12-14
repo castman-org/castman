@@ -1383,11 +1383,11 @@ internal fun DiagnosticsScreen(
     }
     val logScroll = rememberScrollState()
     val recentText = remember(entries) {
-        if (entries.isEmpty()) "等待连接与 ICE 诊断事件…"
-        else entries.takeLast(80).joinToString("\n") { it.formatShort() }
+        if (entries.recent.isEmpty()) "等待连接与 ICE 诊断事件…"
+        else entries.recent.joinToString("\n") { it.formatShort() }
     }
 
-    LaunchedEffect(entries.size) {
+    LaunchedEffect(entries) {
         logScroll.scrollTo(logScroll.maxValue)
     }
 

@@ -2,11 +2,13 @@ import type { Env } from "./env.ts";
 
 export const DIAG_LOG_KEY_PREFIX = "diaglog:";
 export const DIAG_LOG_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
-export const DIAG_LOG_MAX_BYTES = 512 * 1024; // 512 KB
+export const DIAG_LOG_MAX_BYTES = 4 * 1024 * 1024;
 export const DIAG_LOG_ID_RE = /^[WA]-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/;
 
 export interface DiagnosticLogEvent {
   ts: number;
+  firstTs?: number;
+  count?: number;
   level: string;
   tag: string;
   msg: string;
@@ -36,6 +38,34 @@ function generateDiagnosticLogId(source: "web" | "android"): string {
   return `${source === "android" ? "A" : "W"}-${suffix}`;
 }
 
+function formatTime(ts: number): string {
+  return Number.isFinite(ts) && Math.abs(ts) <= 8.64e15 ? new Date(ts).toISOString() : String(ts);
+}
+
+async function readBounded(stream: ReadableStream<Uint8Array>, limit: number): Promise<Uint8Array> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > limit) {
+      void reader.cancel().catch(() => {});
+      throw new RangeError("report too large");
+    }
+    chunks.push(value);
+  }
+  if (chunks.length === 1) return chunks[0];
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const part of chunks) {
+    bytes.set(part, offset);
+    offset += part.length;
+  }
+  return bytes;
+}
+
 export function formatDiagnosticLogText(record: DiagnosticLogRecord): string {
   const lines: string[] = [
     `=== NIO Cast Diagnostic Log ${record.id} ===`,
@@ -50,9 +80,10 @@ export function formatDiagnosticLogText(record: DiagnosticLogRecord): string {
   }
   lines.push(`--- events (${record.events.length}) ---`);
   for (const ev of record.events) {
-    const iso = Number.isFinite(ev.ts) ? new Date(ev.ts).toISOString() : String(ev.ts);
+    const iso = formatTime(ev.ts);
+    const repeated = ev.count && ev.count > 1 ? ` ×${ev.count} (from ${formatTime(ev.firstTs ?? ev.ts)})` : "";
     const dataStr = ev.data !== undefined ? ` | ${JSON.stringify(ev.data)}` : "";
-    lines.push(`[${iso}] [${ev.level}] [${ev.tag}] ${ev.msg}${dataStr}`);
+    lines.push(`[${iso}] [${ev.level}] [${ev.tag}] ${ev.msg}${repeated}${dataStr}`);
   }
   if (record.rawText) {
     lines.push("--- rawText ---");
@@ -73,27 +104,23 @@ export async function handleUploadDiagnosticLog(
     );
   }
 
-  const rawBody = await request.text();
-  if (!rawBody.trim()) {
-    return Response.json(
-      { ok: false, error: "EMPTY_BODY", message: "Request body is empty" },
-      { status: 400, headers: corsHeaders },
-    );
-  }
-  if (new TextEncoder().encode(rawBody).length > DIAG_LOG_MAX_BYTES) {
-    return Response.json(
-      { ok: false, error: "PAYLOAD_TOO_LARGE", message: "Diagnostic log exceeds 512 KB limit" },
-      { status: 413, headers: corsHeaders },
-    );
-  }
-
+  const gzip = request.headers.get("content-type")?.split(";")[0].trim() === "application/gzip";
   let parsed: unknown;
+  let wire: Uint8Array;
   try {
-    parsed = JSON.parse(rawBody);
-  } catch {
+    if (!request.body) throw new Error("missing body");
+    // Allow gzip framing overhead but bound decompression independently.
+    wire = await readBounded(request.body, DIAG_LOG_MAX_BYTES + (gzip ? 8192 : 0));
+    const raw = gzip ? await readBounded(
+      new Response(wire).body!.pipeThrough(new DecompressionStream("gzip")), DIAG_LOG_MAX_BYTES,
+    ) : wire;
+    parsed = JSON.parse(new TextDecoder().decode(raw));
+  } catch (err) {
+    const tooLarge = err instanceof RangeError;
     return Response.json(
-      { ok: false, error: "INVALID_JSON", message: "Malformed JSON body" },
-      { status: 400, headers: corsHeaders },
+      tooLarge ? { ok: false, error: "PAYLOAD_TOO_LARGE", message: "Diagnostic log exceeds 4 MiB" }
+        : { ok: false, error: "INVALID_JSON", message: "Invalid diagnostic report" },
+      { status: tooLarge ? 413 : 400, headers: corsHeaders },
     );
   }
 
@@ -107,39 +134,23 @@ export async function handleUploadDiagnosticLog(
   const obj = parsed as Record<string, unknown>;
   const source: "web" | "android" = obj.source === "android" ? "android" : "web";
   const rawEvents = Array.isArray(obj.events) ? obj.events : [];
-  if (rawEvents.length > 800) {
+  if (rawEvents.length > 10_000) {
     return Response.json({ ok: false, error: "TOO_MANY_EVENTS" }, { status: 413, headers: corsHeaders });
   }
-  const events: DiagnosticLogEvent[] = rawEvents.map((item) => {
-    const rec = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
-    return {
-      ts: typeof rec.ts === "number" && Number.isFinite(rec.ts) ? rec.ts : Date.now(),
-      level: typeof rec.level === "string" ? rec.level : "info",
-      tag: typeof rec.tag === "string" ? rec.tag : "diag",
-      msg: typeof rec.msg === "string" ? rec.msg : String(item ?? ""),
-      ...(rec.data !== undefined ? { data: rec.data } : {}),
-    };
-  });
-
+  if (!Array.isArray(obj.events) || rawEvents.some(ev => !ev || typeof ev !== "object" ||
+      !Number.isFinite(ev.ts) || typeof ev.msg !== "string" || typeof ev.tag !== "string" ||
+      typeof ev.level !== "string")) {
+    return Response.json({ ok: false, error: "INVALID_EVENTS" }, { status: 400, headers: corsHeaders });
+  }
   const id = generateDiagnosticLogId(source);
   const uploadedAt = new Date().toISOString();
-  const record: DiagnosticLogRecord = {
-    id,
-    source,
-    uploadedAt,
-    ...(typeof obj.roomId === "string" && obj.roomId.trim() ? { roomId: obj.roomId.trim().slice(0, 128) } : {}),
-    ...(typeof obj.appVersion === "string" && obj.appVersion.trim() ? { appVersion: obj.appVersion.trim().slice(0, 128) } : {}),
-    ...(typeof obj.deviceInfo === "string" && obj.deviceInfo.trim() ? { deviceInfo: obj.deviceInfo.trim().slice(0, 512) } : {}),
-    ...(obj.summary && typeof obj.summary === "object" && !Array.isArray(obj.summary)
-      ? { summary: obj.summary as Record<string, unknown> }
-      : {}),
-    events,
-    ...(typeof obj.rawText === "string" && obj.rawText.trim() ? { rawText: obj.rawText.slice(0, 64_000) } : {}),
-  };
-
-  const compressed = new Response(JSON.stringify(record)).body!.pipeThrough(new CompressionStream("gzip"));
-  await env.APK_RELEASES.put(`${DIAG_LOG_KEY_PREFIX}${id}`, await new Response(compressed).arrayBuffer(), {
+  // New clients gzip once. Stamp trusted server fields in KV metadata on the same write.
+  const value = gzip ? wire : await new Response(
+    new Response(wire).body!.pipeThrough(new CompressionStream("gzip")),
+  ).arrayBuffer();
+  await env.APK_RELEASES.put(`${DIAG_LOG_KEY_PREFIX}${id}`, value, {
     expirationTtl: DIAG_LOG_TTL_SECONDS,
+    metadata: { uploadedAt, source },
   });
 
   return Response.json(
@@ -175,7 +186,7 @@ export async function handleGetDiagnosticLog(
     );
   }
 
-  const stored = await env.APK_RELEASES.get(`${DIAG_LOG_KEY_PREFIX}${id}`, "arrayBuffer");
+  const { value: stored, metadata } = await env.APK_RELEASES.getWithMetadata<{ uploadedAt: string; source: "web" | "android" }>(`${DIAG_LOG_KEY_PREFIX}${id}`, "arrayBuffer");
   if (!stored) {
     return Response.json(
       { ok: false, error: "NOT_FOUND", message: "Diagnostic log not found or expired" },
@@ -189,6 +200,11 @@ export async function handleGetDiagnosticLog(
     ? new Response(stored).body!.pipeThrough(new DecompressionStream("gzip"))
     : stored;
   const record = await new Response(body).json<DiagnosticLogRecord>();
+  if (metadata) {
+    record.id = id;
+    record.source = metadata.source;
+    record.uploadedAt = metadata.uploadedAt;
+  }
   if (format === "text" || format === "txt") {
     return new Response(formatDiagnosticLogText(record), {
       status: 200,
