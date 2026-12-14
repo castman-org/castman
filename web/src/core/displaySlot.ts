@@ -5,6 +5,7 @@ import {
   type StageId,
 } from "@niocast/shared";
 import { DisplayInputController } from "./inputController.ts";
+import { webDiagLog } from "./diagLog.ts";
 import { isCinemaApp } from "./mediaKey.ts";
 import {
   computeAlignedRequestSize,
@@ -156,7 +157,10 @@ export class DisplaySlot {
     });
 
     this.decoder = new SlotVideoDecoder(this.canvas, {
-      onFirstFrame: (w, h) => this.handleDecodedResolution(w, h),
+      onFirstFrame: (w, h) => {
+        webDiagLog.info("VIDEO", "first decoded frame", { stageId, packageName: this.packageName, w, h });
+        this.handleDecodedResolution(w, h);
+      },
       onFrameRendered: callbacks.onFrameRendered,
       onResolutionChange: (w, h) => this.handleDecodedResolution(w, h),
       onNeedKeyFrame: () => this.callbacks.onNeedKeyFrame(this),

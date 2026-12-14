@@ -392,7 +392,9 @@ export interface RoomPairingState {
 
 export type SignalingCmdType =
   | "session.negotiate"
+  | "session.negotiate_ack"
   | "session.start_request"
+  | "session.start_ack"
   | "session.wake_request"
   | "session.wake_cancel"
   | "session.end"
@@ -456,6 +458,7 @@ export const WS_CLOSE_CODE = {
   REPLACED_BY_SELF: 4003,
   ROOM_UNRECOVERABLE: 4004,
   PAIRING_REVOKED: 4005,
+  SIGNALING_REPAIR: 4006,
 } as const;
 
 export interface HealthResponse {

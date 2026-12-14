@@ -392,7 +392,18 @@ export class SignalingRoom extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, [role, peerId]);
     server.serializeAttachment(attachment);
 
-    const allSockets = this.ctx.getWebSockets();
+    // Only the admitted paired browser may refresh its peer. Keep the pairing
+    // epoch, wake request and room intact. The phone treats 4006 as retryable.
+    if (role === "web" && url.searchParams.get("repair") === "1" &&
+        pairingState.paired && browserId && browserId === pairingState.browserId) {
+      for (const phone of this.ctx.getWebSockets("phone")) {
+        if (phone.readyState === WebSocket.OPEN) {
+          phone.close(WS_CLOSE_CODE.SIGNALING_REPAIR, "signaling_repair");
+        }
+      }
+    }
+
+    const allSockets = this.ctx.getWebSockets().filter((s) => s.readyState === WebSocket.OPEN);
     const peers = allSockets
       .map((ws) => this.getAttachment(ws))
       .filter((a): a is SocketAttachment => a !== null)
@@ -410,6 +421,7 @@ export class SignalingRoom extends DurableObject<Env> {
     // Notify opposite-role peer(s)
     const oppositeRole: PeerRole = role === "web" ? "phone" : "web";
     for (const peerWs of this.ctx.getWebSockets(oppositeRole)) {
+      if (peerWs.readyState !== WebSocket.OPEN) continue;
       this.sendJson(peerWs, {
         type: "peer.online",
         role,
@@ -571,9 +583,14 @@ export class SignalingRoom extends DurableObject<Env> {
         ...msg,
         role: sender.role,
       };
-      const targets = this.ctx.getWebSockets(targetRole);
+      const targets = this.ctx.getWebSockets(targetRole).filter((s) => s.readyState === WebSocket.OPEN);
+      let delivered = false;
       for (const target of targets) {
-        this.sendJson(target, outbound);
+        if (this.sendJson(target, outbound)) delivered = true;
+      }
+      if (!delivered && msg.type === "command" && msg.cmdType === "session.negotiate") {
+        console.warn("No writable peer for session.negotiate");
+        this.sendJson(ws, { type: "error", code: "PEER_UNREACHABLE", message: "手机信令暂不可达" });
       }
     }
   }
@@ -674,11 +691,12 @@ export class SignalingRoom extends DurableObject<Env> {
     }
   }
 
-  private sendJson(ws: WebSocket, msg: SignalingMessage): void {
+  private sendJson(ws: WebSocket, msg: SignalingMessage): boolean {
     try {
       ws.send(JSON.stringify(msg));
+      return true;
     } catch {
-      // ignore send failures on closing sockets
+      return false;
     }
   }
 }

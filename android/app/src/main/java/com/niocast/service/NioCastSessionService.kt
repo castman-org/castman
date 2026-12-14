@@ -183,6 +183,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     private var activePairEpoch: Int = 0
     private val sessionGen = AtomicLong(0)
     private val castRequestGen = AtomicLong(0)
+    @Volatile private var pendingStartId: String? = null
     private val standbyGen = AtomicLong(0)
 
     @Volatile
@@ -268,10 +269,12 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     private val connectivity by lazy { getSystemService(android.net.ConnectivityManager::class.java) }
     private val defaultNetwork = object : android.net.ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: android.net.Network) {
+            DiagnosticLogStore.info("NET", "default network available")
             signaling.setOffline(false)
             networkGuard.refresh()
         }
         override fun onLost(network: android.net.Network) {
+            DiagnosticLogStore.warn("NET", "default network lost")
             signaling.setOffline(connectivity?.activeNetwork == null)
             networkGuard.refresh()
         }
@@ -279,6 +282,9 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     override fun onCreate() {
         super.onCreate()
+        DiagnosticLogStore.initialize(this)
+        DiagnosticLogStore.info("APP", "service created", mapOf("version" to BuildConfig.VERSION_NAME))
+        scope.launch { recordSystemState() }
         activeInstance = this
         privilege = PrivilegeManager(this)
         pairingStore = PairingStore(this)
@@ -310,13 +316,49 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         }
 
         scope.launch {
+            var previous: Map<String, Any?>? = null
             networkGuard.snapshot.collect { wifiSnap ->
+                val link = mapOf("connected" to wifiSnap.wifiConnected, "ip" to wifiSnap.wifiIp,
+                    "interface" to wifiSnap.interfaceName, "band" to wifiSnap.wifiBand,
+                    "vpn" to wifiSnap.vpnActive, "blocked" to wifiSnap.vpnBlocksWifiBind)
+                if (link != previous) {
+                    DiagnosticLogStore.info("NET", "wifi changed", link + ("rssi" to wifiSnap.wifiRssiDbm))
+                    previous = link
+                }
                 _state.update { it.copy(wifi = wifiSnap) }
             }
         }
     }
 
+    private fun recordSystemState() {
+        runCatching {
+            val activity = getSystemService(android.app.ActivityManager::class.java)
+            val power = getSystemService(PowerManager::class.java)
+            val memory = android.app.ActivityManager.MemoryInfo().also { activity.getMemoryInfo(it) }
+            DiagnosticLogStore.info("SYSTEM", "runtime", mapOf(
+                "sdk" to Build.VERSION.SDK_INT, "lowMemory" to memory.lowMemory,
+                "availableMiB" to (memory.availMem / 1048576), "powerSave" to power.isPowerSaveMode,
+                "idle" to power.isDeviceIdleMode, "batteryExempt" to power.isIgnoringBatteryOptimizations(packageName),
+                "thermal" to thermalStatus,
+            ))
+            if (Build.VERSION.SDK_INT >= 30) {
+                val now = System.currentTimeMillis()
+                for (exit in activity.getHistoricalProcessExitReasons(packageName, 0, 5)) {
+                    if (now - exit.timestamp !in 0L until 86_400_000L) continue
+                    DiagnosticLogStore.info("SYSTEM", "previous process exit",
+                        mapOf("timestamp" to exit.timestamp, "reason" to exit.reason, "status" to exit.status))
+                }
+            }
+        }.onFailure { DiagnosticLogStore.warn("SYSTEM", "runtime info unavailable") }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        DiagnosticLogStore.warn("SYSTEM", "trim memory", mapOf("level" to level))
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        DiagnosticLogStore.info("APP", "service command", mapOf("action" to intent?.action))
         when (intent?.action) {
             ACTION_STOP -> {
                 if (!stopping) {
@@ -448,6 +490,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     override fun onBind(intent: Intent?): IBinder = localBinder
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        DiagnosticLogStore.info("APP", "task removed")
         Log.i(TAG, "App task removed from recents; shutting down DisplayHostDaemon and stopping session")
         stopping = true
         notifyRemoteStopCasting("phone_task_removed")
@@ -465,6 +508,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     override fun onDestroy() {
+        DiagnosticLogStore.info("APP", "service destroyed")
         if (activeInstance === this) activeInstance = null
         CastNotificationListenerService.removeObserver(notificationObserver)
         runCatching { connectivity?.unregisterNetworkCallback(defaultNetwork) }
@@ -664,6 +708,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     private fun clearPendingCastRequest() {
+        pendingStartId = null
         castRequestGen.incrementAndGet()
         castRequestTimeoutJob?.cancel()
         castRequestTimeoutJob = null
@@ -672,16 +717,32 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         }
     }
 
-    private fun scheduleCastRequestTimeout(reqGen: Long) {
+    private fun scheduleCastRequestTimeout(reqGen: Long, requestId: String) {
         castRequestTimeoutJob?.cancel()
         castRequestTimeoutJob = scope.launch {
-            delay(CAST_REQUEST_TIMEOUT_MS)
+            delay(4_000)
+            if (pendingStartId == requestId && castRequestGen.get() == reqGen &&
+                !stopping && !_state.value.casting && signaling.refreshStandbySocket()
+            ) {
+                DiagnosticLogStore.warn("SIG", "no browser receipt, refreshing standby socket")
+                // A fresh socket joins the same room. Never replay across cancellation or pairing changes.
+                for (i in 1..20) {
+                    delay(250)
+                    if (pendingStartId != requestId || castRequestGen.get() != reqGen || stopping || _state.value.casting) break
+                    if (signaling.isConnected() && signaling.sendCommand(
+                            "session.start_request", JSONObject().put("source", "phone"), requestId,
+                        )) break
+                }
+            }
+            delay(CAST_REQUEST_TIMEOUT_MS - 4_000)
             if (castRequestGen.get() == reqGen &&
                 !stopping &&
                 _state.value.castRequestPending &&
                 !_state.value.casting
             ) {
                 castRequestTimeoutJob = null
+                pendingStartId = null
+                DiagnosticLogStore.warn("SIG", "browser did not initiate negotiation")
                 _state.update {
                     it.copy(
                         castRequestPending = false,
@@ -786,9 +847,12 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                             lastError = null,
                         )
                     }
+                    val requestId = java.util.UUID.randomUUID().toString()
+                    pendingStartId = requestId
                     val sent = signaling.sendCommand(
                         "session.start_request",
                         JSONObject().put("source", "phone"),
+                        requestId,
                     )
                     if (!sent) {
                         clearPendingCastRequest()
@@ -797,7 +861,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                         return@launch
                     }
                     if (castRequestGen.get() == reqGen && !stopping && !_state.value.casting) {
-                        scheduleCastRequestTimeout(reqGen)
+                        scheduleCastRequestTimeout(reqGen, requestId)
                     }
                 }
             }
@@ -1016,6 +1080,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
             thermalStatus = pm.currentThermalStatus
             val l = PowerManager.OnThermalStatusChangedListener { status ->
                 thermalStatus = status
+                DiagnosticLogStore.info("SYSTEM", "thermal status", mapOf("status" to status))
                 _state.update { it.copy(thermalStatus = status) }
             }
             pm.addThermalStatusListener(l)
@@ -1437,6 +1502,15 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     override fun onCommandMessage(cmdType: String, payload: JSONObject?, negotiationId: String?) {
+        if (cmdType == "session.start_ack" && negotiationId != null && negotiationId == pendingStartId) {
+            pendingStartId = null
+            DiagnosticLogStore.info("SIG", "browser acknowledged start request")
+            return
+        }
+        if (cmdType == "session.negotiate" && !stopping && negotiationId != null) {
+            val sent = signaling.sendCommand("session.negotiate_ack", negotiationId = negotiationId)
+            DiagnosticLogStore.info("SIG", "negotiation receipt", mapOf("negId" to negotiationId.take(8), "sent" to sent))
+        }
         handleSessionCommand(cmdType, payload, negotiationId, local = false)
     }
 
@@ -1555,10 +1629,12 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     override fun onTransportPathChanged(path: String) {
+        DiagnosticLogStore.info("NET", "transport changed", mapOf("path" to path))
         _state.update { it.copy(transportPath = path) }
     }
 
     override fun onDataPlaneFailed(reason: String) {
+        DiagnosticLogStore.error("RTC", "data channel failed", mapOf("reason" to reason))
         Log.w(TAG, "WebRTC data plane unrecoverable: $reason")
         clearPendingCastRequest()
         releaseCastResources(notifyRemote = false)
@@ -1575,6 +1651,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     override fun onNetworkMismatch(diagnosis: NetworkMismatchDiagnosis) {
+        DiagnosticLogStore.warn("NET", "network mismatch", mapOf("detail" to diagnosis.detail))
         clearPendingCastRequest()
         _state.update {
             it.copy(
@@ -1585,6 +1662,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     override fun onNegotiationFailed(reason: String) {
+        DiagnosticLogStore.error("SIG", "negotiation failed", mapOf("reason" to reason))
         clearPendingCastRequest()
         _state.update {
             it.copy(
@@ -1610,6 +1688,11 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     override fun onControlMessage(json: JSONObject) {
+        val command = json.optString("cmd")
+        if (command.startsWith("surface.")) {
+            val fields = listOf("stageId", "packageName", "width", "height", "dpi", "landscape", "enabled")
+            DiagnosticLogStore.info("SLOT", command, fields.filter { json.has(it) }.associateWith { json.opt(it) })
+        }
         when (json.optString("cmd")) {
             NcCmd.LAN_SIGNAL -> {
                 val signal = json.optJSONObject("signal") ?: return
@@ -1710,7 +1793,11 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     @Synchronized
     private fun ensureDaemonConnected(): Boolean {
         if (daemonSocket != null) return true
-        val sock = privilege.ensureDaemonAndConnect() ?: return false
+        val sock = privilege.ensureDaemonAndConnect() ?: run {
+            DiagnosticLogStore.error("DAEMON", "display service unavailable")
+            return false
+        }
+        DiagnosticLogStore.info("DAEMON", "display service connected")
         runCatching { sock.receiveBufferSize = 512 * 1024 }
         daemonSocket = sock
         scope.launch { readDaemonLoop(sock) }
@@ -1792,6 +1879,14 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                         }
                         emitMergedTelemetry(frame.payload)
                     }
+                    LoopbackStreamType.DAEMON_DIAGNOSTIC -> {
+                        runCatching {
+                            val event = JSONObject(String(frame.payload, Charsets.UTF_8))
+                            DiagnosticLogStore.info("DISPLAY", event.getString("message"), mapOf(
+                                "stageId" to event.optString("stageId"), "packageName" to event.optString("packageName"),
+                            ))
+                        }
+                    }
                 }
             }
         } catch (t: Throwable) {
@@ -1802,6 +1897,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
             val unexpected = !stopping && webrtc.isDataPlaneActive()
             val wasCurrent = closeDaemonSocket(sock)
             if (wasCurrent && unexpected) {
+                DiagnosticLogStore.error("DAEMON", "unexpected disconnect", mapOf("reason" to disconnectError))
                 clearPendingCastRequest()
                 val detail = disconnectError?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
                 _state.update {

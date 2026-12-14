@@ -68,7 +68,8 @@ test("signaling reconnect requires a fresh phone response, old socket cannot ren
     sent: SignalingMessage[] = [];
     onmessage!: (event: { data: string }) => void;
     onclose!: (event: { code: number; reason: string }) => void;
-    constructor() { sockets.push(this); }
+    url: string;
+    constructor(url: string) { this.url = url; sockets.push(this); }
     send(data: string) { this.sent.push(JSON.parse(data)); }
     close() {}
   }
@@ -104,6 +105,18 @@ test("signaling reconnect requires a fresh phone response, old socket cannot ren
   sockets[1].onmessage(message({ type: "pong" }));
   assert.deepEqual(states, ["checking", "online", "offline", "checking"]);
   sockets[1].onmessage(message(ready));
+  assert.equal(states.at(-1), "online");
+  assert.equal(client.repairSession("test"), true);
+  assert.equal(states.at(-1), "offline");
+  const url = new URL(sockets[2].url);
+  assert.equal(url.pathname, "/ws/room/test");
+  assert.equal(url.searchParams.get("repair"), "1");
+  assert.equal(url.searchParams.has("takeover"), false);
+  assert.equal(client.repairSession("duplicate"), false);
+  sockets[1].onmessage(message(ready));
+  assert.equal(states.at(-1), "offline");
+  sockets[2].onmessage(message(joined));
+  sockets[2].onmessage(message(ready));
   assert.equal(states.at(-1), "online");
   client.disconnect();
   assert.equal(states.at(-1), "offline");

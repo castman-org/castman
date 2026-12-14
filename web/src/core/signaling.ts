@@ -12,6 +12,7 @@ import {
   type RoomHealthProbeStatus,
 } from "./roomPolicy.ts";
 import { PhonePresence, type PhonePresenceState } from "./phonePresence.ts";
+import { webDiagLog } from "./diagLog.ts";
 
 export type { HealthResponse };
 
@@ -319,6 +320,7 @@ export class SignalingClient {
   private connectTimeoutTimer: number | null = null;
   private reconnectTimer: number | null = null;
   private reconnectAttempt = 0;
+  private lastRepairAt = -Infinity;
   private consecutiveFailedOpens = 0;
   private roomId = "";
   private deviceName = "Web";
@@ -365,6 +367,7 @@ export class SignalingClient {
   ): void {
     this.disconnect();
     this.roomId = roomId;
+    this.lastRepairAt = -Infinity;
     this.deviceName = deviceName;
     this.passcode = passcode;
     this.browserId = identity?.browserId?.trim() ?? "";
@@ -442,7 +445,20 @@ export class SignalingClient {
     return this.roomId;
   }
 
-  private openSocket(takeover: boolean): void {
+  repairSession(reason: string): boolean {
+    if (!this.isActive() || !this.isConnected() || this.lanActive) return false;
+    const now = performance.now();
+    if (now - this.lastRepairAt < 45_000) return false;
+    this.lastRepairAt = now;
+    webDiagLog.warn("SIG", "rejoining paired room", { reason });
+    const old = this.ws;
+    this.stopTimers();
+    this.openSocket(false, true);
+    old?.close(1000, "signaling_repair");
+    return true;
+  }
+
+  private openSocket(takeover: boolean, repair = false): void {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const params = new URLSearchParams({
       role: "web",
@@ -453,6 +469,7 @@ export class SignalingClient {
     if (this.browserLabel) params.set("browserLabel", this.browserLabel);
     if (this.passcode) params.set("passcode", this.passcode);
     if (takeover) params.set("takeover", "1");
+    if (repair) params.set("repair", "1");
 
     const wsUrl = `${proto}//${location.host}/ws/room/${encodeURIComponent(
       this.roomId,
@@ -478,6 +495,7 @@ export class SignalingClient {
       if (this.ws !== ws) return;
       this.clearConnectTimeout();
       openedBeforeClose = true;
+      webDiagLog.info("SIG", "socket open", { repair });
       this.reconnectAttempt = 0;
       this.consecutiveFailedOpens = 0;
       this.startHeartbeat();
@@ -499,6 +517,7 @@ export class SignalingClient {
 
     ws.onclose = (ev) => {
       if (this.ws !== ws) return;
+      webDiagLog.warn("SIG", "socket closed", { code: ev.code });
       this.ws = null;
       this.stopTimers();
       this.resetPhone();
@@ -548,12 +567,14 @@ export class SignalingClient {
     }
     if (this.isConnected() && !document.hidden) {
       const { probe, delayMs } = this.phone.poll(performance.now(), this.lanActive);
+      if (this.phone.state === "unresponsive" && this.repairSession("probe timeout")) return;
       if (probe) {
         this.send({ type: "command", cmdType: "device.probe", payload: { action: "query" } });
       }
       if (delayMs !== null) this.phoneTimer = window.setTimeout(this.pollPhone, delayMs);
     }
     if (this.reportedPresence !== this.phone.state) {
+      webDiagLog.info("SIG", "phone presence", { state: this.phone.state });
       this.reportedPresence = this.phone.state;
       this.events.onPhonePresence?.(this.phone.state);
     }

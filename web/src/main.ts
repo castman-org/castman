@@ -298,6 +298,21 @@ let lastKnownPhoneVersion: {
   appVersionCode?: number;
 } | null = null;
 let allApps: AppEntry[] = [];
+webDiagLog.info("APP", "page loaded", { ...getWebBuildInfo(), online: navigator.onLine });
+window.setInterval(() => webDiagLog.prune(), 60_000);
+for (const event of ["online", "offline", "pagehide", "pageshow"] as const) {
+  window.addEventListener(event, () => webDiagLog.info("APP", event));
+}
+document.addEventListener("visibilitychange", () => webDiagLog.info("APP", document.visibilityState));
+window.addEventListener("error", (event) => {
+  webDiagLog.error("APP", "uncaught error", {
+    kind: event.error?.name, line: event.lineno, column: event.colno,
+    file: event.filename?.split(/[?#]/)[0].split("/").pop(),
+  });
+});
+window.addEventListener("unhandledrejection", (event) => {
+  webDiagLog.error("APP", "unhandled rejection", { kind: event.reason?.name ?? typeof event.reason });
+});
 function isPortraitOnly(pkg: string): boolean {
   return allApps.some((app) => app.packageName === pkg && app.portraitOnly === true);
 }
@@ -480,6 +495,7 @@ function showConnectionProgress(title: string, desc: string): void {
 }
 
 function showConnectionError(err: ConnectionErrorState): void {
+  if (activeConnectionError !== err) webDiagLog.warn("APP", "connection error", { kind: err.kind, title: err.title });
   activeConnectionError = err;
   isNegotiatingConnection = false;
   if (skipPendingPermission) {
@@ -759,6 +775,7 @@ function setImmersiveMode(
     hideDockScreenPopover();
   }
   immersiveMode = next;
+  webDiagLog.info("APP", "immersive", { enabled: next, slots: active.length });
   document.documentElement.setAttribute("data-immersive", next ? "true" : "false");
   immersiveExitZone.style.display = next ? "flex" : "none";
   if (syncBrowserFs) {
@@ -1026,7 +1043,7 @@ const webrtc = new WebRtcManager(signaling, {
   onConnectRetry: ({ attempt, maxAttempts, reason }) => {
     if (!isInActiveCast()) {
       const hint =
-        reason === "ice_reroll"
+        reason === "signaling" ? "正在恢复原配对的信令连接" : reason === "ice_reroll"
           ? "正在切换直连候选重协商"
           : "正在尝试建立热点 LAN 直连";
       showConnectionProgress(
@@ -1037,6 +1054,7 @@ const webrtc = new WebRtcManager(signaling, {
   },
   canRenegotiateViaSignaling: () => signaling.isConnected() && phoneOnline,
   onChannelsReady: () => {
+    webDiagLog.info("APP", "cast ready");
     touchTelemetryAt = -Infinity;
     const wasAlreadyInCastView = castView.style.display !== "none";
     clearConnectionUiState();
@@ -1243,7 +1261,13 @@ function initDisplaySlots(): void {
     (stageId, idx) =>
       new DisplaySlot(idx, stageId, {
         isPortraitOnly,
-        sendControl: (m) => webrtc.sendControl(m),
+        sendControl: (m) => {
+          const sent = webrtc.sendControl(m);
+          if (m.cmd.startsWith("surface.")) {
+            webDiagLog.info("SLOT", m.cmd, { stageId, packageName: slots[idx]?.packageName, sent });
+          }
+          return sent;
+        },
         onFrameRendered: () => {
           webrtc.onVideoFrameRendered();
           if (hasPresentedWindow || !slots[idx]?.isPlaying || !isInActiveCast()) return;
@@ -1380,6 +1404,7 @@ function initDisplaySlots(): void {
           }
         },
         onDecoderError: (slot, err) => {
+          webDiagLog.warn("VIDEO", "decoder recovery", { stageId: slot.stageId, error: String(err).slice(0, 300) });
           const now = Date.now();
           if (now - lastDecoderErrorToastAt > 5_000) {
             lastDecoderErrorToastAt = now;
@@ -2176,6 +2201,7 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
     case "peer.offline": {
       if (msg.role === "phone") {
         updatePairingUiVisibility();
+        if (webrtc.isWaitingForOffer()) break;
         if (
           shouldIgnoreSignalingPeerOffline({
             inCastView: castView.style.display !== "none",
@@ -2213,6 +2239,10 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
       break;
     }
     case "command": {
+      if (msg.cmdType === "session.negotiate_ack" && msg.role === "phone") {
+        webrtc.acknowledgeNegotiation(msg.negotiationId);
+        break;
+      }
       if (msg.cmdType === "device.readiness" && msg.payload) {
         if (!phoneOnline || msg.role !== "phone") break;
         const firstReadiness = phoneReadiness === null;
@@ -2244,6 +2274,11 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
           }
         }
       } else if (msg.cmdType === "session.start_request") {
+        if (msg.role !== "phone") break;
+        if (msg.negotiationId) {
+          signaling.send({ type: "command", cmdType: "session.start_ack", negotiationId: msg.negotiationId });
+        }
+        webDiagLog.info("SIG", "phone requested cast");
         if (!isInActiveCast() && !isNegotiatingConnection && !skipPendingPermission && phoneOnline) {
           showToast("手机端已发起一键投屏，正在建立热点直连…", "info");
           startCastFlowTrigger?.();
@@ -2276,6 +2311,10 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
       break;
     }
     case "error": {
+      if (msg.code === "PEER_UNREACHABLE") {
+        webDiagLog.warn("SIG", msg.code);
+        break;
+      }
       if (!isInActiveCast() && isFatalRoomErrorCode(msg.code)) {
         void handleUnrecoverableRoomError(
           msg.message || `房间发生不可恢复错误 (${msg.code})`,
@@ -2946,6 +2985,7 @@ function connectToRoom(roomId: string, takeover: boolean): boolean {
   saveStoredRoomId(clean);
   occupiedMode = null;
   if (switchedRoom) {
+    if (webrtc.isWaitingForOffer()) webrtc.close();
     lastKnownPhoneVersion = null;
     roomPairingState = null;
     updatePhoneStatusCard();
@@ -3951,6 +3991,7 @@ function bindUI(): void {
   btnDiagReinitRoom.addEventListener("click", reinitRoomChannel);
 
   async function startCastFlow(options?: { forceUnmask?: boolean }): Promise<void> {
+    webDiagLog.info("APP", "start cast", { phoneOnline, phoneCheck, signaling: signaling.isConnected() });
     if (skipPendingPermission) {
       skipPendingPermission();
       return;
@@ -4041,6 +4082,7 @@ function bindUI(): void {
   });
 
   btnRetryConnect.addEventListener("click", () => {
+    webDiagLog.info("APP", "manual retry");
     diagMismatchAlert.style.display = "none";
     if (activeConnectionError?.kind === "signaling" || !signaling.isConnected()) {
       clearConnectionUiState();
@@ -4064,6 +4106,7 @@ function bindUI(): void {
   });
 
   btnResetConnection.addEventListener("click", () => {
+    webDiagLog.info("APP", "manual reset");
     if (skipPendingPermission) {
       skipPendingPermission();
       skipPendingPermission = undefined;

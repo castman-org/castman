@@ -254,6 +254,7 @@ internal class DaemonOutboundScheduler(
             val isUrgentSingle = frame.streamType == LoopbackStreamType.AUDIO_OPUS && audioQueue.isEmpty()
             val flushAfter = !hasAnyLocked() || isUrgentSingle ||
                 frame.streamType == LoopbackStreamType.CONTROL_JSON ||
+                frame.streamType == LoopbackStreamType.DAEMON_DIAGNOSTIC ||
                 frame.streamType == LoopbackStreamType.DAEMON_TELEMETRY
             return DequeuedBatchItem(frame, flushAfter)
         }
@@ -957,6 +958,13 @@ object DisplayHostDaemon {
             initialBitrateBps = bitrateBps,
             initialMaxFps = maxFps,
             initialLargeScreen = largeScreen,
+            onDiagnostic = { message ->
+                val event = JSONObject().put("stageId", stageId).put("packageName", pkg)
+                    .put("message", message.take(400))
+                scheduler.enqueueControlOrTelemetry(
+                    LoopbackStreamType.DAEMON_DIAGNOSTIC, event.toString().toByteArray(),
+                )
+            },
             onEncodedFrame = { slot, h264, ptsUs, flags ->
                 scheduler.enqueueVideo(slot, h264, ptsUs, flags)
             },

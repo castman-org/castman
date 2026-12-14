@@ -307,6 +307,25 @@ export class WebRtcManager {
   private fastRerollAttempts = 0;
   private initialConnectRetryTimer: number | null = null;
   private initialConnectRetryAttempts = 0;
+  private receiptTimer: number | null = null;
+  private receivedAck = false;
+
+  acknowledgeNegotiation(id?: string): void {
+    if (!id || this.negotiation?.id !== id || this.receivedAck) return;
+    this.receivedAck = true;
+    this.clearReceiptTimer();
+    webDiagLog.info("SIG", "phone acknowledged negotiation", { negId: id.slice(0, 8) });
+  }
+
+  private clearReceiptTimer(): void {
+    if (this.receiptTimer !== null) clearTimeout(this.receiptTimer);
+    this.receiptTimer = null;
+  }
+
+  isWaitingForOffer(): boolean {
+    return !this.hasEverConnected && (this.initialConnectRetryTimer !== null ||
+      (this.negotiation !== null && !this.negotiation.offerReceived));
+  }
 
   // Transport & recovery state
   private activeTransportPath: TransportPath = "unknown";
@@ -433,6 +452,7 @@ export class WebRtcManager {
     this.answerSent = false;
     const negotiation = { id: crypto.randomUUID(), offerReceived: false, numbered: false };
     this.negotiation = negotiation;
+    this.receivedAck = false;
     webDiagLog.info("RTC", "requestNegotiation", {
       negId: negotiation.id.slice(0, 8),
       iceRestart,
@@ -448,8 +468,7 @@ export class WebRtcManager {
       negotiationId: negotiation.id,
       payload: { iceRestart: reuse },
     })) {
-      this.triggerFatalDisconnect("协商请求发送失败，请等待信令重连后重试");
-      return false;
+      return this.retryMissingOffer("协商请求发送失败");
     }
     if (this.lanAttempt) {
       // An open SCTP channel may already be unreachable. Rebuild via cloud with a fresh ID.
@@ -459,6 +478,31 @@ export class WebRtcManager {
       }, 2500);
     }
     this.armConnectWatchdog();
+    if (!reuse && !this.hasEverConnected) {
+      this.receiptTimer = window.setTimeout(() => {
+        this.receiptTimer = null;
+        if (this.negotiation === negotiation && !negotiation.offerReceived && !this.receivedAck) {
+          this.retryMissingOffer("未收到手机的投屏请求回执");
+        }
+      }, 4000);
+    }
+    return true;
+  }
+
+  private retryMissingOffer(detail: string): boolean {
+    const decision = evaluateInitialConnectFailure({
+      canRenegotiate: this.callbacks.canRenegotiateViaSignaling() || this.signaling.isActive(),
+      initialRetryAttempts: this.initialConnectRetryAttempts,
+      fastRerollAttempts: this.fastRerollAttempts,
+      fallbackDetail: detail,
+    });
+    webDiagLog.warn("SIG", detail, { attempt: this.initialConnectRetryAttempts, ack: this.receivedAck });
+    if (decision.kind !== "retry" || this.hasEverConnected) {
+      this.triggerFatalDisconnect(detail);
+      return false;
+    }
+    this.scheduleInitialConnectRetry({ ...decision, reason: "signaling" });
+    if (!this.receivedAck || decision.attempt > 1) this.signaling.repairSession("missing negotiation response");
     return true;
   }
 
@@ -499,19 +543,7 @@ export class WebRtcManager {
       if (this.isClosing || (this.answerSent && this.isTransportHealthy())) return;
       void this.captureIceStatsSnapshot("connect_watchdog_10s");
       if (!this.negotiation?.offerReceived) {
-        webDiagLog.error("RTC", "watchdog: no offer received in 10s");
-        const detail = "手机尚未发出连接邀请。请查看手机端投屏服务状态并确认已激活。";
-        const decision = evaluateInitialConnectFailure({
-          canRenegotiate: this.callbacks.canRenegotiateViaSignaling(),
-          initialRetryAttempts: this.initialConnectRetryAttempts,
-          fastRerollAttempts: this.fastRerollAttempts,
-          fallbackDetail: detail,
-        });
-        if (decision.kind === "retry") {
-          this.scheduleInitialConnectRetry(decision);
-        } else {
-          this.triggerFatalDisconnect(detail);
-        }
+        this.retryMissingOffer("手机尚未发出连接邀请，请检查手机端投屏服务状态");
         return;
       }
       if (this.isIceConnected()) {
@@ -558,6 +590,7 @@ export class WebRtcManager {
       const attempt = this.negotiation!;
       if (attempt.offerReceived) return;
       attempt.offerReceived = true;
+      this.clearReceiptTimer();
       const embeddedCands = msg.sdp.split("\n").filter((l) => /^a=candidate:/i.test(l)).length;
       webDiagLog.info("RTC", "offer received", {
         negId: attempt.id.slice(0, 8),
@@ -920,6 +953,7 @@ export class WebRtcManager {
   }
 
   clearConnectWatchdog(): void {
+    this.clearReceiptTimer();
     if (this.connectWatchdogTimer !== null) {
       clearTimeout(this.connectWatchdogTimer);
       this.connectWatchdogTimer = null;
@@ -1142,15 +1176,21 @@ export class WebRtcManager {
       maxAttempts: decision.maxAttempts,
       reason: decision.reason,
     });
-    this.initialConnectRetryTimer = window.setTimeout(() => {
+    const deadline = performance.now() + 40_000;
+    const retry = () => {
       this.initialConnectRetryTimer = null;
       if (this.isClosing || this.hasEverConnected || this.isTransportHealthy()) return;
       if (!this.callbacks.canRenegotiateViaSignaling()) {
+        if (decision.reason === "signaling" && this.signaling.isActive() && performance.now() < deadline) {
+          this.initialConnectRetryTimer = window.setTimeout(retry, 500);
+          return;
+        }
         this.triggerFatalDisconnect("信令通道或手机端不可用，已停止自动重连，请检查后手动重试");
         return;
       }
       this.requestNegotiation(false, true);
-    }, decision.delayMs);
+    };
+    this.initialConnectRetryTimer = window.setTimeout(retry, decision.delayMs);
   }
 
   private triggerFatalDisconnect(reason: string): void {
@@ -1775,11 +1815,13 @@ export class WebRtcManager {
 
   private checkChannelsReady(): void {
     if (!this.answerSent || !this.isTransportHealthy()) return;
-    webDiagLog.info("RTC", "channels ready (connected)", {
-      conn: this.pc?.connectionState,
-      ice: this.pc?.iceConnectionState,
-    });
-    void this.captureIceStatsSnapshot("connected");
+    if (!this.channelsReadyEmitted) {
+      webDiagLog.info("RTC", "channels ready (connected)", {
+        conn: this.pc?.connectionState,
+        ice: this.pc?.iceConnectionState,
+      });
+      void this.captureIceStatsSnapshot("connected");
+    }
     this.hasEverConnected = true;
     this.rebuildAttempts = 0;
     this.fastRerollAttempts = 0;

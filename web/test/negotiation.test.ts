@@ -24,6 +24,8 @@ function setup(t: TestContext) {
   let id = 0;
   let channelsReady = 0;
   let failAnswer = false;
+  let repairs = 0;
+  let online = true;
   let mockStats: Map<string, Record<string, unknown>> = new Map();
   const peers: Peer[] = [];
 
@@ -65,6 +67,8 @@ function setup(t: TestContext) {
   }
   t.mock.method(globalThis, "clearTimeout", (timer: number) => timers.delete(timer));
   const manager = new WebRtcManager({
+    repairSession() { repairs++; return true; },
+    isActive() { return true; },
     send(message: SignalingMessage) {
       sent.push(message);
       return !(failAnswer && message.type === "answer");
@@ -72,12 +76,12 @@ function setup(t: TestContext) {
     isConnected() {
       return true;
     },
-  } as SignalingClient, {
+  } as Partial<SignalingClient> as SignalingClient, {
     onConnectionStateChange() {},
     onFatalDisconnect: (reason) => failures.push(reason),
     onNetworkMismatch: (payload) => mismatches.push(payload),
     onConnectRetry: (info) => retries.push(info),
-    canRenegotiateViaSignaling: () => true,
+    canRenegotiateViaSignaling: () => online,
     onChannelsReady: () => { channelsReady++; },
     getActiveSlotSnapshots: () => [],
   } as Partial<WebRtcCallbacks> as WebRtcCallbacks);
@@ -85,6 +89,8 @@ function setup(t: TestContext) {
 
   return {
     manager,
+    repairs: () => repairs,
+    setOnline: (value: boolean) => { online = value; },
     peers,
     sent,
     timers,
@@ -267,7 +273,34 @@ test("non-retryable remote network.mismatch stops immediately with zero retries 
   assert.equal(h.timers.size, 0);
 });
 
-test("connect watchdog retries once when no offer arrives then stops cleanly with zero timers", async (t) => {
+test("lost negotiation receipt waits for presence, ignores stale receipts and retries with a fresh id", (t) => {
+  const h = setup(t);
+  const run = (delay: number) => {
+    const timer = [...h.timers].find(([, entry]) => entry.delay === delay);
+    assert.ok(timer);
+    h.timers.delete(timer[0]);
+    timer[1].callback();
+  };
+  const first = h.start();
+  h.manager.acknowledgeNegotiation("other-attempt");
+  h.setOnline(false);
+  run(4000);
+  assert.equal(h.repairs(), 1);
+  run(1200);
+  assert.equal(h.sent.length, 1);
+  h.setOnline(true);
+  run(500);
+  const second = h.sent.at(-1);
+  assert.ok(second?.type === "command" && second.negotiationId !== first);
+  h.manager.acknowledgeNegotiation(first);
+  assert.ok([...h.timers.values()].some(e => e.delay === 4000));
+  h.manager.acknowledgeNegotiation(second.negotiationId);
+  assert.deepEqual([...h.timers.values()].map(e => e.delay), [10000]);
+  h.manager.close();
+  assert.equal(h.timers.size, 0);
+});
+
+test("connect watchdog retries when no offer arrives then stops cleanly with zero timers", async (t) => {
   const h = setup(t);
   h.start();
 

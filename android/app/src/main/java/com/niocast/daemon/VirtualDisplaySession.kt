@@ -49,6 +49,7 @@ class VirtualDisplaySession(
     private val initialBitrateBps: Int,
     initialMaxFps: Int = DEFAULT_MAX_FPS,
     initialLargeScreen: Boolean = false,
+    private val onDiagnostic: (String) -> Unit,
     private val onEncodedFrame: (slotIndex: Int, h264: ByteArray, ptsUs: Long, flags: Int) -> Unit,
 ) {
     private val running = AtomicBoolean(false)
@@ -113,6 +114,7 @@ class VirtualDisplaySession(
         lastFpsReconfigMs = SystemClock.elapsedRealtime()
 
         val (mc, surface) = createAndStartEncoder(alignedW, alignedH)
+        onDiagnostic("encoder ${mc.name} ${alignedW}x${alignedH} @ ${targetMaxFps}fps")
         Log.i(
             TAG,
             "Encoder started [$stageId] ${alignedW}x${alignedH} @ ${targetMaxFps}fps ${currentBitrateBps / 1000}kbps pkg=$packageName",
@@ -155,9 +157,11 @@ class VirtualDisplaySession(
                 alignedH,
                 logicalDpi,
                 surface,
+                onDiagnostic,
             )
             virtualDisplay = vd
             displayId = vd?.display?.displayId ?: 0
+            onDiagnostic(if (displayId > 0) "virtual display $displayId" else "virtual display creation failed")
             if (displayId > 0) {
                 lastLogicalDensityDpi = logicalDpi
                 HiddenApi.launchAppOnDisplay(
@@ -166,6 +170,7 @@ class VirtualDisplaySession(
                     logicalWidth = logicalW,
                     logicalHeight = logicalH,
                     logicalDpi = logicalDpi,
+                    onDiagnostic = onDiagnostic,
                     onLogicalMetricsFailed = {
                         runCatching { vd?.resize(alignedW, alignedH, dpi) }
                     },
@@ -724,6 +729,7 @@ class VirtualDisplaySession(
             mc.start()
             return Pair(mc, surface)
         } catch (stage1Err: Throwable) {
+            onDiagnostic("AVC fallback: ${stage1Err.javaClass.simpleName}")
             Log.w(
                 TAG,
                 "[$stageId] Optimal AVC configure failed (${chosenName ?: "default"}): ${stage1Err.message}; retrying minimal safe format",
@@ -808,7 +814,7 @@ class VirtualDisplaySession(
                         }
 
                         if (!isConfig) {
-                            codecFramesSinceStart.incrementAndGet()
+                            if (codecFramesSinceStart.incrementAndGet() == 1L) onDiagnostic("first encoded frame")
                             encodedFramesCounter.incrementAndGet()
                         }
                         encodedBytesCounter.addAndGet(payload.size.toLong())
@@ -822,6 +828,7 @@ class VirtualDisplaySession(
             } catch (t: Throwable) {
                 if (running.get() && loopFlag.get()) {
                     Log.e(TAG, "[VirtualDisplaySession:$stageId] drain error: ${t.message}")
+                    onDiagnostic("encoder drain failed: ${t.javaClass.simpleName}")
                 }
                 break
             }

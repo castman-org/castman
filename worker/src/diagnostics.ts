@@ -80,7 +80,7 @@ export async function handleUploadDiagnosticLog(
       { status: 400, headers: corsHeaders },
     );
   }
-  if (rawBody.length > DIAG_LOG_MAX_BYTES) {
+  if (new TextEncoder().encode(rawBody).length > DIAG_LOG_MAX_BYTES) {
     return Response.json(
       { ok: false, error: "PAYLOAD_TOO_LARGE", message: "Diagnostic log exceeds 512 KB limit" },
       { status: 413, headers: corsHeaders },
@@ -107,13 +107,16 @@ export async function handleUploadDiagnosticLog(
   const obj = parsed as Record<string, unknown>;
   const source: "web" | "android" = obj.source === "android" ? "android" : "web";
   const rawEvents = Array.isArray(obj.events) ? obj.events : [];
-  const events: DiagnosticLogEvent[] = rawEvents.slice(-800).map((item) => {
+  if (rawEvents.length > 800) {
+    return Response.json({ ok: false, error: "TOO_MANY_EVENTS" }, { status: 413, headers: corsHeaders });
+  }
+  const events: DiagnosticLogEvent[] = rawEvents.map((item) => {
     const rec = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
     return {
       ts: typeof rec.ts === "number" && Number.isFinite(rec.ts) ? rec.ts : Date.now(),
-      level: typeof rec.level === "string" ? rec.level.slice(0, 16) : "info",
-      tag: typeof rec.tag === "string" ? rec.tag.slice(0, 32) : "diag",
-      msg: typeof rec.msg === "string" ? rec.msg.slice(0, 2000) : String(item ?? ""),
+      level: typeof rec.level === "string" ? rec.level : "info",
+      tag: typeof rec.tag === "string" ? rec.tag : "diag",
+      msg: typeof rec.msg === "string" ? rec.msg : String(item ?? ""),
       ...(rec.data !== undefined ? { data: rec.data } : {}),
     };
   });
@@ -134,7 +137,8 @@ export async function handleUploadDiagnosticLog(
     ...(typeof obj.rawText === "string" && obj.rawText.trim() ? { rawText: obj.rawText.slice(0, 64_000) } : {}),
   };
 
-  await env.APK_RELEASES.put(`${DIAG_LOG_KEY_PREFIX}${id}`, JSON.stringify(record), {
+  const compressed = new Response(JSON.stringify(record)).body!.pipeThrough(new CompressionStream("gzip"));
+  await env.APK_RELEASES.put(`${DIAG_LOG_KEY_PREFIX}${id}`, await new Response(compressed).arrayBuffer(), {
     expirationTtl: DIAG_LOG_TTL_SECONDS,
   });
 
@@ -171,14 +175,20 @@ export async function handleGetDiagnosticLog(
     );
   }
 
-  const record = await env.APK_RELEASES.get<DiagnosticLogRecord>(`${DIAG_LOG_KEY_PREFIX}${id}`, "json");
-  if (!record) {
+  const stored = await env.APK_RELEASES.get(`${DIAG_LOG_KEY_PREFIX}${id}`, "arrayBuffer");
+  if (!stored) {
     return Response.json(
       { ok: false, error: "NOT_FOUND", message: "Diagnostic log not found or expired" },
       { status: 404, headers: corsHeaders },
     );
   }
 
+  // Existing IDs point to uncompressed JSON until their seven-day TTL expires.
+  const bytes = new Uint8Array(stored);
+  const body = bytes[0] === 0x1f && bytes[1] === 0x8b
+    ? new Response(stored).body!.pipeThrough(new DecompressionStream("gzip"))
+    : stored;
+  const record = await new Response(body).json<DiagnosticLogRecord>();
   if (format === "text" || format === "txt") {
     return new Response(formatDiagnosticLogText(record), {
       status: 200,

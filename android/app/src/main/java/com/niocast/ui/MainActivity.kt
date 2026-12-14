@@ -74,6 +74,7 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.niocast.BuildConfig
 import com.niocast.network.HotspotNetworkGuard
+import com.niocast.network.DiagnosticLogStore
 import com.niocast.network.HotspotWifiSnapshot
 import com.niocast.privilege.ActivationMethod
 import com.niocast.privilege.ActivationSnapshot
@@ -115,6 +116,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        DiagnosticLogStore.initialize(this)
         // Bind to NioCastSessionService so onTaskRemoved() fires and kills DisplayHostDaemon
         // even when the user swipes the app away from Recents without actively casting.
         taskWatcherBound = runCatching {
@@ -129,6 +131,16 @@ class MainActivity : ComponentActivity() {
                 CastCockpitApp(lifecycleOwner = this@MainActivity)
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        DiagnosticLogStore.info("APP", "foreground")
+    }
+
+    override fun onStop() {
+        DiagnosticLogStore.info("APP", "background")
+        super.onStop()
     }
 
     override fun onDestroy() {

@@ -749,12 +749,14 @@ class WebRtcCastManager(
             videoChannels[0]?.state() != DataChannel.State.OPEN ||
             currentDisplayState() != "CONNECTED"
         ) return false
-        if (!hasEverConnected) sendControlJson(JSONObject().put("cmd", NcCmd.LAN_SIGNAL))
+        if (!hasEverConnected) {
+            sendControlJson(JSONObject().put("cmd", NcCmd.LAN_SIGNAL))
+            DiagnosticLogStore.info("RTC", "channels ready (CONNECTED)")
+            captureIceStatsSnapshot("connected")
+        }
         hasEverConnected = true
         cancelLanConnectWatchdog()
         cancelFailureWatchdog()
-        DiagnosticLogStore.info("RTC", "channels ready (CONNECTED)")
-        captureIceStatsSnapshot("connected")
         listener.onConnectionState("CONNECTED")
         return true
     }

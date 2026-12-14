@@ -127,6 +127,15 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
 
     fun isConnected(): Boolean = connected
 
+    @Synchronized
+    fun refreshStandbySocket(): Boolean {
+        if (!shouldReconnect || offline || lanActive || !connected) return false
+        val old = webSocket
+        openWebSocket()
+        old?.close(1000, "standby_repair")
+        return true
+    }
+
     fun getCurrentRoomId(): String = currentRoomId
 
     fun getCurrentPairEpoch(): Int = currentPairEpoch
@@ -320,6 +329,11 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
                     }
                 } catch (_: Throwable) {
                 }
+            }
+
+            override fun onClosing(ws: WebSocket, code: Int, reason: String) {
+                // Complete the close handshake so onClosed can schedule a fresh socket.
+                ws.close(1000, null)
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {

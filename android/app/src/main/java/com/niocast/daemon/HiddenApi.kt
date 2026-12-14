@@ -315,6 +315,7 @@ object HiddenApi {
         height: Int,
         dpi: Int,
         surface: Surface,
+        onDiagnostic: (String) -> Unit,
     ): VirtualDisplay? {
         val vd = createVirtualDisplayWithConfig(
             name = name,
@@ -324,6 +325,7 @@ object HiddenApi {
             surface = surface,
             ownContentOnly = true,
             showSystemDecorations = false,
+            onDiagnostic = onDiagnostic,
         )
         if (vd != null) return vd
 
@@ -335,6 +337,7 @@ object HiddenApi {
             dm?.createVirtualDisplay(name, width, height, dpi, surface, flags)
         } catch (t: Throwable) {
             Log.e(TAG, "createIndependentVirtualDisplay failed: ${t.cause?.message ?: t.message}")
+            onDiagnostic("legacy display failed: ${t.cause?.message ?: t.message}")
             null
         }
     }
@@ -379,6 +382,7 @@ object HiddenApi {
         surface: Surface,
         ownContentOnly: Boolean,
         showSystemDecorations: Boolean = !ownContentOnly,
+        onDiagnostic: (String) -> Unit = {},
     ): VirtualDisplay? {
         if (Build.VERSION.SDK_INT < 30) return null
         return try {
@@ -390,14 +394,17 @@ object HiddenApi {
             val builder = VirtualDisplayConfig.Builder(name, width, height, dpi)
                 .setSurface(surface)
                 .setFlags(flags)
-            createVirtualDisplayWithPreparedConfig(builder.build())
+            createVirtualDisplayWithPreparedConfig(builder.build(), onDiagnostic)
         } catch (t: Throwable) {
             Log.w(TAG, "createVirtualDisplayWithConfig failed: ${t.cause?.message ?: t.message}")
+            onDiagnostic("display configuration failed: ${t.cause?.message ?: t.message}")
             null
         }
     }
 
-    private fun createVirtualDisplayWithPreparedConfig(config: VirtualDisplayConfig): VirtualDisplay? {
+    private fun createVirtualDisplayWithPreparedConfig(
+        config: VirtualDisplayConfig, onDiagnostic: (String) -> Unit = {},
+    ): VirtualDisplay? {
         if (Build.VERSION.SDK_INT < 30) return null
         return try {
             val dmgClass = Class.forName("android.hardware.display.DisplayManagerGlobal")
@@ -425,6 +432,7 @@ object HiddenApi {
             null
         } catch (t: Throwable) {
             Log.w(TAG, "createVirtualDisplayWithPreparedConfig failed: ${t.cause?.message ?: t.message}")
+            onDiagnostic("system display failed: ${t.cause?.message ?: t.message}")
             null
         }
     }
@@ -720,6 +728,7 @@ object HiddenApi {
         logicalHeight: Int = 0,
         logicalDpi: Int = 0,
         onLogicalMetricsFailed: (() -> Unit)? = null,
+        onDiagnostic: (String) -> Unit = {},
     ) {
         Thread({
             try {
@@ -794,9 +803,11 @@ object HiddenApi {
                 val proc = Runtime.getRuntime().exec(moveCmd)
                 val out = proc.inputStream.bufferedReader().readText().trim()
                 val err = proc.errorStream.bufferedReader().readText().trim()
-                proc.waitFor()
+                val exitCode = proc.waitFor()
+                onDiagnostic("launch command exit=$exitCode moved=$movedViaBinder error=${err.contains("Error:")}")
                 Log.i(TAG, "launchAppOnDisplay($packageName -> display $displayId): out=$out err=$err")
             } catch (t: Throwable) {
+                onDiagnostic("launch failed: ${t.javaClass.simpleName}")
                 Log.e(TAG, "launchAppOnDisplay failed: ${t.message}")
             }
         }, "launch-$packageName").start()

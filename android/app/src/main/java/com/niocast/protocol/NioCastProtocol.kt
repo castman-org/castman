@@ -51,6 +51,7 @@ object LoopbackStreamType {
     const val AUDIO_OPUS = 16
     const val CONTROL_JSON = 32
     const val DAEMON_TELEMETRY = 33
+    const val DAEMON_DIAGNOSTIC = 34
 }
 
 object LoopbackFlags {

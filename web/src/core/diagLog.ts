@@ -22,10 +22,64 @@ export interface DiagUploadResult {
 }
 
 const MAX_EVENTS = 500;
+const RETENTION_MS = 24 * 60 * 60 * 1000;
+const MAX_BYTES = 384 * 1024;
+const STORAGE_KEY = "niocast.diagnostics.v1";
+const encoder = new TextEncoder();
 
-class DiagnosticLogStore {
+export class DiagnosticLogStore {
   private events: DiagLogEvent[] = [];
+  private rows: string[] = [];
+  private bytes = 2;
   private listeners = new Set<() => void>();
+
+  constructor() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]");
+      if (!Array.isArray(saved)) return;
+      const now = Date.now();
+      for (const ev of saved.slice(-MAX_EVENTS)) {
+        if (Number.isFinite(ev?.ts) && ev.ts > now - RETENTION_MS && ev.ts <= now &&
+            typeof ev.msg === "string" && typeof ev.level === "string" &&
+            typeof ev.tag === "string") this.append(ev);
+      }
+      if (saved.length !== this.events.length) this.persist();
+    } catch { /* Storage may be unavailable or corrupt. */ }
+  }
+
+  private persist(): void {
+    try {
+      localStorage.setItem(STORAGE_KEY, "[" + this.rows.join(",") + "]");
+    } catch { /* Keep the in-memory buffer even when storage is full. */ }
+  }
+
+  prune(now = Date.now()): void {
+    if (!this.events.some(e => e.ts <= now - RETENTION_MS || e.ts > now)) return;
+    const kept = this.events.filter(e => e.ts > now - RETENTION_MS && e.ts <= now);
+    this.events = [];
+    this.rows = [];
+    this.bytes = 2;
+    for (const ev of kept) this.append(ev);
+    this.persist();
+  }
+
+  private append(ev: DiagLogEvent): void {
+    let row: string;
+    try {
+      row = JSON.stringify(ev);
+      if (encoder.encode(row).length > MAX_BYTES - 2) throw new Error("oversized entry");
+    } catch {
+      ev = { ts: ev.ts, level: "warn", tag: "diag", msg: "Skipped invalid or oversized event" };
+      row = JSON.stringify(ev);
+    }
+    this.events.push(JSON.parse(row));
+    this.rows.push(row);
+    this.bytes += encoder.encode(row).length + 1;
+    while (this.events.length > MAX_EVENTS || this.bytes > MAX_BYTES) {
+      this.events.shift();
+      this.bytes -= encoder.encode(this.rows.shift()!).length + 1;
+    }
+  }
 
   record(level: DiagLogLevel, tag: string, msg: string, data?: unknown): void {
     const ev: DiagLogEvent = {
@@ -35,10 +89,9 @@ class DiagnosticLogStore {
       msg,
       ...(data !== undefined ? { data } : {}),
     };
-    this.events.push(ev);
-    if (this.events.length > MAX_EVENTS) {
-      this.events.splice(0, this.events.length - MAX_EVENTS);
-    }
+    this.prune(ev.ts);
+    this.append(ev);
+    this.persist();
     for (const listener of this.listeners) {
       try {
         listener();
@@ -61,11 +114,15 @@ class DiagnosticLogStore {
   }
 
   getEvents(): readonly DiagLogEvent[] {
+    this.prune();
     return this.events;
   }
 
   clear(): void {
     this.events = [];
+    this.rows = [];
+    this.bytes = 2;
+    try { localStorage.removeItem(STORAGE_KEY); } catch { /* unavailable */ }
     for (const listener of this.listeners) {
       try {
         listener();
@@ -83,14 +140,14 @@ class DiagnosticLogStore {
   }
 
   formatRecentText(limit = 80): string {
-    const slice = this.events.slice(-limit);
+    const slice = this.getEvents().slice(-limit);
     return slice.map(formatDiagEventLine).join("\n");
   }
 
   async upload(payload: DiagUploadPayload): Promise<DiagUploadResult> {
     try {
       const deviceInfo =
-        typeof navigator !== "undefined"
+        typeof navigator !== "undefined" && typeof window !== "undefined"
           ? `${navigator.userAgent} | screen=${window.screen?.width ?? 0}x${window.screen?.height ?? 0}`
           : "unknown";
       const res = await fetch("/api/diagnostics/logs", {
@@ -102,7 +159,7 @@ class DiagnosticLogStore {
           appVersion: payload.appVersion,
           deviceInfo,
           summary: payload.summary,
-          events: this.events,
+          events: this.getEvents(),
         }),
       });
       const json = (await res.json().catch(() => ({}))) as {

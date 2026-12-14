@@ -7,21 +7,40 @@ import {
 } from "../src/diagnostics.ts";
 
 function createMockKv() {
-  const store = new Map<string, string>();
+  const store = new Map<string, ArrayBuffer>();
   return {
     store,
     kv: {
-      async put(key: string, value: string) {
+      async put(key: string, value: ArrayBuffer) {
         store.set(key, value);
       },
       async get(key: string, type?: string) {
         const val = store.get(key);
         if (val === undefined) return null;
-        return type === "json" ? JSON.parse(val) : val;
+        assert.equal(type, "arrayBuffer");
+        return val;
       },
     } as unknown as KVNamespace,
   };
 }
+
+test("gzip roundtrip retains all saved events and legacy uncompressed logs remain readable", async () => {
+  const { kv, store } = createMockKv();
+  const events = Array.from({ length: 500 }, (_, i) => ({
+    ts: Date.now(), level: "info", tag: "APP", msg: i === 0 ? "日志".repeat(1200) : "event " + i,
+  }));
+  const body = JSON.stringify({ events });
+  const res = await handleUploadDiagnosticLog(new Request("https://example.org/", { method: "POST", body }), { APK_RELEASES: kv }, {});
+  const { id } = await res.json() as { id: string };
+  const bytes = new Uint8Array(store.get("diaglog:" + id)!);
+  assert.deepEqual([...bytes.slice(0, 2)], [31, 139]);
+  assert.ok(bytes.byteLength < body.length);
+  const get = () => handleGetDiagnosticLog(id, null, { APK_RELEASES: kv }, {}).then(r => r.json());
+  const saved = await get() as { events: unknown[] };
+  assert.deepEqual(saved.events, events);
+  store.set("diaglog:" + id, await new Response(JSON.stringify(saved)).arrayBuffer());
+  assert.deepEqual(await get(), saved);
+});
 
 test("diagnostic log upload stores record in KV and supports JSON and plain-text retrieval", async () => {
   const { kv } = createMockKv();
