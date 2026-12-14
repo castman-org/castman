@@ -43,6 +43,39 @@ data class WirelessPairingUiState(
 class WirelessPairingService : Service() {
 
     companion object {
+        fun ensureChannels(context: android.content.Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val mgr = context.getSystemService(NotificationManager::class.java)
+                val scanChannel = NotificationChannel(
+                    SCAN_CHANNEL_ID,
+                    "无线调试搜索进度",
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = "无线调试端口扫描期间的后台提示"
+                    setSound(null, null)
+                    enableVibration(false)
+                    setShowBadge(false)
+                }
+                val promptChannel = NotificationChannel(
+                    PROMPT_CHANNEL_ID,
+                    "无线调试配对码弹窗",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "发现配对端口时悬浮弹出并直接回复 6 位配对码"
+                    enableVibration(true)
+                    setShowBadge(true)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    val audioAttrs = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                    setSound(Settings.System.DEFAULT_NOTIFICATION_URI, audioAttrs)
+                }
+                mgr.createNotificationChannel(scanChannel)
+                mgr.createNotificationChannel(promptChannel)
+            }
+        }
+
         private const val TAG = "WirelessPairSvc"
         private const val SCAN_CHANNEL_ID = "niocast_wireless_pairing_scan"
         const val PROMPT_CHANNEL_ID = "niocast_wireless_pairing_prompt_v2"
@@ -71,7 +104,7 @@ class WirelessPairingService : Service() {
     override fun onCreate() {
         super.onCreate()
         privilege = PrivilegeManager(applicationContext)
-        ensureChannel()
+        ensureChannels(this)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -374,38 +407,5 @@ class WirelessPairingService : Service() {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "取消", cancelPi)
             .build()
-    }
-
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val mgr = getSystemService(NotificationManager::class.java)
-            val scanChannel = NotificationChannel(
-                SCAN_CHANNEL_ID,
-                "无线调试搜索进度",
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = "无线调试端口扫描期间的后台提示"
-                setSound(null, null)
-                enableVibration(false)
-                setShowBadge(false)
-            }
-            val promptChannel = NotificationChannel(
-                PROMPT_CHANNEL_ID,
-                "无线调试配对码弹窗",
-                NotificationManager.IMPORTANCE_HIGH,
-            ).apply {
-                description = "发现配对端口时悬浮弹出并直接回复 6 位配对码"
-                enableVibration(true)
-                setShowBadge(true)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                val audioAttrs = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-                setSound(Settings.System.DEFAULT_NOTIFICATION_URI, audioAttrs)
-            }
-            mgr.createNotificationChannel(scanChannel)
-            mgr.createNotificationChannel(promptChannel)
-        }
     }
 }

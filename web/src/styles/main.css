@@ -2413,49 +2413,30 @@ input[type="text"].launcher-search-input:focus {
   border-radius: 0;
 }
 
+/* Native car fullscreen can also start before a cast, with the toolbar visible. */
+html:fullscreen .topbar-right {
+  margin-right: calc(108px + env(safe-area-inset-right, 0px));
+}
+
 .immersive-exit-zone {
   position: fixed;
-  top: 0;
-  left: 50%;
-  transform: translateX(-50%);
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
   z-index: 160;
-  padding: 6px 56px 16px;
-  display: flex;
-  flex-direction: column;
   align-items: center;
+  height: 52px;
+  padding: 0 15px;
+  border-radius: 26px;
+  border: 1px solid #ffffff70;
+  background: #101928ed;
+  color: white;
+  font: bold 16px system-ui;
   cursor: pointer;
+  touch-action: manipulation;
 }
 
-.immersive-exit-handle {
-  width: 48px;
-  height: 4px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.3);
-  transition: background 0.15s;
-}
-
-.immersive-exit-zone:hover .immersive-exit-handle {
-  background: rgba(255, 255, 255, 0.8);
-}
-
-.immersive-exit-pill {
-  margin-top: 6px;
-  padding: 4px 12px;
-  border-radius: 999px;
-  background: rgba(18, 20, 24, 0.88);
-  color: #f3f5f8;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(12px);
-  font-size: 12px;
-  font-weight: 500;
-  opacity: 0;
-  transition: opacity 0.15s;
-  pointer-events: none;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
-}
-
-.immersive-exit-zone:hover .immersive-exit-pill {
-  opacity: 1;
+.immersive-exit-zone:active {
+  background: #30405a;
 }
 
 /* ==========================================================================

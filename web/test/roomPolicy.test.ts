@@ -364,11 +364,12 @@ test("browser identity helpers persist browserId/browserLabel and recover 4005 p
   assert.equal(bId2, bId1);
   assert.equal(store.get(BROWSER_ID_STORAGE_KEY), "browser-id-1");
 
+  assert.equal(loadBrowserLabel(null, "Chrome/123", "abcd7f3a"), "Chrome · 7F3A");
   assert.equal(defaultBrowserLabel("Mozilla/5.0 (NIO; Banyan)"), "蔚来车机");
   assert.equal(loadBrowserLabel(mockStorage, "Mozilla/5.0 (NIO)"), "蔚来车机");
   assert.equal(saveBrowserLabel(mockStorage, "  蔚来 ES8 主力车  "), "蔚来 ES8 主力车");
   assert.equal(store.get(BROWSER_LABEL_STORAGE_KEY), "蔚来 ES8 主力车");
-  assert.equal(loadBrowserLabel(mockStorage, "Mozilla/5.0 (Chrome/)"), "蔚来 ES8 主力车");
+  assert.equal(loadBrowserLabel(mockStorage, "Mozilla/5.0 (Chrome/)", "abcd7f3a"), "蔚来 ES8 主力车");
 
   assert.equal(
     evaluateSignalingCloseRecovery({

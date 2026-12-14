@@ -180,7 +180,12 @@ export function getOrCreateBrowserId(
   return fresh;
 }
 
-export function defaultBrowserLabel(userAgent = ""): string {
+export function defaultBrowserLabel(userAgent = "", browserId = ""): string {
+  const name = detectBrowserLabel(userAgent);
+  return browserId ? name.replace(/ 浏览器$/, "") + " · " + browserId.slice(-4).toUpperCase() : name;
+}
+
+function detectBrowserLabel(userAgent: string): string {
   if (/NioBrowser|\bNIO\b|Banyan|Cedar/i.test(userAgent)) {
     return "蔚来车机";
   }
@@ -199,6 +204,7 @@ export function defaultBrowserLabel(userAgent = ""): string {
 export function loadBrowserLabel(
   storage: Pick<Storage, "getItem"> | null | undefined,
   userAgent = "",
+  browserId = "",
 ): string {
   if (storage) {
     try {
@@ -210,7 +216,7 @@ export function loadBrowserLabel(
       // ignore
     }
   }
-  return defaultBrowserLabel(userAgent);
+  return defaultBrowserLabel(userAgent, browserId);
 }
 
 export function saveBrowserLabel(

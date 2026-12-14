@@ -18,7 +18,15 @@ data class PairedCarInfo(
  */
 class PairingStore(context: Context) {
 
+    var backgroundMinutes: Int
+        get() = prefs.getInt("background_minutes", 5).takeIf { it in timeoutOptions } ?: 5
+        set(value) {
+            require(value in timeoutOptions)
+            prefs.edit().putInt("background_minutes", value).apply()
+        }
+
     companion object {
+        val timeoutOptions = listOf(0, 1, 5, 10, 30)
         private const val PREFS_NAME = "niocast_prefs"
         private const val LEGACY_PREFS_NAME = "cast_prefs"
         private const val KEY_MIGRATED_V2 = "migrated_from_legacy_prefs"

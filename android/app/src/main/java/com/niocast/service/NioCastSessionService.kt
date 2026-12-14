@@ -549,7 +549,11 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         }
     }
 
+    @Volatile private var backgroundJob: Job? = null
+
     private fun handleAppForeground() {
+        backgroundJob?.cancel()
+        backgroundJob = null
         appInForeground = true
         standbyGen.incrementAndGet()
         stopping = false
@@ -580,7 +584,26 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         if (_state.value.casting || webrtc.isDataPlaneActive() || _state.value.castRequestPending) {
             return
         }
+        backgroundJob?.cancel()
+        val minutes = pairingStore.backgroundMinutes
         val myGen = standbyGen.incrementAndGet()
+        if (minutes == 0 || pairingStore.loadPairing() == null) {
+            enterBackgroundStandby(myGen)
+            return
+        }
+        backgroundJob = scope.launch(Dispatchers.Main.immediate) {
+            delay(minutes * 60_000L)
+            if (appInForeground || standbyGen.get() != myGen) return@launch
+            backgroundJob = null
+            enterBackgroundStandby(myGen)
+        }
+        runCatching { startForegroundSafe("后台在线 · ${minutes} 分钟后离线") }
+            .onFailure { DiagnosticLogStore.warn("APP", "background notification: ${it.message}") }
+    }
+
+    private fun enterBackgroundStandby(myGen: Long) {
+        if (appInForeground || standbyGen.get() != myGen || _state.value.casting ||
+            webrtc.isDataPlaneActive() || _state.value.castRequestPending) return
         clearPendingCastRequest()
         clearForegroundNotification()
         val pairedInfo = pairingStore.loadPairing()
@@ -1052,7 +1075,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         val current = _state.value
         val activeCasting = !stopping && (current.casting || webrtc.isDataPlaneActive())
         if (!activeCasting) {
-            if (!current.castRequestPending) {
+            if (!current.castRequestPending && backgroundJob?.isActive != true) {
                 clearForegroundNotification()
             }
             return

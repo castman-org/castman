@@ -219,7 +219,7 @@ class AppUpdatePolicyTest {
     }
 
     @Test
-    fun resolveShowUpdateDialogPreservesLiveDialogStateAndManualOverride() {
+    fun resolveShowUpdateDialogPreservesLiveDialogStateOnlyForExplicitDetails() {
         val rel105 = sampleRelease(versionName = "1.0.5", versionCode = 105)
         val rel106 = sampleRelease(versionName = "1.0.6", versionCode = 106)
         val hidden105 = UpdateState.UpdateAvailable(
@@ -230,8 +230,8 @@ class AppUpdatePolicyTest {
         )
         val shown105 = hidden105.copy(showDialog = true)
 
-        // Manual check always shows dialog
-        assertTrue(
+        // Manual checks also use the inline notice.
+        assertFalse(
             AppUpdatePolicy.resolveShowUpdateDialog(
                 manual = true,
                 isCasting = true,
@@ -288,8 +288,8 @@ class AppUpdatePolicyTest {
             ),
         )
 
-        // Newer release ignores prior version's hidden dialog and evaluates skipped/casting flags
-        assertTrue(
+        // New releases never open a dialog.
+        assertFalse(
             AppUpdatePolicy.resolveShowUpdateDialog(
                 manual = false,
                 isCasting = false,

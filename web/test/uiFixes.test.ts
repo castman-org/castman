@@ -291,7 +291,7 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
   const displaySlotTs = readFileSync(new URL("../src/core/displaySlot.ts", import.meta.url), "utf8");
   assert.equal(indexHtml.includes("沉浸全屏"), false, "legacy copy 沉浸全屏 must be replaced with 全屏模式");
   assert.match(indexHtml, /id="btn-immersive"[\s\S]*?<span>全屏模式<\/span>/);
-  assert.match(indexHtml, /id="immersive-exit-pill">退出全屏模式 \(Esc\)<\/span>/);
+  assert.match(indexHtml, /<button [^>]*id="immersive-exit-zone"[^>]*>退出全屏<\/button>/);
   assert.match(indexHtml, /id="cc-immersive-label">打开应用后可开启全屏模式<\/span>/);
   assert.match(
     indexHtml,

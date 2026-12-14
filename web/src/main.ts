@@ -111,7 +111,6 @@ const browserLabelText = $<HTMLElement>("browser-label-text");
 const btnImmersive = $<HTMLButtonElement>("btn-immersive");
 const btnTheme = $<HTMLButtonElement>("btn-theme");
 const immersiveExitZone = $<HTMLElement>("immersive-exit-zone");
-const immersiveExitPill = $<HTMLElement>("immersive-exit-pill");
 const btnNotifCenter = $<HTMLButtonElement>("btn-notif-center");
 const notifUnreadBadge = $<HTMLElement>("notif-unread-badge");
 const btnControlCenter = $<HTMLButtonElement>("btn-control-center");
@@ -265,6 +264,7 @@ const browserId = getOrCreateBrowserId(getSafeStorage(), generateBrowserId);
 let browserLabel = loadBrowserLabel(
   getSafeStorage(),
   typeof navigator !== "undefined" ? navigator.userAgent : "",
+  browserId,
 );
 
 // Application state
@@ -3735,18 +3735,10 @@ function bindUI(): void {
   immersiveExitZone.addEventListener("click", () => {
     setImmersiveMode(false);
   });
-  immersiveExitZone.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      setImmersiveMode(false);
-    }
-  });
-  immersiveExitPill.addEventListener("click", (e) => {
-    e.stopPropagation();
-    setImmersiveMode(false);
-  });
   const handleNativeFullscreenChange = () => {
-    if (!getNativeFullscreenElement(document) && immersiveMode) {
+    const native = getNativeFullscreenElement(document);
+    immersiveExitZone.style.display = native ? "flex" : "none";
+    if (!native && immersiveMode) {
       setImmersiveMode(false, { syncBrowserFullscreen: false });
     }
   };
@@ -3817,6 +3809,7 @@ function bindUI(): void {
       saved ||
       defaultBrowserLabel(
         typeof navigator !== "undefined" ? navigator.userAgent : "",
+        browserId,
       );
     browserLabel = next;
     refreshBrowserLabelUI();

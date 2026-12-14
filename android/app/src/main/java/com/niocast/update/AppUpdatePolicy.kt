@@ -124,13 +124,13 @@ object AppUpdatePolicy {
         priorState: UpdateState,
         liveState: UpdateState,
     ): Boolean {
-        if (manual) return true
+        if (manual) return false
         val existing = (liveState as? UpdateState.UpdateAvailable)
             ?: (priorState as? UpdateState.UpdateAvailable)
         if (existing != null && existing.release.versionCode == releaseVersionCode) {
             return existing.showDialog
         }
-        return !skipped && !isCasting
+        return false
     }
 
     /**

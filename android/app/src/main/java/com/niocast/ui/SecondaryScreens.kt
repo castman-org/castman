@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import com.niocast.signaling.PairingStore
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -402,16 +403,6 @@ internal fun ActivationGuideScreen(
         ) == 1
     }
 
-    val promptHeadsUpOk = remember(activation, wirelessTip, pairingState) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            true
-        } else {
-            val mgr = context.getSystemService(NotificationManager::class.java)
-            val ch = mgr.getNotificationChannel(WirelessPairingService.PROMPT_CHANNEL_ID)
-            mgr.areNotificationsEnabled() && (ch == null || ch.importance >= NotificationManager.IMPORTANCE_HIGH)
-        }
-    }
-
     fun triggerWirelessPairing() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(
@@ -515,20 +506,9 @@ internal fun ActivationGuideScreen(
                 )
                 EnvCheckRow(
                     label = "配对码悬浮弹窗",
-                    status = if (promptHeadsUpOk) "已开启横幅弹窗" else "需开启横幅通知 · 去设置",
-                    ok = promptHeadsUpOk,
-                    onClick = if (!promptHeadsUpOk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
-                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                        putExtra(Settings.EXTRA_CHANNEL_ID, WirelessPairingService.PROMPT_CHANNEL_ID)
-                                    },
-                                )
-                            }
-                        }
-                    } else null,
+                    status = "检查「浮动通知」 · 去设置",
+                    ok = false,
+                    onClick = { openPairingNotifications(context) },
                 )
                 if (activation?.miuiInputAllowed == false) {
                     EnvCheckRow(
@@ -1135,6 +1115,65 @@ private fun ActivationStepIllustration(step: Int) {
     }
 }
 
+private fun openPairingNotifications(context: android.content.Context) {
+    WirelessPairingService.ensureChannels(context)
+    val enabled = context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+    val action = if (enabled) Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS else Settings.ACTION_APP_NOTIFICATION_SETTINGS
+    runCatching {
+        context.startActivity(Intent(action).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            putExtra(Settings.EXTRA_CHANNEL_ID, WirelessPairingService.PROMPT_CHANNEL_ID)
+        })
+    }.onFailure {
+        context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}")))
+    }
+}
+
+@Composable
+private fun BackgroundSettings() {
+    val context = LocalContext.current
+    val store = remember(context) { PairingStore(context) }
+    var minutes by remember { mutableIntStateOf(store.backgroundMinutes) }
+    var choosing by remember { mutableStateOf(false) }
+    fun label(value: Int) = if (value == 0) "立即离线" else "${value} 分钟后"
+    Surface(
+        onClick = { choosing = true },
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("后台离线", style = MaterialTheme.typography.titleMedium)
+                Text("${label(minutes)} ›", color = MaterialTheme.colorScheme.primary)
+            }
+            TextButton(onClick = { openPairingNotifications(context) }) {
+                Text("无线调试 · 浮动通知设置 ›")
+            }
+        }
+    }
+    if (choosing) {
+        AlertDialog(
+            onDismissRequest = { choosing = false },
+            title = { Text("后台离线时间") },
+            text = {
+                Column {
+                    Text("投屏期间保持在线，返回前台取消倒计时。")
+                    PairingStore.timeoutOptions.forEach { value ->
+                        TextButton(modifier = Modifier.fillMaxWidth(), onClick = {
+                            store.backgroundMinutes = value
+                            minutes = value
+                            choosing = false
+                        }) {
+                            Text(if (minutes == value) "✓  ${label(value)}" else label(value))
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { choosing = false }) { Text("取消") } },
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsHubScreen(
@@ -1177,6 +1216,7 @@ internal fun SettingsHubScreen(
             subtitle = "无线调试配对、手动端口兜底、品牌设置",
             onClick = onOpenActivationGuide,
         )
+        BackgroundSettings()
         SettingsNavRow(
             title = "版本信息与更新",
             subtitle = versionSubtitle,
