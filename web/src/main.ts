@@ -101,7 +101,7 @@ const $ = <T extends HTMLElement>(id: string): T =>
 
 const api = new EdgeApiClient();
 const iconCache = new AppIconCache();
-const themeCtrl = initAutoTheme();
+const themeCtrl = initAutoTheme(syncThemeUi);
 
 // UI elements — Topbar & Dock
 const connDot = $<HTMLElement>("conn-dot");
@@ -3942,12 +3942,8 @@ function bindUI(): void {
     });
   });
 
-  const toggleThemeAndSync = () => {
-    themeCtrl.toggle();
-    syncThemeUi();
-  };
-  btnTheme.addEventListener("click", toggleThemeAndSync);
-  btnCcTheme.addEventListener("click", toggleThemeAndSync);
+  btnTheme.addEventListener("click", themeCtrl.toggle);
+  btnCcTheme.addEventListener("click", themeCtrl.toggle);
 
   const submitPasscode = () => {
     clearConnectionUiState();

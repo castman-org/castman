@@ -72,18 +72,17 @@ export function getSystemPreferredMode(): ThemeMode {
   return "dark";
 }
 
-export function initAutoTheme(): {
+export function initAutoTheme(onModeChange: () => void): {
   toggle: () => ThemeMode;
   setSkin: (skin: SkinId) => void;
   getSkin: () => SkinId;
   getMode: () => ThemeMode;
 } {
-  let manualOverride: string | null = null;
+  let queryTheme: string | null = null;
   let storedSkin: SkinId | null = null;
   try {
     const params = new URLSearchParams(location.search);
-    manualOverride =
-      params.get("theme") || localStorage.getItem(THEME_STORAGE_KEY);
+    queryTheme = params.get("theme");
     storedSkin =
       normalizeSkin(params.get("skin")) ??
       normalizeSkin(localStorage.getItem(SKIN_STORAGE_KEY));
@@ -92,8 +91,8 @@ export function initAutoTheme(): {
   }
 
   let currentMode: ThemeMode =
-    manualOverride === "light" || manualOverride === "dark"
-      ? manualOverride
+    queryTheme === "light" || queryTheme === "dark"
+      ? queryTheme
       : getSystemPreferredMode();
   let currentSkin: SkinId = storedSkin ?? DEFAULT_SKIN;
 
@@ -112,16 +111,18 @@ export function initAutoTheme(): {
   applyMode(currentMode);
 
   if (
-    manualOverride !== "light" &&
-    manualOverride !== "dark" &&
+    queryTheme !== "light" &&
+    queryTheme !== "dark" &&
     typeof window !== "undefined" &&
     typeof window.matchMedia === "function"
   ) {
     try {
       const mql = window.matchMedia("(prefers-color-scheme: light)");
       const onChange = (ev: MediaQueryListEvent) => {
-        if (manualOverride === "light" || manualOverride === "dark") return;
-        applyMode(ev.matches ? "light" : "dark");
+        const next = ev.matches ? "light" : "dark";
+        if (currentMode === next) return;
+        applyMode(next);
+        onModeChange();
       };
       if (typeof mql.addEventListener === "function") {
         mql.addEventListener("change", onChange);
@@ -136,13 +137,8 @@ export function initAutoTheme(): {
   return {
     toggle(): ThemeMode {
       const next: ThemeMode = currentMode === "dark" ? "light" : "dark";
-      manualOverride = next;
-      try {
-        localStorage.setItem(THEME_STORAGE_KEY, next);
-      } catch {
-        // ignore
-      }
       applyMode(next);
+      onModeChange();
       return next;
     },
     setSkin(skin: SkinId): void {

@@ -15,14 +15,14 @@
         var params = new URLSearchParams(location.search);
         var validSkins = { "cedar-obsidian": 1, "cedar-natural": 1, "classic": 1 };
         var qsSkin = params.get("skin");
-        var lsSkin = localStorage.getItem("niocast_skin");
+        var lsSkin;
+        try { lsSkin = localStorage.getItem("niocast_skin"); } catch {}
         var skin = (qsSkin && validSkins[qsSkin]) ? qsSkin : ((lsSkin && validSkins[lsSkin]) ? lsSkin : "cedar-obsidian");
         var qsTheme = params.get("theme");
-        var lsTheme = localStorage.getItem("niocast_theme");
         var prefLight = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches;
         var mode = (qsTheme === "light" || qsTheme === "dark")
           ? qsTheme
-          : ((lsTheme === "light" || lsTheme === "dark") ? lsTheme : (prefLight ? "light" : "dark"));
+          : (prefLight ? "light" : "dark");
         document.documentElement.setAttribute("data-skin", skin);
         document.documentElement.setAttribute("data-theme", mode);
         document.documentElement.setAttribute("data-mode", mode);
