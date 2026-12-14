@@ -46,6 +46,11 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      - name: Ensure matching APK verification tools
+        run: |
+          if [[ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+          fi
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
