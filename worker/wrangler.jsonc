@@ -1,12 +1,27 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "niocast-edge",
+  "name": "castman-app",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-09",
   "routes": [
     {
-      "pattern": "nio-cast.wnli.cc",
+      "pattern": "go.castman.org",
       "custom_domain": true
+    },
+    {
+      "pattern": "download.castman.org",
+      "custom_domain": true
+    }
+  ],
+  "workers_dev": false,
+  "ratelimits": [
+    {
+      "name": "LOG_LIMIT",
+      "namespace_id": "4032",
+      "simple": {
+        "limit": 10,
+        "period": 60
+      }
     }
   ],
   "observability": {
@@ -19,12 +34,16 @@
     "directory": "../web/dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/ws/*", "/download/*"]
+    "run_worker_first": [
+      "/api/*",
+      "/ws/*",
+      "/download/*"
+    ]
   },
   "kv_namespaces": [
     {
       "binding": "APK_RELEASES",
-      "id": "2b1592ded85f42149678db3f402d50ea"
+      "id": "57e0e6e8f4394a9bb2f6de84db432457"
     }
   ],
   "durable_objects": {
@@ -42,7 +61,10 @@
   "migrations": [
     {
       "tag": "v1",
-      "new_sqlite_classes": ["SignalingRoom", "PairingGrant"]
+      "new_sqlite_classes": [
+        "SignalingRoom",
+        "PairingGrant"
+      ]
     }
   ]
 }

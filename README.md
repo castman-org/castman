@@ -1,4 +1,4 @@
-# NIO Cast — 蔚来车机多屏互联
+# castman — 车机多屏互联
 
 一款面向**车机 Wi-Fi 热点直连**场景的 Android → 车机/电脑网页多屏投屏与反控方案，采用 **Cloudflare Workers + Durable Objects（仅负责 HTTPS 网页托管、配对与轻量信令）+ 纯局域网 `host`-only WebRTC 直连数据面**架构：零中继服务器、零媒体流量费用，上车连上车机 Wi-Fi 热点即可享受低延迟 60fps 多虚拟屏体验；握手完成后即使公网信令中断（如驶入地库/隧道），车内热点直连音视频仍持续不中断。
 
@@ -38,12 +38,14 @@
 ## 目录结构
 
 ```text
-android-screen-cast/
+castman/
 ├── shared/     # 跨端共享 TypeScript 协议（NC_CMD）与 "NV"/"NA" 二进制分片编解码库
+├── website/    # www.castman.org 产品官网和裸域名跳转
+├── legacy/     # 从旧版固定提交生成迁移版本
 ├── worker/     # Cloudflare Worker（Durable Objects 房间信令/配对 + Workers KV APK 托管 + SPA 静态资源托管）
 ├── web/        # 车机/PC 网页客户端（Vite + TypeScript + WebCodecs + AudioWorklet + WebRTC + WebUSB ADB + 下载与手册）
 ├── scripts/    # CI/本地脚本（如 APK 分片原子上传至 Cloudflare Workers KV）
-└── android/    # Android 手机端工程（Jetpack Compose + 内置无线调试/ADB 提权 + DisplayHostDaemon 多虚拟屏 + NioCastSessionService + 热点守护）
+└── android/    # Android 手机端工程（Jetpack Compose + 内置无线调试/ADB 提权 + DisplayHostDaemon 多虚拟屏 + CastmanSessionService + 热点守护）
 ```
 
 ---
@@ -75,7 +77,7 @@ cd ..
 npm run deploy
 ```
 
-部署完成后，你会获得类似 `https://niocast-edge.<your-subdomain>.workers.dev` 的地址——**它负责托管 HTTPS 车机网页端、配对信令与 APK 边缘分发**，实际音视频数据均在车机 Wi-Fi 热点局域网内直连传输。
+正式投屏和信令服务使用 `https://go.castman.org`，安装包使用 `https://download.castman.org/download/castman-latest.apk`。这两个域名绑定到 `castman-app`，共用独立的 `CASTMAN_RELEASES` KV。自部署前请更换域名、KV ID 和 Android 的 DEFAULT_SERVER_URL。
 
 ### 本地联调
 
@@ -104,7 +106,7 @@ cd android
 ### 2. 激活虚拟屏与反控权限（二选一）
 
 * **方式 A：App 内置无线调试激活（推荐，Android 11+ 免电脑）**
-  1. 手机开启「开发者选项」并连接 Wi-Fi，在 NIO Cast App 首页点击「立即自动激活（图文向导）」，按向导在步骤 2 点击「开始无线调试配对」进入系统「无线调试 → 使用配对码配对设备」。
+  1. 手机开启「开发者选项」并连接 Wi-Fi，在 castman App 首页点击「立即自动激活（图文向导）」，按向导在步骤 2 点击「开始无线调试配对」进入系统「无线调试 → 使用配对码配对设备」。
   2. 在顶部弹出通知直接回复 6 位配对码即可自动配对并激活（通知被折叠时可展开向导底部手动输入）。
   3. 手机重启后只需开启「无线调试」，返回 App 会自动静默恢复（或点击首页「一键重新激活」），无需重新配对。
 * **方式 B：网页 WebUSB 激活 `adb tcpip 5555`**
@@ -131,13 +133,14 @@ cd android
 
 ## 三、GitHub Actions 自动部署与 APK 托管（CI/CD）
 
-本项目已配置 3 套 GitHub Actions 工作流（位于 `.github/workflows/`）：
+[castman-org/castman](https://github.com/castman-org/castman) 的 main 推送与 PR 运行 `ci.yml`。为避免迁移期间误发旧渠道，生产工作流按以下顺序从 main 手动触发，每步通过后再继续。
 
-| 工作流 | 触发条件 | 作用 |
-| --- | --- | --- |
-| `ci.yml` | PR 合入 `main` | 校验 TypeScript 类型、运行全仓单元测试与 Android Debug 构建测试 |
-| `deploy-web.yml` | 推送 `main`（改动 `web/`、`worker/`、`shared/`）或手动触发 | 自动测试、构建前端并部署到 Cloudflare Workers |
-| `release-android.yml` | 推送 `main`（改动 `android/`）、推送 `v*` 标签或手动触发 | 自动运行 Android 单测、编译签名 Release APK、分片上传至 Cloudflare Workers KV（网页 `/download/niocast-latest.apk` 直链下载），并在打 Tag/手动触发时发布 GitHub Release |
+1. `deploy-web.yml` 部署投屏、配对和下载。确认 go.castman.org/api/health 返回 castman-app。
+2. `release-android.yml` 发布 org.castman，初始版本 1.0.0（1）。以后每次递增版本号与 versionCode。签名、包名和版本校验通过后才上传 KV，GitHub 标签使用 castman-v 前缀。
+3. `deploy-website.yml` 部署 www.castman.org 和 castman.org 跳转。先验证 APK 和信令都正常。
+4. `release-legacy.yml` 单独构建旧包名 com.niocast.cloud，基于 2b49eca 加入迁移提示，仅写入原 KV 和 niocast-edge。首次过渡包 1.0.55（155）。旧版用户可以稍后迁移。确认新版已激活并扫码投屏成功后再卸载旧版。原数据、授权和配对不会迁移。保留旧站和更新入口，停止服务需另行决定。
+
+新旧 KV 的额度按账号共享。日志保留 7 天，APK 和日志不使用 R2。回滚网页用对应 Worker 的历史部署；Android 修复必须使用更高 versionCode，不能混用两个渠道的安装包。
 
 ### 需在 GitHub 仓库配置的 Secrets / Variables
 
@@ -146,14 +149,12 @@ cd android
   * `CLOUDFLARE_ACCOUNT_ID`：Cloudflare Account ID
   * `ANDROID_KEYSTORE_BASE64`：Release 签名 `.jks` 文件的 Base64 编码
   * `ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`：签名证书密码与别名
-* **Repository Variables**：
-  * `DEFAULT_SERVER_URL`：可选，构建 APK 时注入的默认服务地址（例如 `https://nio-cast.your-domain.com`）
 
 ---
 
 ## 四、车机上日常使用技巧
 
 1. **手机连接车机 5 GHz Wi-Fi 热点**：上车后让手机自动连接车机热点（优先 5 GHz 频段以避开 2.4 GHz 蓝牙共存干扰），打开车机书签即可极速局域网直连。
-2. **纯二维码永久绑定与待命直连**：首次用手机 App「扫码配对车机」绑定后，房间已在本车机浏览器本地固定（将当前域名加入书签即可，无需每次扫码或手输房间号）；下次打开即见「已绑定设备」待命卡片，点「开始 NIO Cast 投屏」即可秒连；点击顶栏左上角车机名称胶囊还可自定义车辆标识名，并自动附带浏览器实例后缀（如 `Chrome · 7F3A`）便于区分同一车机上的多个浏览器。
+2. **纯二维码永久绑定与待命直连**：首次用手机 App「扫码配对车机」绑定后，房间已在本车机浏览器本地固定（将当前域名加入书签即可，无需每次扫码或手输房间号）；下次打开即见「已绑定设备」待命卡片，点「开始 castman 投屏」即可秒连；点击顶栏左上角车机名称胶囊还可自定义车辆标识名，并自动附带浏览器实例后缀（如 `Chrome · 7F3A`）便于区分同一车机上的多个浏览器。
 3. **App Launcher、左侧 Dock 与全屏模式**：投屏后可在 App Launcher 长按图标固定到左侧 Dock（在 Dock 长按固定图标可移除）；多屏支持 1x/2x 宽屏、横竖屏、双横屏上下排列、拖动交换位置与顶栏「全屏模式」，全屏后右上角常驻「退出全屏」按钮，车机触屏可直接点按退出（`Esc` 仍可用）；打开「控制中心 → 链路诊断」（或直接点击顶栏右侧版本号）可实时查看 `热点 LAN 直连`、RTT、Wi-Fi 频段/RSSI、帧率与 `audioSeq` 统计，并支持「授权局域网直连」与「上传诊断日志」。
 4. **车机方向盘切歌 / 刷抖音**：投屏启动后，车机方向盘的上一曲/下一曲会自动对 QQ 音乐/网易云/B站发送媒体键，对抖音/快手/小红书自动执行上下滑屏。

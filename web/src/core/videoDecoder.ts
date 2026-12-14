@@ -5,7 +5,7 @@ import {
   type StageId,
   type StreamSlotQualityTarget,
   type WifiBand,
-} from "@niocast/shared";
+} from "@castman/shared";
 
 import { StaticContentProbe } from "./staticContent.ts";
 

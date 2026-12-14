@@ -1,7 +1,7 @@
 import type { WebBuildInfo } from "./buildInfo.ts";
 
-export const SW_MSG_SHELL_UPDATED = "NIOCAST_SHELL_UPDATED";
-export const SW_MSG_PREPARE_RELOAD = "NIOCAST_PREPARE_RELOAD";
+export const SW_MSG_SHELL_UPDATED = "CASTMAN_SHELL_UPDATED";
+export const SW_MSG_PREPARE_RELOAD = "CASTMAN_PREPARE_RELOAD";
 export const FORCE_RELOAD_PARAM = "_nc_r";
 
 export function buildForceReloadUrl(
@@ -145,7 +145,7 @@ export async function clearCachedShellEntries(
     const keys = await cachesImpl.keys();
     await Promise.all(
       keys
-        .filter((key) => key.startsWith("niocast-shell-"))
+        .filter((key) => key.startsWith("castman-shell-"))
         .map(async (key) => {
           const cache = await cachesImpl.open(key);
           await Promise.all([cache.delete("/"), cache.delete("/index.html")]);

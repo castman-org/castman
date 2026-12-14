@@ -2,7 +2,7 @@
 
 [开发入口](README.md) · [Android 生命周期](android.md) · [Web 呈现和输入](web.md) · [音频](audio.md) · [测试向量](vectors.json)
 
-以下字段、时间和状态是待实现合同。A 指 Android，W 指 Web。保留 [共享协议](../../../shared/src/protocol.ts) 与 [Kotlin 镜像](../../../android/app/src/main/java/com/niocast/protocol/NioCastProtocol.kt)，分别新增 `mediaProtocol.ts` 与 `MediaProtocol.kt`，提供有运行时校验的编解码器。现有房间、鉴权、Worker 消息不变。拒绝经 WS 或外层 `session.lanSignal` 传来的媒体扩展命令。
+以下字段、时间和状态是待实现合同。A 指 Android，W 指 Web。保留 [共享协议](../../../shared/src/protocol.ts) 与 [Kotlin 镜像](../../../android/app/src/main/java/org/castman/protocol/CastmanProtocol.kt)，分别新增 `mediaProtocol.ts` 与 `MediaProtocol.kt`，提供有运行时校验的编解码器。现有房间、鉴权、Worker 消息不变。拒绝经 WS 或外层 `session.lanSignal` 传来的媒体扩展命令。
 
 ## 1. 分开管理四类状态
 
@@ -25,7 +25,7 @@ A 是槽状态唯一写入方。W 发已有 `surface.*` 意图，A 串行分配�
 1. 首次协商走原 WS。沿用 Unified Plan、MAXBUNDLE、RTCP mux、热点 host 过滤、ICE-TCP 兜底和原有五条 DC。**不提前建收发器**。五条 DC 仍共享一个 `m=application`。保留 [webrtc.ts](../../../web/src/core/webrtc.ts) 的蔚来预筛和获胜 PC，非蔚来不预筛。初期两类浏览器统一两阶段，等基础路径可靠后再评估普通浏览器一次协商。
 2. 首次 READY 保留 `checkChannelsReady` 及现有 LAN 能力通知，条件含 control 与 video.0 打开。新代码拆 `transportAlive`（有效 PC、ICE 和 control）、`fallbackAvailable(stage)`（本槽 DC 打开且可解码）及 `renderReady(stage)`。升轨期间不清 `answerSent`、已有窗口、遥测或配对。已升级后 video.0 意外关闭只使对应回退不可用，其他健康轨继续。M1 前后都有回归测试。
 3. A 仅在实验允许时从 `nc.control` 发 hello。W 初始化 PC 时即安装 track、mute/unmute、ended 处理，确认实际 PC 仍为当前对象后回 caps。能力等待上限 1500 ms，超时、旧端、强制 dc、版本不交集、无回退能力均保持原 DC，迟到不自动开启。既有应用列表和开槽无需等待。未升级时保持 NV1 / NA1。
-4. 新协议仅由 A 在新 PC 上发起。旧 APK 不发 hello，新 Web 绝不主动发送新增命令，避免旧服务 `else -> forwardControlToDaemon`。新 APK 在 `NioCastSessionService.onControlMessage` 明确消费、校验该命令，未知或非法命令不得透传 shell。所有旧端路径也受本地授权约束。
+4. 新协议仅由 A 在新 PC 上发起。旧 APK 不发 hello，新 Web 绝不主动发送新增命令，避免旧服务 `else -> forwardControlToDaemon`。新 APK 在 `CastmanSessionService.onControlMessage` 明确消费、校验该命令，未知或非法命令不得透传 shell。所有旧端路径也受本地授权约束。
 
 ### 公共信封
 
@@ -84,7 +84,7 @@ sequenceDiagram
 
 **附加 DC**。unreliableMove 不影响带五元组的可靠输入。M2 起凡已执行 prepare 的业务槽都使用版本化输入。M3 在 hello、caps、offer、negotiated 增加独立布尔 telemetryDc；缺省 false。unreliableMove 与 telemetryDc 各自取双方交集。A 发送 negotiated 后通过现有 SCTP 新建对应的 nc.input、nc.telemetry（in-band DCEP，ordered=false，maxRetransmits=0）。DCEP 与 control 跨流无顺序保证。W 先隔离早到通道，获 negotiated 且通道 open 后才读写，仅接受已协商且唯一的对应标签；未打开、关闭或创建失败均继续 nc.control。禁止因可选 DC 关闭而断开 PC。
 
-**产生映射**。在 [WebRtcCastManager.kt](../../../android/app/src/main/java/com/niocast/webrtc/WebRtcCastManager.kt) 的 factory 初始化时安装硬编工厂。A 按阶段、能力和资源上限，对每个槽用 `addTransceiver(MediaType.MEDIA_TYPE_VIDEO, RtpTransceiverInit(SEND_ONLY, streamIds))` 先建无采集源 sender。M4 可同轮加入音频。不要靠 `addTrack` 自动选槽。取 SDK sender capabilities 与已验证的硬编 H.264 交集设置 codec preferences，保留兼容 RTX 等反馈能力，验证实际协商的 packetization-mode、profile、level 和编码输出。不要伪造 SDP。空 sender 在目标版本不能工作时，M1 验证无采集的真实 VideoTrack 变体，不可用则 DC。
+**产生映射**。在 [WebRtcCastManager.kt](../../../android/app/src/main/java/org/castman/webrtc/WebRtcCastManager.kt) 的 factory 初始化时安装硬编工厂。A 按阶段、能力和资源上限，对每个槽用 `addTransceiver(MediaType.MEDIA_TYPE_VIDEO, RtpTransceiverInit(SEND_ONLY, streamIds))` 先建无采集源 sender。M4 可同轮加入音频。不要靠 `addTrack` 自动选槽。取 SDK sender capabilities 与已验证的硬编 H.264 交集设置 codec preferences，保留兼容 RTX 等反馈能力，验证实际协商的 packetization-mode、profile、level 和编码输出。不要伪造 SDP。空 sender 在目标版本不能工作时，M1 验证无采集的真实 VideoTrack 变体，不可用则 DC。
 
 **应用映射**。A 不请求 iceRestart，setLocal 成功后按真实 `getMid()` 绑定，检查无 null、冲突、重复 stage、错类型、application 被替换或 ICE 凭据变化。W 先存待定映射，再 setRemote，`ontrack` 只缓存。用 `getTransceivers()` 按 mid 补齐，不能用事件顺序、streams[0]、track.id 或 m 行下标猜槽。校验当前方向允许 W 接收、媒体段未拒绝、BUNDLE 含对应 mid 且已有 application 可用。A setRemote 成功后再次校验，只有双方映射都接受才进入可绑定态。未接受的槽保持 DC。后续在已协商的 sender 上 setTrack；改变已协商范围或切换 codec 不能靠 setTrack 强行绕过，超出时回 DC。1.3.8 中 getTransceivers() / getSenders() 会 dispose 前一次各自返回的对象。PC 操作集中在同一队列，持久映射只存 MID 等值，每次刷新统一更新引用，禁止 UI 或遥测独立查询并使业务对象失效。
 

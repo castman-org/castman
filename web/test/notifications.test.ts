@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { NC_CMD, type PhoneNotificationItem } from "@niocast/shared";
+import { NC_CMD, type PhoneNotificationItem } from "@castman/shared";
 import {
   buildNotificationDismissCommand,
   normalizeNotificationKeys,

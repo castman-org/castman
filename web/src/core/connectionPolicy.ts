@@ -1,7 +1,7 @@
 import type {
   NetworkMismatchPayload,
   TransportPath,
-} from "@niocast/shared";
+} from "@castman/shared";
 
 export const LAN_DISCONNECTED_REBUILD_DELAY_MS = 12_000;
 export const FAILED_REBUILD_DELAY_MS = 2_000;
@@ -254,7 +254,7 @@ export function formatNetworkMismatchGuidance(
           payload.detail ||
           `10 秒内未能建立热点 UDP/TCP 直连${ipSuffix}，可能被热点防火墙、VPN 或 AP 隔离拦截。`,
         actionHint:
-          "若手机开启了 VPN，请允许访问局域网或将 NIO Cast 加入 VPN 分流的直连名单。确认手机连上车机热点后，点击「重新协商直连」。",
+          "若手机开启了 VPN，请允许访问局域网或将 castman 加入 VPN 分流的直连名单。确认手机连上车机热点后，点击「重新协商直连」。",
       };
   }
 }

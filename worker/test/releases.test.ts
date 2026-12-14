@@ -37,7 +37,7 @@ test("handleLatestApkMetadata reports unavailable when KV has no release", async
   assert.equal(res.status, 200);
   const body = (await res.json()) as { available: boolean; downloadUrl: string };
   assert.equal(body.available, false);
-  assert.equal(body.downloadUrl, "/download/niocast-latest.apk");
+  assert.equal(body.downloadUrl, "/download/castman-latest.apk");
 });
 
 test("handleApkDownload streams multi-chunk APK byte-for-byte with ETag and HEAD support", async () => {
@@ -46,7 +46,7 @@ test("handleApkDownload streams multi-chunk APK byte-for-byte with ETag and HEAD
   const manifest: ApkReleaseManifest = {
     versionName: "1.2.3",
     versionCode: 12,
-    fileName: "niocast-v1.2.3.apk",
+    fileName: "castman-v1.2.3.apk",
     abi: "arm64-v8a / armeabi-v7a",
     size: chunk0.length + chunk1.length,
     sha256: "deadbeef1234",
@@ -74,11 +74,11 @@ test("handleApkDownload streams multi-chunk APK byte-for-byte with ETag and HEAD
   assert.equal(meta.available, true);
   assert.equal(meta.versionName, "1.2.3");
   assert.equal(meta.size, 12);
-  assert.equal(meta.versionedDownloadUrl, "/download/niocast-v1.2.3.apk");
+  assert.equal(meta.versionedDownloadUrl, "/download/castman-v1.2.3.apk");
 
   // HEAD request
   const headRes = await handleApkDownload(
-    new Request("https://example.com/download/niocast-latest.apk", {
+    new Request("https://example.com/download/castman-latest.apk", {
       method: "HEAD",
     }),
     { APK_RELEASES: kv },
@@ -89,7 +89,7 @@ test("handleApkDownload streams multi-chunk APK byte-for-byte with ETag and HEAD
 
   // 304 Not Modified
   const notModRes = await handleApkDownload(
-    new Request("https://example.com/download/niocast-latest.apk", {
+    new Request("https://example.com/download/castman-latest.apk", {
       headers: { "If-None-Match": '"deadbeef1234"' },
     }),
     { APK_RELEASES: kv },
@@ -98,7 +98,7 @@ test("handleApkDownload streams multi-chunk APK byte-for-byte with ETag and HEAD
 
   // Full multi-chunk GET stream
   const getRes = await handleApkDownload(
-    new Request("https://example.com/download/niocast-latest.apk"),
+    new Request("https://example.com/download/castman-latest.apk"),
     { APK_RELEASES: kv },
   );
   assert.equal(getRes.status, 200);
@@ -120,7 +120,7 @@ test("handleLatestApkMetadata exposes minVersionCode and honors fresh no-store c
     versionName: "2.0.0",
     versionCode: 200,
     minVersionCode: 150,
-    fileName: "niocast-v2.0.0.apk",
+    fileName: "castman-v2.0.0.apk",
     size: 1024,
     sha256: "abcdef0123456789",
     chunkSize: 1024,
@@ -135,6 +135,11 @@ test("handleLatestApkMetadata exposes minVersionCode and honors fresh no-store c
     ]),
   );
 
+  const wrongPackage = await handleApkDownload(
+    new Request("https://download.castman.org/download/niocast-latest.apk"),
+    { APK_RELEASES: kv },
+  );
+  assert.equal(wrongPackage.status, 404);
   const cachedRes = await handleLatestApkMetadata({ APK_RELEASES: kv }, {});
   assert.match(cachedRes.headers.get("Cache-Control") ?? "", /max-age=60/);
 

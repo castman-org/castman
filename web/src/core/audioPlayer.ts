@@ -7,7 +7,7 @@
 import {
   AUDIO_FLAG_SILENCE_RESUME,
   parseAudioPacket,
-} from "@niocast/shared";
+} from "@castman/shared";
 
 const SAMPLE_RATE = 48_000;
 const CHANNELS = 2;
@@ -107,7 +107,7 @@ export function computeTargetAudioBufferMs(
 }
 
 /**
- * Parses the 12-byte NIO Cast `"NA"` audio packet header via `@niocast/shared` without copying payload bytes.
+ * Parses the 12-byte castman `"NA"` audio packet header via `@castman/shared` without copying payload bytes.
  */
 export function parseRawAudioPacket(raw: Uint8Array): ParsedAudioFrame | null {
   const parsed = parseAudioPacket(raw);
@@ -153,7 +153,7 @@ export function cancelOverlappedScheduledNodes<
   return kept;
 }
 
-const WORKLET_PROCESSOR_NAME = "niocast-stereo-ring-processor";
+const WORKLET_PROCESSOR_NAME = "castman-stereo-ring-processor";
 
 /**
  * Self-contained AudioWorkletProcessor loaded via Blob URL (zero network latency,
@@ -163,7 +163,7 @@ const WORKLET_PROCESSOR_NAME = "niocast-stereo-ring-processor";
  * - Smooth overflow trim when tab throttling causes bursts
  */
 const WORKLET_PROCESSOR_SOURCE = `
-class NioCastStereoRingProcessor extends AudioWorkletProcessor {
+class CastmanStereoRingProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super();
     const sr = sampleRate || 48000;
@@ -355,7 +355,7 @@ class NioCastStereoRingProcessor extends AudioWorkletProcessor {
     }
   }
 }
-registerProcessor("${WORKLET_PROCESSOR_NAME}", NioCastStereoRingProcessor);
+registerProcessor("${WORKLET_PROCESSOR_NAME}", CastmanStereoRingProcessor);
 `;
 
 interface ScheduledFallbackNode {
@@ -437,7 +437,7 @@ export class OpusAudioPlayer {
   }
 
   /**
-   * Feeds an already-parsed `"NA"` audio packet (e.g. from `@niocast/shared` `parseAudioPacket`).
+   * Feeds an already-parsed `"NA"` audio packet (e.g. from `@castman/shared` `parseAudioPacket`).
    */
   feedParsedPacket(packet: {
     audioSeq: number;

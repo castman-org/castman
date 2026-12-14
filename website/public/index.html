@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#07151c" />
+    <title>castman · Android 车机多屏互联</title>
+    <link rel="icon" href="/favicon.svg" />
+    <link rel="stylesheet" href="/site.css" />
+  </head>
+  <body>
+    <header>
+      <div class="logo"><img alt="" src="/favicon.svg" />castman</div>
+      <nav>
+        <a class="guide" href="#guide">使用指南</a
+        ><a class="secondary" href="https://go.castman.org/">进入投屏 ↗</a>
+      </nav>
+    </header>
+    <main>
+      <section class="hero">
+        <div>
+          <div class="tag">●　ANDROID　 /　 WEB</div>
+          <h1>手机里的应用，<br /><span>车机上并排用。</span></h1>
+          <p>
+            在车机上同时打开导航和音乐，直接触控操作。音视频通过局域网传输，车机有浏览器就能接收。
+          </p>
+          <div class="actions">
+            <a
+              class="primary"
+              href="https://download.castman.org/download/castman-latest.apk"
+              >↓ 下载 Android 版</a
+            ><a class="secondary" href="https://go.castman.org/"
+              >打开投屏页 ↗</a
+            >
+          </div>
+          <small
+            ><span id="version"></span>Android 8.0+　·　首次使用需激活</small
+          >
+        </div>
+        <div class="demo">
+          <div class="screen">
+            <div class="bar">
+              <b>castman</b><span>●　已连接　　 09:41</span>
+            </div>
+            <div class="panes">
+              <div class="map">
+                <svg viewBox="0 0 400 280" preserveAspectRatio="xMidYMid slice">
+                  <defs>
+                    <pattern
+                      id="city"
+                      width="78"
+                      height="65"
+                      patternTransform="rotate(-18)"
+                      patternUnits="userSpaceOnUse"
+                    >
+                      <rect width="78" height="65" fill="#fbfaf4" />
+                      <rect
+                        x="3"
+                        y="3"
+                        width="45"
+                        height="59"
+                        rx="5"
+                        fill="#d9dfdb"
+                      />
+                      <rect
+                        x="52"
+                        y="3"
+                        width="23"
+                        height="59"
+                        rx="4"
+                        fill="#e4e5db"
+                      />
+                    </pattern>
+                  </defs>
+                  <rect width="400" height="280" fill="url(#city)" />
+                  <path
+                    fill="#b6d7ae"
+                    d="M0 140L85 112 107 166 16 205Z M265 15L395 0 365 112 282 85Z"
+                  />
+                  <path
+                    stroke="#91cde0"
+                    stroke-width="40"
+                    fill="none"
+                    d="M-40 80Q110 60 183 157T460 256"
+                  />
+                  <g stroke="white" stroke-width="10" fill="none">
+                    <path
+                      d="M-10 230L420 89M93 -20L200 300M333 -40L240 320M0 125L400 10"
+                    />
+                  </g>
+                  <path
+                    d="M152 302L116 192 263 144 287 55 372 30"
+                    stroke="#1371ec"
+                    stroke-width="9"
+                    fill="none"
+                    stroke-linejoin="round"
+                  />
+                  <circle
+                    cx="372"
+                    cy="30"
+                    r="10"
+                    fill="#e45737"
+                    stroke="white"
+                    stroke-width="4"
+                  />
+                  <path
+                    d="M149 196L174 177 171 208 163 195Z"
+                    stroke="white"
+                    stroke-width="3"
+                    fill="#104fca"
+                  />
+                </svg>
+                <div class="nav"><em>↱</em> 800 m　滨江路</div>
+                <div class="eta">12 分钟　6.8 km</div>
+              </div>
+              <div class="music">
+                <div class="cover">
+                  <svg viewBox="0 0 200 200">
+                    <defs>
+                      <linearGradient id="sky" x2="0" y2="1">
+                        <stop stop-color="#df775c" />
+                        <stop offset="1" stop-color="#ffe7b1" />
+                      </linearGradient>
+                    </defs>
+                    <rect width="200" height="200" fill="url(#sky)" />
+                    <circle fill="#fff3c0" cx="123" cy="81" r="36" />
+                    <path fill="#b36951" d="M0 70L44 92 68 86 200 153V200H0Z" />
+                    <path
+                      fill="#634853"
+                      d="M0 166L84 118 109 127 200 78V200H0Z"
+                    />
+                    <path fill="#202e39" d="M0 117L130 162 200 140V200H0Z" />
+                    <path
+                      fill="#ffc99b"
+                      d="M120 155Q52 159 112 175L160 200H100Q94 180 75 171T120 155"
+                    />
+                  </svg>
+                </div>
+                <div><b>沿海公路</b><br /><span>Coastal Drive</span></div>
+                <div class="progress"></div>
+                <strong>◀ Ⅱ ▶</strong>
+              </div>
+            </div>
+            <div class="dock">
+              ⌂　应用列表　　　▣　切换布局　　　◉　声音　　　⛶　全屏
+            </div>
+          </div>
+          <div class="caption">
+            <span>双屏投屏示意</span><span>go.castman.org</span>
+          </div>
+        </div>
+      </section>
+      <section class="steps" id="guide">
+        <h2>第一次使用</h2>
+        <div class="grid">
+          <div class="step">
+            <span class="tag">01</span><b>手机安装并激活</b>
+            <p>Android 11 及以上可使用无线调试，也可以连接电脑激活。</p>
+          </div>
+          <div class="step">
+            <span class="tag">02</span><b>车机打开投屏页</b>
+            <p>将手机连上车机热点，在车机浏览器输入 go.castman.org。</p>
+          </div>
+          <div class="step">
+            <span class="tag">03</span><b>扫码，选择应用</b>
+            <p>用 castman 扫描车机上的二维码，配对后在车机上选择应用。</p>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <div class="logo"><img alt="" src="/favicon.svg" />castman</div>
+      <small>请在停车后操作，行驶中请专注驾驶。</small>
+    </footer>
+    <script>
+      fetch("https://download.castman.org/api/app/latest")
+        .then((r) => r.json())
+        .then((m) => {
+          if (m.available)
+            document.querySelector("#version").textContent =
+              "v" + m.versionName + "　·　";
+        })
+        .catch(() => {
+          /* Direct download stays available when metadata is offline. */
+        });
+    </script>
+  </body>
+</html>

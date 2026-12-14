@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Splits a built Android APK into <= 16 MiB chunks and atomically publishes it
+ * Splits a built Android APK into <= 20 MiB chunks and atomically publishes it
  * to Cloudflare Workers KV (`APK_RELEASES`) with content-addressed chunk keys.
  *
  * Usage:
@@ -103,7 +103,7 @@ function main() {
   }
 
   const fileName = (
-    args["file-name"] || `niocast-v${versionName.replace(/[^A-Za-z0-9._-]/g, "_")}.apk`
+    args["file-name"] || `castman-v${versionName.replace(/[^A-Za-z0-9._-]/g, "_")}.apk`
   ).trim();
 
   const stat = fs.statSync(absApkPath);
@@ -116,7 +116,7 @@ function main() {
   // Compute SHA-256 while streaming the file
   const hash = crypto.createHash("sha256");
   const fd = fs.openSync(absApkPath, "r");
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "niocast-apk-kv-"));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "castman-apk-kv-"));
 
   try {
     const readBuf = Buffer.allocUnsafe(1024 * 1024);
@@ -136,6 +136,10 @@ function main() {
     );
 
     const prevManifest = readPreviousManifest();
+    if (prevManifest && prevManifest.versionCode >= versionCode) {
+      if (prevManifest.versionCode === versionCode && prevManifest.sha256 === sha256) return;
+      throw new Error("Published versionCode must increase");
+    }
 
     // 1. Write and upload all binary chunks FIRST (atomic cutover)
     for (let idx = 0; idx < chunkCount; idx++) {

@@ -6,7 +6,7 @@ import {
   shouldSubmitOnEnterKey,
 } from "../src/core/inputController.ts";
 import {
-  buildNioCastFocusWavBytes,
+  buildCastmanFocusWavBytes,
   isCinemaApp,
   MEDIA_FOCUS_DURATION_SEC,
   MEDIA_FOCUS_ELEMENT_ID,
@@ -227,10 +227,10 @@ test("computeBottomDockClearancePx reserves space only for explicit overrides", 
   );
 });
 
-test("NIO Cast branding and media controls match the web app and manifest", () => {
-  assert.equal(THEME_STORAGE_KEY, "niocast_theme");
-  assert.equal(PASSCODE_STORAGE_KEY, "niocast_passcode");
-  assert.equal(MEDIA_FOCUS_ELEMENT_ID, "niocast-media-focus");
+test("castman branding and media controls match the web app and manifest", () => {
+  assert.equal(THEME_STORAGE_KEY, "castman_theme");
+  assert.equal(PASSCODE_STORAGE_KEY, "castman_passcode");
+  assert.equal(MEDIA_FOCUS_ELEMENT_ID, "castman-media-focus");
   assert.equal(MEDIA_FOCUS_SAMPLE_RATE, 16_000);
   assert.equal(MEDIA_FOCUS_DURATION_SEC, 20);
   assert.equal(MEDIA_FOCUS_VOLUME, 0.01);
@@ -238,7 +238,7 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
   assert.equal(isCinemaApp("com.ss.android.ugc.aweme"), true);
   assert.equal(isCinemaApp("com.autonavi.minimap"), false);
 
-  const wav = buildNioCastFocusWavBytes(1, 16_000);
+  const wav = buildCastmanFocusWavBytes(1, 16_000);
   assert.equal(wav.length, 44 + 16_000 * 2);
   const dv = new DataView(wav.buffer);
   assert.equal(dv.getUint32(24, true), 16_000);
@@ -253,14 +253,14 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
     indexHtml,
     /id="btn-screen-toggle"[\s\S]*?<span>手机熄屏<\/span>[\s\S]*?id="screen-toggle-sub"[^>]*>当前亮屏<\/div>[\s\S]*?<\/button>/,
   );
-  assert.match(indexHtml, /<title>NIO Cast<\/title>/);
+  assert.match(indexHtml, /<title>castman<\/title>/);
   assert.match(
     indexHtml,
     /id="btn-audio-route"[\s\S]*?id="audio-route-sub"[^>]*>手机 \/ 蓝牙<\/div>[\s\S]*?<\/button>/,
   );
   assert.match(indexHtml, /id="btn-retry-connect"[^>]*>手动重试<\/button>/);
   assert.match(indexHtml, /id="btn-reset-connection"[^>]*>重置连接<\/button>/);
-  assert.match(manifest, /"name":\s*"NIO Cast"/);
+  assert.match(manifest, /"name":\s*"castman"/);
   assert.equal(manifest.includes("公网"), false);
 
   assert.match(indexHtml, /<link rel="icon" href="\/favicon\.ico" sizes="32x32" \/>/);
@@ -331,8 +331,8 @@ test("NIO Cast branding and media controls match the web app and manifest", () =
   assert.equal(displaySlotTs.includes('data-act="large-screen"'), false);
   assert.match(displaySlotTs, /resolveDefaultLargeScreen/);
   assert.match(displaySlotTs, /largeScreen:\s*this\.largeScreen/);
-  assert.match(mainTs, /niocast_large_screen_policy/);
-  assert.equal(mainTs.includes("niocast_app_large_screen_prefs"), false);
+  assert.match(mainTs, /castman_large_screen_policy/);
+  assert.equal(mainTs.includes("castman_app_large_screen_prefs"), false);
 
   // UI modification round checks
   assert.match(indexHtml, /id="btn-browser-label"[\s\S]*?class="car-label-edit-icon"/);

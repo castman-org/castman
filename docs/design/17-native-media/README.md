@@ -1,6 +1,6 @@
-# 17 · NIO Cast 原生媒体架构与开发交接
+# 17 · castman 原生媒体架构与开发交接
 
-2026-12-13 · 设计版本 1.2 · 代码基线 [a1b54d8](https://github.com/liweinan0423/android-screen-cast/commit/a1b54d8360db4842ad88d5f2d356103902191d57) · **原生路径待开发、待实测**。Antigravity 负责分阶段实现并提交证据，Codex 负责独立复核。本文取代[调研 16](../../research/16-libwebrtc-native-media-migration-architecture.md)作为本轮开发依据。既有研究用于追溯背景，旧路线图中的公网中继、透传编码和收益预测不进入本期。
+2026-12-13 · 设计版本 1.2 · 代码基线 [a1b54d8](https://github.com/castman-org/castman/commit/a1b54d8360db4842ad88d5f2d356103902191d57) · **原生路径待开发、待实测**。Antigravity 负责分阶段实现并提交证据，Codex 负责独立复核。本文取代[调研 16](../../research/16-libwebrtc-native-media-migration-architecture.md)作为本轮开发依据。既有研究用于追溯背景，旧路线图中的公网中继、透传编码和收益预测不进入本期。
 
 **第一批只做 M0 和 P0。** 先固定现有 DataChannel（DC）基线，再修复独立屏输入隔离、应用保护与退出清理。交付后由 Codex 复核。第二批 P1 在 DC 上验证三路调度与守护进程恢复。执行细节与通过条件见[验收矩阵](acceptance.md)。下文 M1 至 M5 为后备方案，当前不启动。
 
@@ -77,7 +77,7 @@ flowchart LR
 
 ### 生命周期与所有权
 
-`NioCastSessionService` 统一处理启动、停止、接管、网络和音频意图。每个 PC 一个协商队列，每个槽一个有序事件队列，硬编名额由进程级调度器管理。不得在 WebRTC 回调、Binder、主线程和 GL 线程同步等待其他队列。所有异步任务携带创建时的对象与代次，停止后回调仅回收自己的资源。
+`CastmanSessionService` 统一处理启动、停止、接管、网络和音频意图。每个 PC 一个协商队列，每个槽一个有序事件队列，硬编名额由进程级调度器管理。不得在 WebRTC 回调、Binder、主线程和 GL 线程同步等待其他队列。所有异步任务携带创建时的对象与代次，停止后回调仅回收自己的资源。
 
 - **网络重连**。复用当前活动虚拟屏与应用任务的前提是原租约、授权和 PC 都有效。ICE restart 不重开窗口。更换 PC 必须终止旧租约，清除所有旧输入与缓存，由新会话重新确认用户意图。
 - **静止**。保留当前采集面；不因编码帧率低、没有 RTP 或页面静止单独触发重连。只在当前源已有真实有效纹理后做有界补帧。应用冻结和媒体恢复单独计数。

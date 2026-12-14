@@ -68,7 +68,7 @@ async function readBounded(stream: ReadableStream<Uint8Array>, limit: number): P
 
 export function formatDiagnosticLogText(record: DiagnosticLogRecord): string {
   const lines: string[] = [
-    `=== NIO Cast Diagnostic Log ${record.id} ===`,
+    `=== castman Diagnostic Log ${record.id} ===`,
     `source: ${record.source}`,
     `uploadedAt: ${record.uploadedAt}`,
     `roomId: ${record.roomId ?? "-"}`,

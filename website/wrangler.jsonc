@@ -1,0 +1,21 @@
+{
+  "name": "castman-site",
+  "main": "index.js",
+  "compatibility_date": "2026-12-09",
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "www.castman.org",
+      "custom_domain": true
+    },
+    {
+      "pattern": "castman.org",
+      "custom_domain": true
+    }
+  ],
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  }
+}

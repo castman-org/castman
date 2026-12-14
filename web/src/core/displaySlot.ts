@@ -3,7 +3,7 @@ import {
   NC_CMD,
   type ControlMessage,
   type StageId,
-} from "@niocast/shared";
+} from "@castman/shared";
 import { DisplayInputController } from "./inputController.ts";
 import { webDiagLog } from "./diagLog.ts";
 import { isCinemaApp } from "./mediaKey.ts";

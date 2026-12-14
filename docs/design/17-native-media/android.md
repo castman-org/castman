@@ -8,19 +8,19 @@
 
 ### 文件与职责
 
-下表 Kotlin 路径相对 [android/app/src/main/java/com/niocast](../../../android/app/src/main/java/com/niocast)。在 [build.gradle.kts](../../../android/app/build.gradle.kts) 打开 `buildFeatures.aidl`，接口放入 `android/app/src/main/aidl/com/niocast/ipc/`。
+下表 Kotlin 路径相对 [android/app/src/main/java/org/castman](../../../android/app/src/main/java/org/castman)。在 [build.gradle.kts](../../../android/app/build.gradle.kts) 打开 `buildFeatures.aidl`，接口放入 `android/app/src/main/aidl/org/castman/ipc/`。
 
 | 修改点 | 实现边界 |
 |---|---|
-| [privilege/PrivilegeManager.kt](../../../android/app/src/main/java/com/niocast/privilege/PrivilegeManager.kt)、新增 `ipc/DaemonBootstrapProvider.kt` | 管理激活、版本握手和唯一守护进程。更新无线、USB 激活及退出检查。 |
-| [service/NioCastSessionService.kt](../../../android/app/src/main/java/com/niocast/service/NioCastSessionService.kt)、新增 `ipc/DisplayHostClient.kt` | 每个 PC 打开一份本机租约，持有回调 Binder、超时和死亡通知。 |
-| [daemon/DisplayHostDaemon.kt](../../../android/app/src/main/java/com/niocast/daemon/DisplayHostDaemon.kt)、[daemon/VirtualDisplaySession.kt](../../../android/app/src/main/java/com/niocast/daemon/VirtualDisplaySession.kt) | 将屏幕、任务与输出端分离。每槽独占一个输出端，允许在占位面、守护进程编码面和 App 采集面之间切换。 |
-| [webrtc/WebRtcCastManager.kt](../../../android/app/src/main/java/com/niocast/webrtc/WebRtcCastManager.kt)、新增 `webrtc/StageRouteController.kt`、`webrtc/StageTextureSource.kt`、`webrtc/TrackingEncoderFactory.kt` | 分别管理 PC、路径事务、纹理采集、实际硬编占用与释放。 |
+| [privilege/PrivilegeManager.kt](../../../android/app/src/main/java/org/castman/privilege/PrivilegeManager.kt)、新增 `ipc/DaemonBootstrapProvider.kt` | 管理激活、版本握手和唯一守护进程。更新无线、USB 激活及退出检查。 |
+| [service/CastmanSessionService.kt](../../../android/app/src/main/java/org/castman/service/CastmanSessionService.kt)、新增 `ipc/DisplayHostClient.kt` | 每个 PC 打开一份本机租约，持有回调 Binder、超时和死亡通知。 |
+| [daemon/DisplayHostDaemon.kt](../../../android/app/src/main/java/org/castman/daemon/DisplayHostDaemon.kt)、[daemon/VirtualDisplaySession.kt](../../../android/app/src/main/java/org/castman/daemon/VirtualDisplaySession.kt) | 将屏幕、任务与输出端分离。每槽独占一个输出端，允许在占位面、守护进程编码面和 App 采集面之间切换。 |
+| [webrtc/WebRtcCastManager.kt](../../../android/app/src/main/java/org/castman/webrtc/WebRtcCastManager.kt)、新增 `webrtc/StageRouteController.kt`、`webrtc/StageTextureSource.kt`、`webrtc/TrackingEncoderFactory.kt` | 分别管理 PC、路径事务、纹理采集、实际硬编占用与释放。 |
 
 ### 激活与授权顺序
 
-1. 升级时先结束旧会话、恢复面板，由现有 ADB 激活通道核对旧守护进程的 UID、入口和 APK 路径，要求它正常退出。确认旧实例已退且旧端口已关闭，再启动新版。若身份不明、旧实例未退或 ADB 不可用，停止并提示重新激活。删除 `ensureDaemonAndConnect` 中允许以旧 Socket 代替新版本握手的逻辑。新版不监听 `127.0.0.1:39481`，不以端口可连判定激活成功。
-2. 在 [AndroidManifest.xml](../../../android/app/src/main/AndroidManifest.xml) 单独注册 `${applicationId}.daemon.bootstrap`。此跨 UID Provider 只导出登记用 `call`，关闭 URI 授权，拒绝其余方法。App 在已授权激活或恢复时打开一次性限时登记窗口。守护进程用 [HiddenApi.getShellContext](../../../android/app/src/main/java/com/niocast/daemon/HiddenApi.kt) 请求登记，经 [Bundle.putBinder](https://developer.android.com/reference/android/os/Bundle#putBinder(java.lang.String,%20android.os.IBinder)) 提交 `IDisplayHost`。Provider 在 Binder 入口先查 [Binder.getCallingUid()](https://developer.android.com/reference/android/os/Binder#getCallingUid()) 为 2000，再消费登记窗口，核对版本、安装路径与接口版，拒绝并发替换。把 shell 视为已获信任的激活主体，UID 无法区分同属 shell 的进程。
+1. 升级时先结束旧会话、恢复面板，由现有 ADB 激活通道核对旧守护进程的 UID、入口和 APK 路径，要求它正常退出。确认旧实例已退且旧端口已关闭，再启动新版。若身份不明、旧实例未退或 ADB 不可用，停止并提示重新激活。删除 `ensureDaemonAndConnect` 中允许以旧 Socket 代替新版本握手的逻辑。新版不监听 `127.0.0.1:39482`，不以端口可连判定激活成功。
+2. 在 [AndroidManifest.xml](../../../android/app/src/main/AndroidManifest.xml) 单独注册 `${applicationId}.daemon.bootstrap`。此跨 UID Provider 只导出登记用 `call`，关闭 URI 授权，拒绝其余方法。App 在已授权激活或恢复时打开一次性限时登记窗口。守护进程用 [HiddenApi.getShellContext](../../../android/app/src/main/java/org/castman/daemon/HiddenApi.kt) 请求登记，经 [Bundle.putBinder](https://developer.android.com/reference/android/os/Bundle#putBinder(java.lang.String,%20android.os.IBinder)) 提交 `IDisplayHost`。Provider 在 Binder 入口先查 [Binder.getCallingUid()](https://developer.android.com/reference/android/os/Binder#getCallingUid()) 为 2000，再消费登记窗口，核对版本、安装路径与接口版，拒绝并发替换。把 shell 视为已获信任的激活主体，UID 无法区分同属 shell 的进程。
 3. 守护进程按目标 Android 用户解析 Provider 归属包、完整 UID、安装源 APK 路径和签名摘要，须与启动它的受信 APK 一致。只接受该 UID 发起的 `openSession(sessionId, callback)`，返回仅本 PC 有效的 `IStageSink` Binder。每次事务在切线程前复核调用 UID 和租约，App 回调同样校验 shell UID 与租约。双方用 [linkToDeath](https://developer.android.com/reference/android/os/IBinder#linkToDeath(android.os.IBinder.DeathRecipient,%20int)) 监控对端。激活缓存只作提示，进程更换后重新握手。
 4. 经 Binder 交付 [ParcelFileDescriptor.createSocketPair()](https://developer.android.com/reference/android/os/ParcelFileDescriptor#createSocketPair()) 的写端。每次进入 `dc` 新建该槽专用视频管道，会话级音频和遥测另走独立管道。复用原 NC 帧解析，限制包长，拒绝槽位与类型不符的包。守护进程只写，App 只读，双方立即关闭多余副本。旧队列、读循环及异步发送任务捕获创建时的代号，切换即作废。控制、退出、输入与电源均走类型化 Binder，移除旧 TCP 命令分发入口。
 
@@ -73,24 +73,24 @@ Binder 线程只验参和入队，屏幕线程串行执行，异步回调携带 
 以下约束从现有 DC 路径开始验证。M2a 搬迁 Binder、M2b 改采集面、M3 引入资源调度时都要保留。
 
 - [Web ABR](../../../web/src/core/videoDecoder.ts) 已取消连续低帧率触发降档。自然静止、静音和焦点变化都不能单独触发重建。温控、网络或用户档位导致的预算变化仅在当前输出端更新。将申请值、调用结果、实际编码帧率与码率分开记录。[MediaCodec.setParameters](https://developer.android.com/reference/android/media/MediaCodec#setParameters(android.os.Bundle)) 允许部分参数静默失效。用持续运动源验证限帧，不能根据 `targetMaxFps` 宣称已经生效。
-- [VirtualDisplaySession.requestKeyFrame](../../../android/app/src/main/java/com/niocast/daemon/VirtualDisplaySession.kt) 在后续 IDR 请求到达时检查本实例曾有输出、等待至少 2500 ms、距上次强制重建至少 8000 ms。这是 DC 的重建下限，非自动超时任务。曾有输出也不能证明源当前有变化。不要让通用恢复计时器绕过这些限制。未出过首帧时检查源、任务与挂面，按首帧事务处理，禁止反复重建。native 走原生反馈及本代刷新，不套用 DC 的重建逻辑。
+- [VirtualDisplaySession.requestKeyFrame](../../../android/app/src/main/java/org/castman/daemon/VirtualDisplaySession.kt) 在后续 IDR 请求到达时检查本实例曾有输出、等待至少 2500 ms、距上次强制重建至少 8000 ms。这是 DC 的重建下限，非自动超时任务。曾有输出也不能证明源当前有变化。不要让通用恢复计时器绕过这些限制。未出过首帧时检查源、任务与挂面，按首帧事务处理，禁止反复重建。native 走原生反馈及本代刷新，不套用 DC 的重建逻辑。
 
 ## 5. 应用保护与面板状态
 
 ### 应用保护归属可见任务
 
-现有 [DisplayHostDaemon](../../../android/app/src/main/java/com/niocast/daemon/DisplayHostDaemon.kt) 在打开、重新可见和每 20 秒巡检时尝试普通 Doze 白名单、300 秒临时豁免与 ACTIVE 待机分组。三者作用期和清理方式不同。[Android Doze 豁免](https://developer.android.com/training/monitoring-device-state/doze-standby)不能直接证明某厂商不会冻结该 UID。M0 如实记录当前行为。下列规则用于后续加固，不能写成基线已实现。
+现有 [DisplayHostDaemon](../../../android/app/src/main/java/org/castman/daemon/DisplayHostDaemon.kt) 在打开、重新可见和每 20 秒巡检时尝试普通 Doze 白名单、300 秒临时豁免与 ACTIVE 待机分组。三者作用期和清理方式不同。[Android Doze 豁免](https://developer.android.com/training/monitoring-device-state/doze-standby)不能直接证明某厂商不会冻结该 UID。M0 如实记录当前行为。下列规则用于后续加固，不能写成基线已实现。
 
 1. 守护进程用一个串行队列管理 `CastAppProtection`。按真实 Android 用户、UID、包名聚合，持有者为已核验可见的 `sessionId + stageId + generation`。主屏镜像、未验证目标不借此申请第三方保护。不同包共用 UID 时不把一个包的设置当成另一包的原始状态。无法确认用户或作用域时跳过该策略并记录，不硬编码 user 0。
 2. 开槽或恢复可见且任务归属已确认才加入。相同应用双槽只申请一次，退出一个仍保护另一个。布局、换编码器、park、同 PC 重新协商和 DC ↔ native 切换不改持有者。换应用、隐藏、启动失败、关槽、断连和撤权重新计算集合，最后一个可见持有者离开就停止续期。刷新任务携租约代次，执行前及返回后复核，过期结果不得重新登记。终止时先废弃租约，再在同一队列收尾，避免异步添加晚于清理。
 3. 优先验证只用会话期内可到期的临时保护。记录最后成功续期及实际到期，停投后区分尚在有效期和持续续期。禁止默认写入普通白名单或反复强制 ACTIVE。若目标 ROM 在临时模式下退化，保留该平台的现有发行版本，单独评估经用户明确授权的兼容策略，不能静默削弱防冻效果或扩大系统修改。
-4. 兼容策略对已有设置只读。当前 [HiddenApi.isPowerSaveWhitelisted](../../../android/app/src/main/java/com/niocast/daemon/HiddenApi.kt) 可返回 null，未知时不做可持续生效的写入。不能证明写入归属、不能恢复或用户随后改过时，禁止盲目覆盖或删除。临时豁免、普通白名单、待机分组分别验证。清理先确认结果再删除自有记录，失败留待核查。不得把系统自行改变的待机分组强制写回。异常死亡后也要检查残留，不能只靠 finally 或 shutdown hook。
+4. 兼容策略对已有设置只读。当前 [HiddenApi.isPowerSaveWhitelisted](../../../android/app/src/main/java/org/castman/daemon/HiddenApi.kt) 可返回 null，未知时不做可持续生效的写入。不能证明写入归属、不能恢复或用户随后改过时，禁止盲目覆盖或删除。临时豁免、普通白名单、待机分组分别验证。清理先确认结果再删除自有记录，失败留待核查。不得把系统自行改变的待机分组强制写回。异常死亡后也要检查残留，不能只靠 finally 或 shutdown hook。
 
 ### 物理熄屏与系统锁屏
 
-[NioCastSessionService](../../../android/app/src/main/java/com/niocast/service/NioCastSessionService.kt) 在部分 SCREEN_OFF 广播后会请求保持唤醒并关闭面板。[ACTION_SCREEN_OFF](https://developer.android.com/reference/android/content/Intent#ACTION_SCREEN_OFF) 说明设备进入非交互态，不能单凭它判断按键原因或用户意图。区分用户请求、系统交互态、Keyguard、面板操作 ACK。用户显式要求亮屏后不得因延迟广播立刻反向操作。未经授权不主动唤醒真锁屏设备。不能判定时尊重系统状态。同一 PC 的增轨或 ICE restart 保留面板归属和最近确认状态，状态不确定时向守护进程复核，不能根据重新协商直接清零。
+[CastmanSessionService](../../../android/app/src/main/java/org/castman/service/CastmanSessionService.kt) 在部分 SCREEN_OFF 广播后会请求保持唤醒并关闭面板。[ACTION_SCREEN_OFF](https://developer.android.com/reference/android/content/Intent#ACTION_SCREEN_OFF) 说明设备进入非交互态，不能单凭它判断按键原因或用户意图。区分用户请求、系统交互态、Keyguard、面板操作 ACK。用户显式要求亮屏后不得因延迟广播立刻反向操作。未经授权不主动唤醒真锁屏设备。不能判定时尊重系统状态。同一 PC 的增轨或 ICE restart 保留面板归属和最近确认状态，状态不确定时向守护进程复核，不能根据重新协商直接清零。
 
-保留 [HiddenApi.wakeUpPhysicalDisplay](../../../android/app/src/main/java/com/niocast/daemon/HiddenApi.kt) 的显式释放。守护进程主 Looper 未运行消息循环，不依赖其定时回调释放脉冲锁。面板常驻锁、短唤醒脉冲和会话 CPU 锁分别记录，因断开或终止释放时不得误开新脉冲。
+保留 [HiddenApi.wakeUpPhysicalDisplay](../../../android/app/src/main/java/org/castman/daemon/HiddenApi.kt) 的显式释放。守护进程主 Looper 未运行消息循环，不依赖其定时回调释放脉冲锁。面板常驻锁、短唤醒脉冲和会话 CPU 锁分别记录，因断开或终止释放时不得误开新脉冲。
 
 保持服务电源事件、守护进程面板状态和目标应用运行状态分离。物理熄屏沿用已获授权的偏好，确认设备处于交互态，取得有期限的唤醒锁后执行，只有成功应答才标记生效。它不提供锁屏保护。真锁屏尊重用户电源键，不主动解锁。部分面板失败立即回滚并禁用该能力。本机租约初值 15 秒，由持有活动控制权的前台服务每 5 秒调用一次 renew，计时使用 elapsedRealtime。租约不依赖公网；超时或 Binder 死亡立即终止。接管、末槽关闭、租约失效或 App 死亡时取消输入，恢复本会话关闭的面板，释放锁、屏幕和临时资源，保留既有省电设定。守护进程被强杀时无法依赖 shutdown hook，App 检测死亡后尝试重新激活并恢复，失败提示用物理键恢复，禁止继续自动熄屏。
 

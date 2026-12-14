@@ -11,7 +11,7 @@ import {
   type StreamSlotQualityTarget,
   type StreamTelemetryMessage,
   type TransportPath,
-} from "@niocast/shared";
+} from "@castman/shared";
 import { OpusAudioPlayer, type AudioPlayerStats } from "./audioPlayer.ts";
 import {
   evaluateDataPlaneRecovery,
@@ -46,7 +46,7 @@ export interface ParsedIceCandidate {
 }
 
 const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-const LAST_CONNECTED_LOCAL_IP_KEY = "niocast.lastLocalIp";
+const LAST_CONNECTED_LOCAL_IP_KEY = "castman.lastLocalIp";
 export const TCP_CANDIDATE_FALLBACK_DELAY_MS = 1_500;
 export const FAST_ICE_REROLL_MS = 2_800;
 export const MAX_FAST_ICE_REROLLS = 6;

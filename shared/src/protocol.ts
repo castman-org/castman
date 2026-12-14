@@ -16,7 +16,7 @@ export type VideoChannelName = (typeof DATA_CHANNELS.VIDEO)[number];
 export const STAGE_IDS = ["stage-0", "stage-1", "stage-2"] as const;
 export type StageId = (typeof STAGE_IDS)[number];
 
-export const HOME_SCREEN_TARGET = "@niocast/home";
+export const HOME_SCREEN_TARGET = "@castman/home";
 
 export function stageIdToSlotIndex(stageId: StageId): 0 | 1 | 2 {
   switch (stageId) {

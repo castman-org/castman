@@ -1,19 +1,10 @@
-name: Deploy Web & Cloudflare Worker
+name: Deploy castman projection and download
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "web/**"
-      - "worker/**"
-      - "shared/**"
-      - "package.json"
-      - "package-lock.json"
-      - ".github/workflows/deploy-web.yml"
   workflow_dispatch:
     inputs:
       version_name:
-        description: "前端版本号（留空则自动使用 <major>.<minor>.<run_number>）"
+        description: "前端版本号（留空则使用 web/package.json 版本）"
         required: false
         default: ""
 
@@ -63,13 +54,11 @@ jobs:
         id: meta
         env:
           INPUT_VERSION: ${{ inputs.version_name }}
-          RUN_NUMBER: ${{ github.run_number }}
         run: |
           if [ -n "$INPUT_VERSION" ]; then
             WEB_VERSION="${INPUT_VERSION#v}"
           else
-            BASE_MM="$(node -p "const [maj='1', min='0'] = require('./web/package.json').version.split('.'); maj + '.' + min")"
-            WEB_VERSION="${BASE_MM}.${RUN_NUMBER}"
+            WEB_VERSION="$(node -p "require('./web/package.json').version")"
           fi
           echo "web_version=${WEB_VERSION}" >> "$GITHUB_OUTPUT"
           echo "Resolved web version: v${WEB_VERSION}"

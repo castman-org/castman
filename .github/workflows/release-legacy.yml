@@ -1,0 +1,66 @@
+name: Publish legacy migration
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: Legacy code (higher than 154)
+        required: true
+        default: "155"
+permissions:
+  contents: read
+concurrency: legacy-migration
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Verify independent production channel and prepare pinned legacy source
+        env:
+          CODE: ${{ inputs.version_code }}
+        run: |
+          [[ "$CODE" =~ ^[1-9][0-9]*$ ]]
+          (( CODE > 154 ))
+          current=$(curl -fsS https://nio-cast.wnli.cc/api/app/latest?fresh=1 | jq -er .versionCode)
+          (( CODE > current ))
+          curl -fsS https://www.castman.org/ > "$RUNNER_TEMP/site.html"
+          grep -q go.castman.org "$RUNNER_TEMP/site.html"
+          curl -fsS https://go.castman.org/api/health | jq -e '.service == "castman-app"'
+          curl -fsS https://download.castman.org/api/app/latest | jq -e '.available and (.fileName | startswith("castman-v"))'
+          echo "APP_VERSION_CODE=$CODE" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=1.0.$((CODE-100))" >> "$GITHUB_ENV"
+          bash legacy/prepare.sh "$RUNNER_TEMP/old"
+      - name: Build signed migration
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          DEFAULT_SERVER_URL: https://nio-cast.wnli.cc
+        run: |
+          (cd "$RUNNER_TEMP/old/android" && ./gradlew testDebugUnitTest assembleRelease)
+          bash scripts/check-release.sh "$RUNNER_TEMP/old/android/app/build/outputs/apk/release/app-release.apk" com.niocast.cloud "$APP_VERSION_CODE" "$APP_VERSION_NAME"
+      - name: Verify legacy web
+        run: |
+          cd "$RUNNER_TEMP/old"
+          npm ci
+          npm test
+          npm run build
+      - name: Publish only to the original namespace and Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          cd "$RUNNER_TEMP/old"
+          node scripts/upload-apk-to-kv.mjs --apk android/app/build/outputs/apk/release/app-release.apk \
+            --version-name "$APP_VERSION_NAME" --version-code "$APP_VERSION_CODE" \
+            --notes "NIO Cast 已更名为 castman。请保留旧版直至新版安装、激活和扫码配对成功。"
+          npx --workspace=worker wrangler deploy

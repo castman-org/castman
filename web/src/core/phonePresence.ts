@@ -1,4 +1,4 @@
-import type { SignalingMessage } from "@niocast/shared";
+import type { SignalingMessage } from "@castman/shared";
 
 export type PhonePresenceState = "offline" | "checking" | "online" | "unresponsive";
 

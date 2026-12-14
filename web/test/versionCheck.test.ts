@@ -182,10 +182,10 @@ test("createWebUpdateChecker notifies once per version and respects dismiss unti
 test("buildForceReloadUrl preserves existing params and hash while setting _nc_r", () => {
   assert.equal(
     buildForceReloadUrl(
-      "https://nio-cast.wnli.cc/?room=room_abc&skin=cedar-obsidian&_nc_r=111#panel",
+      "https://go.castman.org/?room=room_abc&skin=cedar-obsidian&_nc_r=111#panel",
       999999,
     ),
-    "https://nio-cast.wnli.cc/?room=room_abc&skin=cedar-obsidian&_nc_r=999999#panel",
+    "https://go.castman.org/?room=room_abc&skin=cedar-obsidian&_nc_r=999999#panel",
   );
   assert.equal(
     buildForceReloadUrl("/?room=room_xyz#top", 12345),
@@ -195,17 +195,17 @@ test("buildForceReloadUrl preserves existing params and hash while setting _nc_r
 
 test("stripForceReloadParam removes only _nc_r and returns null when absent", () => {
   assert.equal(
-    stripForceReloadParam("https://nio-cast.wnli.cc/?room=room_abc&skin=classic"),
+    stripForceReloadParam("https://go.castman.org/?room=room_abc&skin=classic"),
     null,
   );
   assert.equal(
     stripForceReloadParam(
-      "https://nio-cast.wnli.cc/?room=room_abc&_nc_r=12345&skin=classic#hash",
+      "https://go.castman.org/?room=room_abc&_nc_r=12345&skin=classic#hash",
     ),
     "/?room=room_abc&skin=classic#hash",
   );
   assert.equal(
-    stripForceReloadParam("https://nio-cast.wnli.cc/?_nc_r=12345"),
+    stripForceReloadParam("https://go.castman.org/?_nc_r=12345"),
     "/",
   );
 });
@@ -226,7 +226,7 @@ test("prepareAndReloadForUpdate reloads directly without clearing cache when SW 
     navigate: (url) => {
       navigatedTo = url;
     },
-    getHref: () => "https://nio-cast.wnli.cc/?room=room_abc",
+    getHref: () => "https://go.castman.org/?room=room_abc",
     now: () => 1700000000000,
   });
 
@@ -255,7 +255,7 @@ test("prepareAndReloadForUpdate clears shell cache and navigates with _nc_r when
       events.push("navigate");
       navigatedTo = url;
     },
-    getHref: () => "https://nio-cast.wnli.cc/?room=room_abc&skin=cedar-obsidian#main",
+    getHref: () => "https://go.castman.org/?room=room_abc&skin=cedar-obsidian#main",
     now: () => 1700000000000,
   });
 
@@ -263,6 +263,6 @@ test("prepareAndReloadForUpdate clears shell cache and navigates with _nc_r when
   assert.deepEqual(events, ["prepare", "clear", "navigate"]);
   assert.equal(
     navigatedTo,
-    "https://nio-cast.wnli.cc/?room=room_abc&skin=cedar-obsidian&_nc_r=1700000000000#main",
+    "https://go.castman.org/?room=room_abc&skin=cedar-obsidian&_nc_r=1700000000000#main",
   );
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { WS_CLOSE_CODE } from "@niocast/shared";
+import { WS_CLOSE_CODE } from "@castman/shared";
 import {
   BROWSER_ID_STORAGE_KEY,
   BROWSER_LABEL_STORAGE_KEY,
@@ -26,10 +26,10 @@ import {
   TAB_CLIENT_ID_STORAGE_KEY,
 } from "../src/core/roomPolicy.ts";
 
-test("roomPolicy uses NIO Cast native storage keys", () => {
-  assert.equal(ROOM_STORAGE_KEY, "niocast_room_id");
-  assert.equal(PAIRING_GRANT_STORAGE_KEY, "niocast_pair_ticket");
-  assert.equal(TAB_CLIENT_ID_STORAGE_KEY, "niocast_tab_id");
+test("roomPolicy uses castman native storage keys", () => {
+  assert.equal(ROOM_STORAGE_KEY, "castman_room_id");
+  assert.equal(PAIRING_GRANT_STORAGE_KEY, "castman_pair_ticket");
+  assert.equal(TAB_CLIENT_ID_STORAGE_KEY, "castman_tab_id");
 });
 
 test("resolveInitialRoom generates only on first open and reuses stored room on refresh", () => {

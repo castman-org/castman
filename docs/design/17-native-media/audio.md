@@ -8,11 +8,11 @@
 
 | 阶段 | 手机端 | 网页端 |
 |---|---|---|
-| M0–M3 | [AudioCaptureSession](../../../android/app/src/main/java/com/niocast/daemon/AudioCaptureSession.kt) 保留 REMOTE_SUBMIX、Opus、静音检测、单调时间。M2a 后按 [本机桥](android.md) 送 NC 帧 | [webrtc.ts](../../../web/src/core/webrtc.ts) 继续接收 NA1，[audioPlayer.ts](../../../web/src/core/audioPlayer.ts) 保留播放、缓冲、漂移控制和静音 |
+| M0–M3 | [AudioCaptureSession](../../../android/app/src/main/java/org/castman/daemon/AudioCaptureSession.kt) 保留 REMOTE_SUBMIX、Opus、静音检测、单调时间。M2a 后按 [本机桥](android.md) 送 NC 帧 | [webrtc.ts](../../../web/src/core/webrtc.ts) 继续接收 NA1，[audioPlayer.ts](../../../web/src/core/audioPlayer.ts) 保留播放、缓冲、漂移控制和静音 |
 | M4 设备播放 | 缺省 `device`，不启动内录、停外部 PCM、无本地麦克风 | 停止网页音频输出和消费，保持 [mediaKey.ts](../../../web/src/core/mediaKey.ts) 的按键焦点行为 |
 | M4 网页播放 | `car` 且试验允许时，单一路 REMOTE_SUBMIX → 专用 PCM 管道 → App 外部 ADM → 一路 Opus sender | 全局一个 audio 元素，视频永远 muted。媒体故障且已有可用 DC 播放器时回 DC Opus，权限或播放策略拒绝则恢复 device |
 
-新增 Android `AudioRouteCoordinator` 取代 [NioCastSessionService.setAudioRoute](../../../android/app/src/main/java/com/niocast/service/NioCastSessionService.kt) 的先改状态再通知。统一接收网页 `audio.output`、手机、通知和快捷磁贴意图。区分 desired / applied / pending / failed。只有已应用的设备状态驱动网页、手机与磁贴。切焦点、全屏、换应用、单槽回退都不得启动第二份内录。关闭最后一槽、失去控制权、租约终止释放资源。保留原显式静音偏好，静音与切路由分开。
+新增 Android `AudioRouteCoordinator` 取代 [CastmanSessionService.setAudioRoute](../../../android/app/src/main/java/org/castman/service/CastmanSessionService.kt) 的先改状态再通知。统一接收网页 `audio.output`、手机、通知和快捷磁贴意图。区分 desired / applied / pending / failed。只有已应用的设备状态驱动网页、手机与磁贴。切焦点、全屏、换应用、单槽回退都不得启动第二份内录。关闭最后一槽、失去控制权、租约终止释放资源。保留原显式静音偏好，静音与切路由分开。
 
 ## 2. M4a 先证明无麦克风输入
 

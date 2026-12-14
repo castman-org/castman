@@ -47,18 +47,18 @@ val hasReleaseSigning = releaseStoreFile.exists() &&
     releaseKeyAlias.isNotBlank() &&
     releaseKeyPassword.isNotBlank()
 
-println("[NioCast] Release signing config: ${if (hasReleaseSigning) "RELEASE (${releaseStoreFile.name})" else "DEBUG FALLBACK"}")
+println("[Castman] Release signing config: ${if (hasReleaseSigning) "RELEASE (${releaseStoreFile.name})" else "DEBUG FALLBACK"}")
 
-val defaultServerUrl = resolveConfig("DEFAULT_SERVER_URL").trim().trimEnd('/')
+val defaultServerUrl = resolveConfig("DEFAULT_SERVER_URL", "https://go.castman.org").trim().trimEnd('/')
 val appVersionCode = resolveConfig("APP_VERSION_CODE", "1").toIntOrNull() ?: 1
 val appVersionName = resolveConfig("APP_VERSION_NAME", "1.0.0").ifBlank { "1.0.0" }
 
 android {
-    namespace = "com.niocast"
+    namespace = "org.castman"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.niocast.cloud"
+        applicationId = "org.castman"
         minSdk = 26
         targetSdk = 35
         versionCode = appVersionCode

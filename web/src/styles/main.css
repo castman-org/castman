@@ -1,5 +1,5 @@
 /* ==========================================================================
-   NIO Cast Car Head-Unit UI — ES8 Cedar Design System (Multi-Skin / Mode)
+   castman Car Head-Unit UI — ES8 Cedar Design System (Multi-Skin / Mode)
    Default Skin: cedar-obsidian (dark / light)
    Alternate Skins: cedar-natural | classic
    ========================================================================== */
@@ -1017,7 +1017,7 @@ select {
 .pairing-eyebrow {
   font-size: 12px;
   letter-spacing: 0.1em;
-  text-transform: uppercase;
+  text-transform: none;
   color: var(--skin-accent);
   font-weight: 500;
 }

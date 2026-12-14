@@ -33,8 +33,8 @@ export function getAutoTheme(date: Date = new Date()): "light" | "dark" {
   return nowHours >= sunrise && nowHours < sunset ? "light" : "dark";
 }
 
-export const THEME_STORAGE_KEY = "niocast_theme";
-export const SKIN_STORAGE_KEY = "niocast_skin";
+export const THEME_STORAGE_KEY = "castman_theme";
+export const SKIN_STORAGE_KEY = "castman_skin";
 
 export type ThemeMode = "light" | "dark";
 export type SkinId = "cedar-obsidian" | "cedar-natural" | "classic";
@@ -260,7 +260,7 @@ export function initViewportLayout(onViewportChange?: () => void): () => void {
     const queryInset = params.get("bottomInset");
     let storedInset: string | null = null;
     try {
-      storedInset = localStorage.getItem("niocast_bottom_inset");
+      storedInset = localStorage.getItem("castman_bottom_inset");
     } catch {
       // ignore storage errors
     }

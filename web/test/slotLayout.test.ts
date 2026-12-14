@@ -318,8 +318,8 @@ test("resolveEffectiveLargeScreen enforces home-screen exclusion, per-app overri
   // Home screen mirror never enables largeScreen
   assert.equal(
     resolveEffectiveLargeScreen({
-      packageName: "@niocast/home",
-      homeTarget: "@niocast/home",
+      packageName: "@castman/home",
+      homeTarget: "@castman/home",
       policy: "always",
       perAppOverride: true,
       landscape: true,
@@ -333,7 +333,7 @@ test("resolveEffectiveLargeScreen enforces home-screen exclusion, per-app overri
   assert.equal(
     resolveEffectiveLargeScreen({
       packageName: "com.autonavi.minimap",
-      homeTarget: "@niocast/home",
+      homeTarget: "@castman/home",
       policy: "wide",
       landscape: false,
       space: 1,
@@ -344,7 +344,7 @@ test("resolveEffectiveLargeScreen enforces home-screen exclusion, per-app overri
   assert.equal(
     resolveEffectiveLargeScreen({
       packageName: "com.autonavi.minimap",
-      homeTarget: "@niocast/home",
+      homeTarget: "@castman/home",
       policy: "wide",
       landscape: true,
       space: 1,
@@ -355,7 +355,7 @@ test("resolveEffectiveLargeScreen enforces home-screen exclusion, per-app overri
   assert.equal(
     resolveEffectiveLargeScreen({
       packageName: "com.tencent.mm",
-      homeTarget: "@niocast/home",
+      homeTarget: "@castman/home",
       policy: "wide",
       landscape: false,
       space: 2,
@@ -366,7 +366,7 @@ test("resolveEffectiveLargeScreen enforces home-screen exclusion, per-app overri
   assert.equal(
     resolveEffectiveLargeScreen({
       packageName: "tv.danmaku.bili",
-      homeTarget: "@niocast/home",
+      homeTarget: "@castman/home",
       policy: "wide",
       landscape: false,
       space: 1,
@@ -379,7 +379,7 @@ test("resolveEffectiveLargeScreen enforces home-screen exclusion, per-app overri
   assert.equal(
     resolveEffectiveLargeScreen({
       packageName: "com.tencent.mm",
-      homeTarget: "@niocast/home",
+      homeTarget: "@castman/home",
       policy: "off",
       perAppOverride: true,
       landscape: false,
@@ -391,7 +391,7 @@ test("resolveEffectiveLargeScreen enforces home-screen exclusion, per-app overri
   assert.equal(
     resolveEffectiveLargeScreen({
       packageName: "com.autonavi.minimap",
-      homeTarget: "@niocast/home",
+      homeTarget: "@castman/home",
       policy: "always",
       perAppOverride: false,
       landscape: true,

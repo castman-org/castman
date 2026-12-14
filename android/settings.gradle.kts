@@ -15,5 +15,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "NioCast"
+rootProject.name = "Castman"
 include(":app")

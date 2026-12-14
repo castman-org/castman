@@ -27,7 +27,7 @@ export interface DiagUploadResult {
 const MAX_EVENTS = 10_000;
 const RETENTION_MS = 24 * 60 * 60 * 1000;
 const MAX_BYTES = 3 * 1024 * 1024;
-const LEGACY_KEY = "niocast.diagnostics.v1";
+const LEGACY_KEY = "castman.diagnostics.v1";
 const encoder = new TextEncoder();
 
 class History {
@@ -76,7 +76,7 @@ class Journal {
 
   constructor() {
     this.db = new Promise((resolve, reject) => {
-      const request = indexedDB.open("niocast_diagnostics", 1);
+      const request = indexedDB.open("castman_diagnostics", 1);
       request.onupgradeneeded = () => request.result.createObjectStore("events");
       request.onerror = () => reject(request.error);
       request.onsuccess = () => resolve(request.result);

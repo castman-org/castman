@@ -8,7 +8,7 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="manifest" href="/manifest.webmanifest" />
-  <title>NIO Cast</title>
+  <title>castman</title>
   <script>
     (function () {
       try {
@@ -16,7 +16,7 @@
         var validSkins = { "cedar-obsidian": 1, "cedar-natural": 1, "classic": 1 };
         var qsSkin = params.get("skin");
         var lsSkin;
-        try { lsSkin = localStorage.getItem("niocast_skin"); } catch {}
+        try { lsSkin = localStorage.getItem("castman_skin"); } catch {}
         var skin = (qsSkin && validSkins[qsSkin]) ? qsSkin : ((lsSkin && validSkins[lsSkin]) ? lsSkin : "cedar-obsidian");
         var qsTheme = params.get("theme");
         var prefLight = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches;
@@ -41,7 +41,7 @@
       <div class="topbar-left">
         <button class="car-label-pill" id="btn-browser-label" type="button" title="点击修改当前车机名称">
           <span class="status-dot" id="conn-dot"></span>
-          <span class="car-label-text" id="browser-label-text">蔚来 ES8</span>
+          <span class="car-label-text" id="browser-label-text">我的车</span>
           <svg class="car-label-edit-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
         </button>
       </div>
@@ -49,7 +49,7 @@
       <div class="topbar-center">
         <span class="topbar-brand">
           <img class="topbar-brand-icon" src="/favicon.svg" alt="" width="18" height="18" aria-hidden="true" />
-          <span>NIO Cast</span>
+          <span>castman</span>
         </span>
       </div>
 
@@ -121,7 +121,7 @@
 
             <div class="pairing-info-col">
               <div>
-                <div class="pairing-eyebrow">NIO Cast</div>
+                <div class="pairing-eyebrow">castman</div>
                 <h1 class="pairing-heading">扫码连接您的手机</h1>
               </div>
 
@@ -411,8 +411,8 @@
         </button>
       </div>
       <div class="compact-modal-body">
-        <p class="compact-modal-desc">手机端「已配对车机」列表将同步展示该名称，方便区分不同车辆（如「蔚来 ES8 · #A3F2」）。</p>
-        <input id="rename-browser-input" type="text" maxlength="40" placeholder="例如：蔚来 ES8 · #A3F2" autocomplete="off" />
+        <p class="compact-modal-desc">手机端「已配对车机」列表将同步展示该名称，方便区分不同车辆（如「我的车 · #A3F2」）。</p>
+        <input id="rename-browser-input" type="text" maxlength="40" placeholder="例如：我的车 · #A3F2" autocomplete="off" />
       </div>
       <div class="compact-modal-footer">
         <button class="cedar-btn-subtle" data-close="rename-browser-modal" type="button">取消</button>
@@ -498,7 +498,7 @@
       <div class="activate-body thin-scroll">
         <div class="activate-option">
           <h3>方式一：手机内置无线调试激活（推荐，Android 11+ 免电脑）</h3>
-          <p>无需数据线和电脑！在手机打开「开发者选项 → 无线调试」，进入 NIO Cast App 首页点击「立即自动激活（图文向导）」，按 3 步引导点击「开始无线调试配对」即可纯本地完成激活。手机重启后打开「无线调试」返回 App 会自动恢复，也可点击首页「一键重新激活」3 秒恢复。</p>
+          <p>无需数据线和电脑！在手机打开「开发者选项 → 无线调试」，进入 castman App 首页点击「立即自动激活（图文向导）」，按 3 步引导点击「开始无线调试配对」即可纯本地完成激活。手机重启后打开「无线调试」返回 App 会自动恢复，也可点击首页「一键重新激活」3 秒恢复。</p>
           <div class="webusb-actions" style="margin-top:10px;">
             <button class="ghost-btn" id="btn-webusb-to-manual" type="button">查看详细激活手册 →</button>
           </div>
@@ -523,7 +523,7 @@
   <div class="modal-overlay" id="download-modal" style="display:none;">
     <div class="modal-card modal-download">
       <div class="modal-header">
-        <h2>下载 NIO Cast Android 手机端</h2>
+        <h2>下载 castman Android 手机端</h2>
         <button class="modal-close" data-close="download-modal" type="button" aria-label="关闭">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
         </button>
@@ -537,12 +537,12 @@
           </div>
           <div class="download-info-col">
             <div class="apk-title-row">
-              <img class="apk-brand-icon" src="/favicon.svg" alt="NIO Cast" width="36" height="36" />
-              <strong>NIO Cast for Android</strong>
+              <img class="apk-brand-icon" src="/favicon.svg" alt="castman" width="36" height="36" />
+              <strong>castman for Android</strong>
               <span class="badge" id="apk-version-badge">检测版本中…</span>
             </div>
             <div class="apk-meta-list">
-              <div class="apk-meta-row"><span>安装包文件</span><strong id="apk-filename">niocast-latest.apk</strong></div>
+              <div class="apk-meta-row"><span>安装包文件</span><strong id="apk-filename">castman-latest.apk</strong></div>
               <div class="apk-meta-row"><span>支持架构</span><strong id="apk-abi">arm64-v8a / armeabi-v7a</strong></div>
               <div class="apk-meta-row"><span>文件大小</span><strong id="apk-size">--</strong></div>
               <div class="apk-meta-row"><span>发布时间</span><strong id="apk-updated">--</strong></div>
@@ -552,7 +552,7 @@
               <span>更新说明：</span><span id="apk-notes"></span>
             </div>
             <div class="download-cta-row">
-              <a class="primary-btn download-cta" id="btn-apk-download-direct" href="/download/niocast-latest.apk" download>
+              <a class="primary-btn download-cta" id="btn-apk-download-direct" href="/download/castman-latest.apk" download>
                 立即下载 APK 安装包
               </a>
               <button class="ghost-btn" id="btn-download-to-manual" type="button">安装后如何激活？</button>
@@ -575,7 +575,7 @@
   <div class="modal-overlay" id="manual-modal" style="display:none;">
     <div class="modal-card modal-manual">
       <div class="modal-header">
-        <h2>NIO Cast 用户手册与 App 激活指南</h2>
+        <h2>castman 用户手册与 App 激活指南</h2>
         <button class="modal-close" data-close="manual-modal" type="button" aria-label="关闭">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
         </button>
@@ -592,14 +592,14 @@
         <!-- Tab 1: Quickstart -->
         <div class="manual-panel active" data-manual-panel="quickstart">
           <div class="manual-callout success">
-            <strong>为什么需要激活？</strong> NIO Cast 通过 Android 系统调试权限（Shell UID）在手机端创建独立虚拟屏、注入触控并控制物理面板。仅连接时保留原屏幕状态。首个应用或主屏镜像出图后会尝试自动息屏。物理息屏期间手机可能仍处于解锁状态。
+            <strong>为什么需要激活？</strong> castman 通过 Android 系统调试权限（Shell UID）在手机端创建独立虚拟屏、注入触控并控制物理面板。仅连接时保留原屏幕状态。首个应用或主屏镜像出图后会尝试自动息屏。物理息屏期间手机可能仍处于解锁状态。
           </div>
           <div class="manual-steps">
             <div class="manual-step">
               <div class="step-num">1</div>
               <div class="step-content">
                 <h3>下载并安装手机端 App</h3>
-                <p>在 Android 8.0 及以上手机上下载安装 NIO Cast APK（推荐 <strong>Android 11–15</strong> 体验完整免电脑无线激活与系统内录；<strong>不支持纯血鸿蒙 HarmonyOS NEXT 5.0+</strong>），并按引导授予通知权限（用于配对码快捷回复与手机通知同步）和相机权限（用于竖屏扫码配对车机）。</p>
+                <p>在 Android 8.0 及以上手机上下载安装 castman APK（推荐 <strong>Android 11–15</strong> 体验完整免电脑无线激活与系统内录；<strong>不支持纯血鸿蒙 HarmonyOS NEXT 5.0+</strong>），并按引导授予通知权限（用于配对码快捷回复与手机通知同步）和相机权限（用于竖屏扫码配对车机）。</p>
                 <div class="step-actions">
                   <button class="primary-btn" id="btn-manual-open-download" type="button">打开下载弹窗 / 扫码下载</button>
                   <button class="ghost-btn" data-jump-manual="brands" type="button">查看机型支持一览与品牌设置 →</button>
@@ -611,7 +611,7 @@
               <div class="step-content">
                 <h3>激活手机虚拟屏与反控权限（二选一）</h3>
                 <ul>
-                  <li><strong>Android 11+（推荐，免电脑）</strong>：在手机端 NIO Cast 首页点击 <strong>「立即自动激活（图文向导）」</strong>，按 3 步向导完成无线调试配对与激活，无需数据线和第三方工具。</li>
+                  <li><strong>Android 11+（推荐，免电脑）</strong>：在手机端 castman 首页点击 <strong>「立即自动激活（图文向导）」</strong>，按 3 步向导完成无线调试配对与激活，无需数据线和第三方工具。</li>
                   <li><strong>Android 8–10 或无 Wi-Fi 环境</strong>：使用电脑 Chrome / Edge 浏览器的 <strong>WebUSB</strong> 一键激活 <code>adb tcpip 5555</code>。</li>
                 </ul>
                 <div class="step-actions">
@@ -651,7 +651,7 @@
               <ul>
                 <li><strong>纯二维码永久绑定</strong>：房间已固定在本车机浏览器本地（建议将当前网址加入车机书签或桌面快捷方式），首次扫码后长期有效，无需手动输入房间号。</li>
                 <li><strong>已绑定待命卡片</strong>：再次打开车机页面会显示已绑定手机型号与品牌图标、在线状态、App 版本（有新版时带更新提示）、激活就绪与热点频段，直接点击 <strong>「开始投屏」</strong>、<strong>「网络诊断」</strong>、<strong>「激活指引」</strong> 或 <strong>「取消配对」</strong>。</li>
-                <li><strong>自定义车机名称</strong>：点击顶栏左上角车机名称胶囊旁编辑图标（如 <code>蔚来 ES8</code>），修改后同步展示在手机端「已配对车机浏览器」列表。</li>
+                <li><strong>自定义车机名称</strong>：点击顶栏左上角车机名称胶囊旁编辑图标（如 <code>我的车</code>），修改后同步展示在手机端「已配对车机浏览器」列表。</li>
                 <li><strong>多开接管与解除绑定</strong>：同车机若打开多个标签页或 PWA 窗口，点击 <strong>「接管到当前屏幕」</strong> 即可释放旧页面；点击 <strong>「取消配对」</strong> 会双向同步解除绑定。</li>
               </ul>
             </div>
@@ -697,7 +697,7 @@
               <ul>
                 <li><strong>手机通知同步弹窗</strong>：手机开启「通知使用权」后（无线激活时会自动尝试授权，也可在手机 App 首页或激活向导授权），微信等新消息会在车机顶部弹出悬浮横幅，点击横幅或 <strong>「打开」</strong> 可直接在虚拟屏打开对应应用；App Launcher 底部也会显示最新一条通知。</li>
                 <li><strong>手机通知中心与驾驶免打扰</strong>：点击<strong>铃铛图标</strong>可查看或清空历史通知；开启右上角 <strong>「驾驶免打扰」</strong> 后，顶部弹窗仅保留高德/百度/腾讯地图与微信通知。</li>
-                <li><strong>方向盘媒体键与音频路由</strong>：方向盘上一曲/下一曲自动适配音乐切歌、抖音/快手/小红书上下滑屏或页面翻页；手机端投屏卡片与系统下拉快捷磁贴「NIO Cast 声音」同样支持随时切换音频输出。</li>
+                <li><strong>方向盘媒体键与音频路由</strong>：方向盘上一曲/下一曲自动适配音乐切歌、抖音/快手/小红书上下滑屏或页面翻页；手机端投屏卡片与系统下拉快捷磁贴「castman 声音」同样支持随时切换音频输出。</li>
               </ul>
             </div>
           </div>
@@ -731,7 +731,7 @@
               <div class="step-num">1</div>
               <div class="step-content">
                 <h3>进入 App「图文激活向导」并发起配对监听</h3>
-                <p>打开手机端 <strong>NIO Cast App</strong>，点击首页红色提示卡片上的 <strong>「立即自动激活（图文向导）」</strong>（或点击右上角 ⚙ 进入 <strong>「更多功能与设置 → 激活管理与图文向导」</strong>）。顶部「本机环境自动检测」会检查系统版本、开发者选项、Wi-Fi 与通知权限；切换到 <strong>「步骤 2」</strong> 点击 <strong>「开始无线调试配对」</strong>（若请求通知权限请点允许），App 会自动跳转到系统「开发者选项」。</p>
+                <p>打开手机端 <strong>castman App</strong>，点击首页红色提示卡片上的 <strong>「立即自动激活（图文向导）」</strong>（或点击右上角 ⚙ 进入 <strong>「更多功能与设置 → 激活管理与图文向导」</strong>）。顶部「本机环境自动检测」会检查系统版本、开发者选项、Wi-Fi 与通知权限；切换到 <strong>「步骤 2」</strong> 点击 <strong>「开始无线调试配对」</strong>（若请求通知权限请点允许），App 会自动跳转到系统「开发者选项」。</p>
               </div>
             </div>
             <div class="manual-step">
@@ -750,21 +750,21 @@
               <div class="step-num">3</div>
               <div class="step-content">
                 <h3>在顶部通知栏直接回复 6 位配对码并完成激活</h3>
-                <p>约 1–2 秒后顶部会弹出 <strong>NIO Cast「已找到配对服务」</strong> 通知 → 下拉通知栏点击 <strong>「输入配对码」</strong> → 输入屏幕上的 6 位数字并点发送 → 提示配对成功后返回 App（若守护进程尚未自动启动，在向导 <strong>「步骤 3」</strong> 点击 <strong>「一键无线激活」</strong>，App 还会自动尝试授予系统通知读取权限）。</p>
+                <p>约 1–2 秒后顶部会弹出 <strong>castman「已找到配对服务」</strong> 通知 → 下拉通知栏点击 <strong>「输入配对码」</strong> → 输入屏幕上的 6 位数字并点发送 → 提示配对成功后返回 App（若守护进程尚未自动启动，在向导 <strong>「步骤 3」</strong> 点击 <strong>「一键无线激活」</strong>，App 还会自动尝试授予系统通知读取权限）。</p>
               </div>
             </div>
             <div class="manual-step">
               <div class="step-num">4</div>
               <div class="step-content">
                 <h3>备用方案：如果通知栏被折叠或未出现输入框</h3>
-                <p>用手机<strong>分屏</strong>或<strong>悬浮小窗</strong>同时打开系统「无线调试」和 NIO Cast「图文激活向导」→ 点击展开底部 <strong>「通知栏被折叠？展开手动输入端口/配对码」</strong> → 填入弹窗显示的 <strong>配对端口</strong>（冒号后的 5 位数字）和 <strong>6 位配对码</strong> → 点击 <strong>「手动配对并激活」</strong>。</p>
+                <p>用手机<strong>分屏</strong>或<strong>悬浮小窗</strong>同时打开系统「无线调试」和 castman「图文激活向导」→ 点击展开底部 <strong>「通知栏被折叠？展开手动输入端口/配对码」</strong> → 填入弹窗显示的 <strong>配对端口</strong>（冒号后的 5 位数字）和 <strong>6 位配对码</strong> → 点击 <strong>「手动配对并激活」</strong>。</p>
               </div>
             </div>
           </div>
 
           <h3 class="manual-section-title">第三步：手机重启后快速恢复激活（无需重新配对）</h3>
           <div class="manual-callout warn">
-            手机重启或 App 升级后后台守护进程需重新拉起，恢复只需 3 秒：连接任意 Wi-Fi → 在「开发者选项」重新打开 <strong>「无线调试」</strong> 开关 → 返回 NIO Cast App 会<strong>自动尝试静默恢复</strong>；若未自动完成，点击首页黄色提示卡片 <strong>「一键重新激活」</strong>（或点 <strong>「恢复指引」</strong> 进入向导步骤 3 点击 <strong>「一键无线激活」</strong>；如自动搜索超时，展开底部手动区填入「无线调试连接端口」并点 <strong>「用指定端口激活」</strong>）。
+            手机重启或 App 升级后后台守护进程需重新拉起，恢复只需 3 秒：连接任意 Wi-Fi → 在「开发者选项」重新打开 <strong>「无线调试」</strong> 开关 → 返回 castman App 会<strong>自动尝试静默恢复</strong>；若未自动完成，点击首页黄色提示卡片 <strong>「一键重新激活」</strong>（或点 <strong>「恢复指引」</strong> 进入向导步骤 3 点击 <strong>「一键无线激活」</strong>；如自动搜索超时，展开底部手动区填入「无线调试连接端口」并点 <strong>「用指定端口激活」</strong>）。
           </div>
         </div>
 
@@ -926,7 +926,7 @@
                 <li><strong>版本区分</strong>：仅适用于保留安卓兼容层的 HarmonyOS 2–4 / EMUI，与纯血鸿蒙 NEXT 5.0+ 不同。</li>
                 <li><strong>激活方式</strong>：多数机型开发者选项中缺少「无线调试 → 使用配对码配对设备」入口，建议优先用电脑 Chrome / Edge <strong>WebUSB 一键激活</strong>或 <code>adb tcpip 5555</code>（手机重启后需重做）。</li>
                 <li><strong>ADB 必开开关</strong>：<code>设置 → 系统和更新 → 开发人员选项</code> 开启 <strong>「USB 调试」</strong> 与 <strong>「仅充电模式下允许 ADB 调试」</strong>（插线未识别时可将 USB 用途切为「传输文件」）。</li>
-                <li><strong>保活与安装</strong>：<code>应用和服务 → 应用启动管理 → NIO Cast</code> 改为 <strong>手动管理</strong>（自启动 / 关联启动 / 后台活动全选）+ 最近任务<strong>加锁</strong>；安装或更新遇阻请在「纯净模式」关闭增强防护或单次密码放行。</li>
+                <li><strong>保活与安装</strong>：<code>应用和服务 → 应用启动管理 → castman</code> 改为 <strong>手动管理</strong>（自启动 / 关联启动 / 后台活动全选）+ 最近任务<strong>加锁</strong>；安装或更新遇阻请在「纯净模式」关闭增强防护或单次密码放行。</li>
               </ul>
             </div>
 
@@ -949,7 +949,7 @@
               <ul>
                 <li><strong>独立于华为</strong>：MagicOS 7–9 基于 Android 13–15，保留完整原生 <strong>「无线调试」</strong>，可直接在手机端免电脑完成配对激活。</li>
                 <li><strong>有线/WebUSB 开关</strong>：<code>设置 → 系统和更新 → 开发人员选项</code> 中，使用数据线或 WebUSB 激活时务必开启 <strong>「仅充电模式下允许 ADB 调试」</strong>。</li>
-                <li><strong>保活与安装</strong>：<code>设置 → 应用 → 应用启动管理 → NIO Cast</code> 关闭自动管理并设为 <strong>手动管理</strong>（自启动 / 关联启动 / 后台活动全开）+ 最近任务<strong>加锁</strong>；侧载或自更新拦截请在「纯净模式」中放行。</li>
+                <li><strong>保活与安装</strong>：<code>设置 → 应用 → 应用启动管理 → castman</code> 关闭自动管理并设为 <strong>手动管理</strong>（自启动 / 关联启动 / 后台活动全开）+ 最近任务<strong>加锁</strong>；侧载或自更新拦截请在「纯净模式」中放行。</li>
               </ul>
             </div>
 
@@ -973,7 +973,7 @@
               <ul>
                 <li><strong>模拟点击</strong>　进入「系统管理 → 开发者选项」开启「USB 模拟点击」，部分机型会要求登录 vivo 账号并联网确认。</li>
                 <li><strong>保活设置</strong>：<code>应用信息 → 电池</code> 选择 <strong>允许后台高耗电</strong> + 开启「自启动」+ 最近任务下拉卡片<strong>加锁</strong>。</li>
-                <li><strong>配对通知与联网</strong>：开启 NIO Cast 的 <strong>悬浮/横幅通知与锁屏通知</strong>，并在「联网控制」允许后台 Wi-Fi 联网；若通知栏仍被折叠，直接使用分屏在 App 内手动输入端口与 6 位配对码。</li>
+                <li><strong>配对通知与联网</strong>：开启 castman 的 <strong>悬浮/横幅通知与锁屏通知</strong>，并在「联网控制」允许后台 Wi-Fi 联网；若通知栏仍被折叠，直接使用分屏在 App 内手动输入端口与 6 位配对码。</li>
               </ul>
             </div>
 
@@ -984,7 +984,7 @@
               </div>
               <ul>
                 <li><strong>One UI 6/7</strong>　若 USB 指令被阻止，请查看「设置 → 安全和隐私 → 自动拦截程序」的提示。这项保护影响有线激活，不能用于判断模拟点击权限。</li>
-                <li><strong>电池与休眠白名单</strong>：<code>应用程序 → NIO Cast → 电池</code> 设为 <strong>「不受限制」</strong>；同时到 <code>电池 → 后台使用限制</code> 将 NIO Cast 移出 <strong>「休眠 / 深度休眠应用程序」</strong>，并加入 <strong>「从不自动休眠」</strong>。</li>
+                <li><strong>电池与休眠白名单</strong>：<code>应用程序 → castman → 电池</code> 设为 <strong>「不受限制」</strong>；同时到 <code>电池 → 后台使用限制</code> 将 castman 移出 <strong>「休眠 / 深度休眠应用程序」</strong>，并加入 <strong>「从不自动休眠」</strong>。</li>
                 <li><strong>触控与多屏</strong>　激活后先试点，投屏期间请勿同时开启 Samsung DeX，以免虚拟屏焦点与分辨率冲突。</li>
               </ul>
             </div>
@@ -996,7 +996,7 @@
               </div>
               <ul>
                 <li><strong>最纯净体验</strong>：Android 11–15 上无线调试配对、通知栏内联回复与触控注入均开箱即用，无额外安全点击拦截。</li>
-                <li><strong>防后台守护进程被回收</strong>：Android 14+ 强烈建议在 <code>设置 → 系统 → 开发者选项</code> 中开启 <strong>「停用子进程限制」</strong>（<code>Disable child process restrictions</code>），并将 NIO Cast 电池设为 <strong>「不受限制」</strong>。</li>
+                <li><strong>防后台守护进程被回收</strong>：Android 14+ 强烈建议在 <code>设置 → 系统 → 开发者选项</code> 中开启 <strong>「停用子进程限制」</strong>（<code>Disable child process restrictions</code>），并将 castman 电池设为 <strong>「不受限制」</strong>。</li>
                 <li><strong>版本说明</strong>：Android 16 存在上游虚拟屏/音频变更，目前处于有限适配阶段，建议升级前留意新版本更新日志。</li>
               </ul>
             </div>
@@ -1008,13 +1008,13 @@
               </div>
               <ul>
                 <li><strong>魅族（Flyme / Flyme AIOS）</strong>　按上方速查核对调试选项。若切到后台后断开，在后台管理中设为「允许后台运行」并加锁。</li>
-                <li><strong>努比亚 / 红魔（MyOS / RedMagic OS）</strong>：电池与 NeoPower 设置中关闭 NIO Cast 的 <strong>「应用冻结 / 休眠优化」</strong>，设为 <strong>「允许后台运行」</strong> 并锁定最近任务卡片，投屏前避开红魔游戏空间接管。</li>
+                <li><strong>努比亚 / 红魔（MyOS / RedMagic OS）</strong>：电池与 NeoPower 设置中关闭 castman 的 <strong>「应用冻结 / 休眠优化」</strong>，设为 <strong>「允许后台运行」</strong> 并锁定最近任务卡片，投屏前避开红魔游戏空间接管。</li>
               </ul>
             </div>
           </div>
 
           <div class="manual-callout info">
-            <strong>通用保活建议：</strong> 在 NIO Cast App「图文激活向导」（首页已激活条「管理 ›」或右上角 ⚙ →「激活管理与图文向导」）底部点击 <strong>「省电策略『无限制』」</strong> 可直达系统电池白名单；锁屏投屏前请在手机多任务界面给 NIO Cast <strong>加锁</strong>；Android 12+ 机型若在开发者选项中提供 <strong>「停用子进程限制」</strong>，一并开启可显著减少长途行车中后台守护进程被系统回收的概率。
+            <strong>通用保活建议：</strong> 在 castman App「图文激活向导」（首页已激活条「管理 ›」或右上角 ⚙ →「激活管理与图文向导」）底部点击 <strong>「省电策略『无限制』」</strong> 可直达系统电池白名单；锁屏投屏前请在手机多任务界面给 castman <strong>加锁</strong>；Android 12+ 机型若在开发者选项中提供 <strong>「停用子进程限制」</strong>，一并开启可显著减少长途行车中后台守护进程被系统回收的概率。
           </div>
         </div>
 
@@ -1044,7 +1044,7 @@
             </div>
             <div class="faq-item">
               <h4>Q4：手机连着车机热点，网页一直转圈或提示连接失败？</h4>
-              <p>本方案采用<strong>车机热点局域网直连</strong>（零中继、不走公网流量）：① 请确认手机已连上当前车机的 Wi-Fi 热点（优先使用 <strong>5 GHz</strong> 频段以减少 2.4 GHz 蓝牙共存抖动）；② 若手机开启了 <strong>VPN（如 Clash 等）</strong> 导致无法绑定物理 Wi-Fi，请关闭 VPN 或在 VPN 设置中开启「允许应用绕过 VPN」/ 将 NIO Cast 加入绕过名单；③ 在待命页点击 <strong>「网络诊断」</strong> 或投屏中打开 <strong>「控制中心 → 链路诊断」</strong>（点击顶栏右侧版本号也可直达），若提示 mDNS 隐藏了本地 IP（<code>.local</code>），点击 <strong>「授权局域网直连」</strong> 授予权限（仅用于解除本地 IP 隐藏，不录音）；④ 若仍超时，点击 <strong>「重新协商直连」</strong> 或 <strong>「重建连接通道」</strong>，必要时点 <strong>「上传诊断日志」</strong> 查看排查细节。</p>
+              <p>本方案采用<strong>车机热点局域网直连</strong>（零中继、不走公网流量）：① 请确认手机已连上当前车机的 Wi-Fi 热点（优先使用 <strong>5 GHz</strong> 频段以减少 2.4 GHz 蓝牙共存抖动）；② 若手机开启了 <strong>VPN（如 Clash 等）</strong> 导致无法绑定物理 Wi-Fi，请关闭 VPN 或在 VPN 设置中开启「允许应用绕过 VPN」/ 将 castman 加入绕过名单；③ 在待命页点击 <strong>「网络诊断」</strong> 或投屏中打开 <strong>「控制中心 → 链路诊断」</strong>（点击顶栏右侧版本号也可直达），若提示 mDNS 隐藏了本地 IP（<code>.local</code>），点击 <strong>「授权局域网直连」</strong> 授予权限（仅用于解除本地 IP 隐藏，不录音）；④ 若仍超时，点击 <strong>「重新协商直连」</strong> 或 <strong>「重建连接通道」</strong>，必要时点 <strong>「上传诊断日志」</strong> 查看排查细节。</p>
             </div>
             <div class="faq-item">
               <h4>Q5：部分应用投屏黑屏、老手机无声音，或行车中途后台服务断开？</h4>

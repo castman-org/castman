@@ -1,5 +1,5 @@
 {
-  "name": "android-screen-cast",
+  "name": "castman",
   "private": true,
   "workspaces": [
     "shared",

@@ -1,7 +1,7 @@
 import type { Env } from "./env.ts";
 
 export const APK_LATEST_KEY = "apk:latest";
-export const APK_LATEST_DOWNLOAD_PATH = "/download/niocast-latest.apk";
+export const APK_LATEST_DOWNLOAD_PATH = "/download/castman-latest.apk";
 
 export interface ApkReleaseManifest {
   versionName: string;
@@ -240,6 +240,9 @@ export async function handleApkDownload(
   const safeName = sanitizeDownloadFilename(manifest.fileName);
   const etag = `"${manifest.sha256}"`;
   const isVersionedUrl = url.pathname !== APK_LATEST_DOWNLOAD_PATH;
+  if (isVersionedUrl && url.pathname !== `/download/${safeName}`) {
+    return new Response("Version unavailable", { status: 404, headers: { "Cache-Control": "no-store" } });
+  }
   const clientCacheControl = isVersionedUrl
     ? "public, max-age=86400, s-maxage=604800"
     : "public, max-age=300, s-maxage=3600";

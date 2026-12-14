@@ -5,7 +5,7 @@ import {
   type RoomHealthResponse,
   type RoomPairingState,
   type SignalingMessage,
-} from "@niocast/shared";
+} from "@castman/shared";
 import {
   getOrCreateTabClientId,
   isFatalRoomCloseCode,
@@ -16,7 +16,7 @@ import { webDiagLog } from "./diagLog.ts";
 
 export type { HealthResponse };
 
-export const PASSCODE_STORAGE_KEY = "niocast_passcode";
+export const PASSCODE_STORAGE_KEY = "castman_passcode";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -163,7 +163,7 @@ export class EdgeApiClient {
   async fetchLatestApk(): Promise<LatestApkInfo> {
     const res = await fetchWithTimeout("/api/app/latest", { cache: "no-store" }, 8_000);
     if (!res.ok) {
-      return { available: false, downloadUrl: "/download/niocast-latest.apk" };
+      return { available: false, downloadUrl: "/download/castman-latest.apk" };
     }
     return (await res.json()) as LatestApkInfo;
   }

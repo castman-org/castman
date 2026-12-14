@@ -1,4 +1,4 @@
-import { isValidRoomId } from "@niocast/shared";
+import { isValidRoomId } from "@castman/shared";
 
 export type ResolvePairingRoomResult =
   | { ok: true; roomId: string; reused: boolean }

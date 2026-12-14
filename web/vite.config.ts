@@ -65,7 +65,7 @@ function emitWebVersionPlugin(
 ): Plugin {
   const payload = JSON.stringify(buildInfo);
   return {
-    name: "niocast-emit-web-version",
+    name: "castman-emit-web-version",
     generateBundle() {
       this.emitFile({
         type: "asset",

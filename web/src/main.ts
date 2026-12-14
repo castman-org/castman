@@ -16,7 +16,7 @@ import {
   type SignalingMessage,
   type StageId,
   type StreamTelemetryMessage,
-} from "@niocast/shared";
+} from "@castman/shared";
 import {
   ALPHA_INDEX_LETTERS,
   groupAppsAlphabetically,
@@ -226,11 +226,11 @@ const toastContainer = $<HTMLElement>("toast-container");
 const diagMismatchAlert = $<HTMLElement>("diag-mismatch-alert");
 
 // Persistent identity & user prefs
-const PINNED_STORAGE_KEY = "niocast_pinned_apps";
-const RECENT_STORAGE_KEY = "niocast_recent_apps";
-const ORIENTATION_PREFS_STORAGE_KEY = "niocast_app_orientation_prefs";
-const LARGE_SCREEN_POLICY_STORAGE_KEY = "niocast_large_screen_policy";
-const DRIVING_DND_STORAGE_KEY = "niocast_driving_dnd";
+const PINNED_STORAGE_KEY = "castman_pinned_apps";
+const RECENT_STORAGE_KEY = "castman_recent_apps";
+const ORIENTATION_PREFS_STORAGE_KEY = "castman_app_orientation_prefs";
+const LARGE_SCREEN_POLICY_STORAGE_KEY = "castman_large_screen_policy";
+const DRIVING_DND_STORAGE_KEY = "castman_driving_dnd";
 const MAX_RECENT_APPS = 3;
 const DEFAULT_PINNED_APPS = [
   "com.autonavi.minimap",
@@ -1895,7 +1895,7 @@ function updatePairingUiVisibility(): void {
           "手机后台待机（零耗电）· 点下方远程唤醒并打开 App";
       } else {
         pairedReadinessSummary.textContent =
-          "正在等待手机连入车机热点或打开手机 NIO Cast…";
+          "正在等待手机连入车机热点或打开手机 castman…";
       }
     } else if (!phoneReadiness) {
       pairedReadinessSummary.textContent = "正在获取手机权限与网络状态…";
@@ -1974,7 +1974,7 @@ async function executeWebUnpair(): Promise<void> {
         payload: { pairEpoch: epoch, reason: "web_unpair" },
       });
     } else {
-      console.warn("[NIO Cast] unpairRoom failed:", err);
+      console.warn("[castman] unpairRoom failed:", err);
     }
   }
 
@@ -2957,7 +2957,7 @@ async function probeAndRecoverRoomIfUnrecoverable(
     if (roomProbeStatus === "room_unrecoverable") {
       try {
         const health = await api.health();
-        serviceHealthy = health.ok === true && health.service === "niocast-edge";
+        serviceHealthy = health.ok === true && health.service === "castman-app";
       } catch {
         serviceHealthy = false;
       }
@@ -3539,12 +3539,12 @@ async function refreshApkDownloadUI(): Promise<void> {
   } catch {
     cachedApkInfo = {
       available: false,
-      downloadUrl: "/download/niocast-latest.apk",
+      downloadUrl: "/download/castman-latest.apk",
     };
   }
 
   const info = cachedApkInfo;
-  const targetPath = info.downloadUrl || "/download/niocast-latest.apk";
+  const targetPath = info.downloadUrl || "/download/castman-latest.apk";
   const fullDownloadUrl = new URL(targetPath, location.origin).toString();
   directLink.href = targetPath;
 
@@ -3555,7 +3555,7 @@ async function refreshApkDownloadUI(): Promise<void> {
       heroMeta.textContent = `${verLabel}${sizeLabel ? ` · ${sizeLabel}` : ""} · Cloudflare 高速直链`;
     }
     versionBadge.textContent = `${verLabel} (Build ${info.versionCode ?? 1})`;
-    fileNameEl.textContent = info.fileName ?? "niocast-latest.apk";
+    fileNameEl.textContent = info.fileName ?? "castman-latest.apk";
     abiEl.textContent = info.abi ?? "arm64-v8a / armeabi-v7a";
     sizeEl.textContent = sizeLabel || "--";
     updatedEl.textContent = formatReleaseTime(info.updatedAt);
@@ -3569,7 +3569,7 @@ async function refreshApkDownloadUI(): Promise<void> {
     } else {
       notesWrap.style.display = "none";
     }
-    directLink.setAttribute("download", info.fileName ?? "niocast-latest.apk");
+    directLink.setAttribute("download", info.fileName ?? "castman-latest.apk");
     directLink.classList.remove("disabled");
     directLink.textContent = `立即下载 ${verLabel} (${sizeLabel || "APK"})`;
   } else {
@@ -3577,7 +3577,7 @@ async function refreshApkDownloadUI(): Promise<void> {
       heroMeta.textContent = "等待首次构建发布 · 点击查看详情";
     }
     versionBadge.textContent = "暂未发布";
-    fileNameEl.textContent = "niocast-latest.apk";
+    fileNameEl.textContent = "castman-latest.apk";
     abiEl.textContent = "arm64-v8a / armeabi-v7a";
     sizeEl.textContent = "--";
     updatedEl.textContent = "--";
@@ -4002,7 +4002,7 @@ function bindUI(): void {
       return;
     }
     if (!phoneOnline) {
-      showToast("手机尚未上线，请先打开手机 NIO Cast 或扫码配对", "warn");
+      showToast("手机尚未上线，请先打开手机 castman 或扫码配对", "warn");
       return;
     }
     clearConnectionUiState();
@@ -4069,7 +4069,7 @@ function bindUI(): void {
           cmdType: "session.wake_request",
           payload: { browserLabel },
         });
-        showToast("已发送远程唤醒请求，打开手机 NIO Cast 即可自动开始投屏", "info");
+        showToast("已发送远程唤醒请求，打开手机 castman 即可自动开始投屏", "info");
       }
       return;
     }
@@ -4437,7 +4437,7 @@ function renderWebBuildInfo(): void {
     diagVersion.textContent = detailed;
   }
 
-  console.info("[NIO Cast Web]", detailed);
+  console.info("[castman Web]", detailed);
 }
 
 function initWebUpdateNotifier(): void {

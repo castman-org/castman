@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AUDIO_FLAG_SILENCE_RESUME, encodeAudioPacket } from "@niocast/shared";
+import { AUDIO_FLAG_SILENCE_RESUME, encodeAudioPacket } from "@castman/shared";
 import {
   cancelOverlappedScheduledNodes,
   computeAudioSeqGap,

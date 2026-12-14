@@ -268,9 +268,9 @@ test("NA audio packet encode and zero-copy parse roundtrip", () => {
   assert.equal(parseAudioPacket(badVersion), null);
 });
 
-test("protocol constants match frozen NIO Cast contract", () => {
+test("protocol constants match frozen castman contract", () => {
   assert.deepEqual(STAGE_IDS, ["stage-0", "stage-1", "stage-2"]);
-  assert.equal(HOME_SCREEN_TARGET, "@niocast/home");
+  assert.equal(HOME_SCREEN_TARGET, "@castman/home");
   assert.equal(DATA_CHANNELS.CONTROL, "nc.control");
   assert.deepEqual(DATA_CHANNELS.VIDEO, ["nc.video.0", "nc.video.1", "nc.video.2"]);
   assert.equal(DATA_CHANNELS.AUDIO, "nc.audio");

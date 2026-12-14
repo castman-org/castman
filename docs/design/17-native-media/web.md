@@ -45,7 +45,7 @@
 
 - 视口为剔除黑边后的 CSS 宽高，坐标是相对内容框左上角的位置。黑边不触发按下，移出时取消。Android 检查有限数、合法尺寸和范围，按 `x * logicalW / viewportW` 映射后夹到有效像素，Y 同理。示例映射到 900×1600 逻辑屏即 (450,800)。不要再乘 DPR 或重复旋转。
 - M2 全走 `nc.control`。M3 双方协商 unreliableMove 成功后仅 `move` 可走 `nc.input`（无序、零重传）。每动画帧最多发送一次最新位置，排队超过 16 KiB 时覆盖待发位置。通道不可用回到可靠通道并继续合并。按下、抬起、取消、新增或结束窗口及文字、按键始终可靠。抬起携带最终坐标，不能等待丢失的移动包。
-- [DisplayHostDaemon.kt](../../../android/app/src/main/java/com/niocast/daemon/DisplayHostDaemon.kt) 为每槽保存一个活动手势，只有合法 `down` 可建立 `downTime`。早到的移动、结束后迟到的包、序号未增长和代次不匹配全部丢弃。新 `down` 前取消旧手势。在 DOM `pointercancel`、失去捕获、换布局、隐藏和断链时结束捕获，Android 在旧屏释放前注入 `ACTION_CANCEL`。方向盘合成滑动与触摸按槽互斥，异步每步核对 K。文字与按键发送前锁定目标 K。旧协议不发送新增字段和取消动作。
+- [DisplayHostDaemon.kt](../../../android/app/src/main/java/org/castman/daemon/DisplayHostDaemon.kt) 为每槽保存一个活动手势，只有合法 `down` 可建立 `downTime`。早到的移动、结束后迟到的包、序号未增长和代次不匹配全部丢弃。新 `down` 前取消旧手势。在 DOM `pointercancel`、失去捕获、换布局、隐藏和断链时结束捕获，Android 在旧屏释放前注入 `ACTION_CANCEL`。方向盘合成滑动与触摸按槽互斥，异步每步核对 K。文字与按键发送前锁定目标 K。旧协议不发送新增字段和取消动作。
 
 ## 4. 预算与观测
 

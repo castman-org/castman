@@ -1,33 +1,19 @@
-name: Build & Publish Android APK to Cloudflare
-
+name: Publish castman Android
 on:
-  push:
-    branches: [main]
-    paths:
-      - "android/**"
-      - "scripts/upload-apk-to-kv.mjs"
-      - ".github/workflows/release-android.yml"
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       version_name:
-        description: "版本号（留空则自动使用 1.0.<run_number>）"
-        required: false
-        default: ""
+        description: SemVer
+        default: "1.0.0"
+        required: true
+      version_code:
+        description: Increasing Android versionCode
+        required: true
+        default: "1"
       release_notes:
-        description: "更新说明（将显示在网页下载弹窗和 App 内更新提示中）"
-        required: false
-        default: ""
-      min_version_code:
-        description: "最低兼容 versionCode（可选，低于此版本的旧 App 将提示必须更新）"
-        required: false
-        default: ""
-      publish_github_release:
-        description: "同时创建/更新 GitHub Release"
-        type: boolean
-        required: false
-        default: true
+        description: 更新说明
+        default: "castman 首个独立版本。请重新激活并在 go.castman.org 扫码配对。"
+        required: true
 
 permissions:
   contents: write
@@ -48,31 +34,12 @@ jobs:
         id: meta
         env:
           INPUT_VERSION: ${{ inputs.version_name }}
-          INPUT_NOTES: ${{ inputs.release_notes }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-          RUN_NUMBER: ${{ github.run_number }}
+          INPUT_CODE: ${{ inputs.version_code }}
         run: |
-          if [ -n "$INPUT_VERSION" ]; then
-            VERSION_NAME="$INPUT_VERSION"
-          elif [ "$REF_TYPE" = "tag" ]; then
-            VERSION_NAME="${REF_NAME#v}"
-          else
-            VERSION_NAME="1.0.${RUN_NUMBER}"
-          fi
-          VERSION_CODE=$((100 + RUN_NUMBER))
-          if [ -n "$INPUT_NOTES" ]; then
-            NOTES="$INPUT_NOTES"
-          else
-            NOTES="$(git log -1 --pretty=%s)"
-          fi
-          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
-          {
-            echo "release_notes<<EOF_NOTES"
-            echo "$NOTES"
-            echo "EOF_NOTES"
-          } >> "$GITHUB_OUTPUT"
+          [[ "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$INPUT_CODE" =~ ^[1-9][0-9]*$ ]]
+          echo "version_name=$INPUT_VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=$INPUT_CODE" >> "$GITHUB_OUTPUT"
 
       - name: Setup JDK 21
         uses: actions/setup-java@v5
@@ -89,14 +56,15 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            KEYSTORE_FILE="${RUNNER_TEMP}/niocast-release.jks"
+            KEYSTORE_FILE="${RUNNER_TEMP}/castman-release.jks"
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
             chmod 600 "$KEYSTORE_FILE"
             echo "path=${KEYSTORE_FILE}" >> "$GITHUB_OUTPUT"
             echo "Release signing keystore decoded."
           else
             echo "path=" >> "$GITHUB_OUTPUT"
-            echo "::warning::ANDROID_KEYSTORE_BASE64 not set; release APK will fall back to debug signing."
+            echo "::error::Missing release signing key"
+            exit 1
           fi
 
       - name: Run unit tests & build signed release APK
@@ -106,7 +74,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          DEFAULT_SERVER_URL: ${{ vars.DEFAULT_SERVER_URL }}
+          DEFAULT_SERVER_URL: https://go.castman.org
           APP_VERSION_NAME: ${{ steps.meta.outputs.version_name }}
           APP_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
         run: ./gradlew :app:testDebugUnitTest :app:assembleRelease --stacktrace
@@ -118,8 +86,9 @@ jobs:
         run: |
           mkdir -p dist-apk
           SAFE_VER="$(echo "$VERSION_NAME" | tr -cd 'A-Za-z0-9._-')"
-          APK_NAME="niocast-v${SAFE_VER}.apk"
+          APK_NAME="castman-v${SAFE_VER}.apk"
           cp android/app/build/outputs/apk/release/app-release.apk "dist-apk/${APK_NAME}"
+          bash scripts/check-release.sh "dist-apk/${APK_NAME}" org.castman "${{ steps.meta.outputs.version_code }}" "$VERSION_NAME"
           SHA256="$(sha256sum "dist-apk/${APK_NAME}" | awk '{print $1}')"
           echo "${SHA256}  ${APK_NAME}" > "dist-apk/${APK_NAME}.sha256"
           echo "apk_path=dist-apk/${APK_NAME}" >> "$GITHUB_OUTPUT"
@@ -130,7 +99,7 @@ jobs:
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: niocast-apk-v${{ steps.meta.outputs.version_name }}
+          name: castman-apk-v${{ steps.meta.outputs.version_name }}
           path: |
             ${{ steps.pkg.outputs.apk_path }}
             ${{ steps.pkg.outputs.apk_path }}.sha256
@@ -151,8 +120,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           VERSION_NAME: ${{ steps.meta.outputs.version_name }}
           VERSION_CODE: ${{ steps.meta.outputs.version_code }}
-          MIN_VERSION_CODE: ${{ inputs.min_version_code }}
-          RELEASE_NOTES: ${{ steps.meta.outputs.release_notes }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
           APK_PATH: ${{ steps.pkg.outputs.apk_path }}
           APK_NAME: ${{ steps.pkg.outputs.apk_name }}
         run: |
@@ -160,36 +128,30 @@ jobs:
             echo "::error::Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID in GitHub Repository Secrets."
             exit 1
           fi
-          EXTRA_ARGS=()
-          if [ -n "$MIN_VERSION_CODE" ]; then
-            EXTRA_ARGS+=(--min-version-code "$MIN_VERSION_CODE")
-          fi
           node scripts/upload-apk-to-kv.mjs \
             --apk "$APK_PATH" \
             --file-name "$APK_NAME" \
             --version-name "$VERSION_NAME" \
             --version-code "$VERSION_CODE" \
             --abi "arm64-v8a / armeabi-v7a" \
-            --notes "$RELEASE_NOTES" \
-            "${EXTRA_ARGS[@]}"
+            --notes "$RELEASE_NOTES"
 
       - name: Create or update GitHub Release
-        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish_github_release)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION_NAME: ${{ steps.meta.outputs.version_name }}
-          RELEASE_NOTES: ${{ steps.meta.outputs.release_notes }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
           APK_PATH: ${{ steps.pkg.outputs.apk_path }}
           SHA256: ${{ steps.pkg.outputs.sha256 }}
         run: |
-          TAG="v${VERSION_NAME}"
+          TAG="castman-v${VERSION_NAME}"
           BODY="$(printf '%s\n\n- SHA-256: `%s`\n- Cloudflare 直链下载：访问部署后的网页端点击「下载 Android App」\n' "$RELEASE_NOTES" "$SHA256")"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK_PATH" "${APK_PATH}.sha256" --clobber
           else
-            gh release create "$TAG" "$APK_PATH" "${APK_PATH}.sha256" --title "NIO Cast ${TAG}" --notes "$BODY"
+            gh release create "$TAG" --target "$GITHUB_SHA" "$APK_PATH" "${APK_PATH}.sha256" --title "castman v${VERSION_NAME}" --notes "$BODY"
           fi
 
       - name: Clean up temporary keystore
         if: always()
-        run: rm -f "${RUNNER_TEMP}/niocast-release.jks"
+        run: rm -f "${RUNNER_TEMP}/castman-release.jks"

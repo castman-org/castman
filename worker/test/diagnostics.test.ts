@@ -53,7 +53,7 @@ test("gzip roundtrip retains all saved events and legacy uncompressed logs remai
 
 test("diagnostic log upload stores record in KV and supports JSON and plain-text retrieval", async () => {
   const { kv } = createMockKv();
-  const req = new Request("https://nio-cast.wnli.cc/api/diagnostics/logs", {
+  const req = new Request("https://go.castman.org/api/diagnostics/logs", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -85,7 +85,7 @@ test("diagnostic log upload stores record in KV and supports JSON and plain-text
   const textRes = await handleGetDiagnosticLog(uploadJson.id.toLowerCase(), "text", { APK_RELEASES: kv }, {});
   assert.equal(textRes.status, 200);
   const text = await textRes.text();
-  assert.match(text, /NIO Cast Diagnostic Log/);
+  assert.match(text, /castman Diagnostic Log/);
   assert.match(text, /local cand ok/);
 });
 

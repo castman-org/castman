@@ -2,7 +2,7 @@ import {
   isValidRoomId,
   PAIR_CODE_RE,
   type HealthResponse,
-} from "@niocast/shared";
+} from "@castman/shared";
 import { verifyPasscode } from "./auth.ts";
 import type { Env } from "./env.ts";
 import { resolvePairingRoomId, sanitizeLabel } from "./pairing-policy.ts";
@@ -71,6 +71,9 @@ export default {
     ctx: ExecutionContext,
   ): Promise<Response> {
     const url = new URL(request.url);
+    if (url.hostname === "download.castman.org" && !url.pathname.startsWith("/download/") && url.pathname !== "/api/app/latest") {
+      return new Response("Not found", { status: 404 });
+    }
 
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: corsHeaders(request) });
@@ -80,7 +83,7 @@ export default {
     if (url.pathname === "/api/health" && request.method === "GET") {
       const body: HealthResponse = {
         ok: true,
-        service: "niocast-edge",
+        service: "castman-app",
         transportMode: "hotspot-lan",
         passcodeRequired: Boolean(env.ACCESS_PASSCODE?.trim()),
         ts: Date.now(),
@@ -97,12 +100,16 @@ export default {
     }
 
     if (
-      url.pathname === "/download/niocast-latest.apk" ||
+      url.pathname === "/download/castman-latest.apk" ||
       (url.pathname.startsWith("/download/") && url.pathname.endsWith(".apk"))
     ) {
       return handleApkDownload(request, env, ctx);
     }
 
+    if (url.pathname.startsWith("/api/diagnostics/") && env.LOG_LIMIT) {
+      const result = await env.LOG_LIMIT.limit({ key: request.headers.get("CF-Connecting-IP") ?? "local" });
+      if (!result.success) return new Response(null, { status: 429 });
+    }
     // 1c. Diagnostic log upload & retrieval (KV-backed, 7-day TTL)
     if (url.pathname === "/api/diagnostics/logs" && request.method === "POST") {
       return handleUploadDiagnosticLog(request, env, corsHeaders(request));

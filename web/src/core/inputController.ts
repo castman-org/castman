@@ -3,7 +3,7 @@ import {
   type ControlMessage,
   type PointerAxisDir,
   type StageId,
-} from "@niocast/shared";
+} from "@castman/shared";
 
 function escapeHtml(text: string): string {
   return text

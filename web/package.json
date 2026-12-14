@@ -1,5 +1,5 @@
 {
-  "name": "@niocast/web",
+  "name": "@castman/web",
   "version": "1.0.0",
   "private": true,
   "type": "module",
@@ -11,7 +11,7 @@
     "test": "node --experimental-strip-types --test test/*.test.ts"
   },
   "dependencies": {
-    "@niocast/shared": "*",
+    "@castman/shared": "*",
     "@yume-chan/adb": "^2.1.0",
     "@yume-chan/adb-credential-web": "^2.1.0",
     "@yume-chan/adb-daemon-webusb": "^2.1.0",

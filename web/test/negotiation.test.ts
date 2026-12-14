@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import type { NetworkMismatchPayload, SignalingMessage } from "@niocast/shared";
+import type { NetworkMismatchPayload, SignalingMessage } from "@castman/shared";
 import {
   MAX_FAST_ICE_REROLLS,
   NIO_PREROLL_BATCH_SIZE,

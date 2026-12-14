@@ -2,7 +2,7 @@
  * Lightweight IndexedDB cache for Android app icons (base64 data URLs)
  * to avoid re-transmitting icons across hotspot casting sessions.
  */
-const DB_NAME = "niocast_icons";
+const DB_NAME = "castman_icons";
 const STORE_NAME = "icons";
 
 export class AppIconCache {

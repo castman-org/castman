@@ -1,10 +1,10 @@
-import { isValidRoomId, PAIR_CODE_RE, WS_CLOSE_CODE } from "@niocast/shared";
+import { isValidRoomId, PAIR_CODE_RE, WS_CLOSE_CODE } from "@castman/shared";
 
-export const ROOM_STORAGE_KEY = "niocast_room_id";
-export const PAIRING_GRANT_STORAGE_KEY = "niocast_pair_ticket";
-export const TAB_CLIENT_ID_STORAGE_KEY = "niocast_tab_id";
-export const BROWSER_ID_STORAGE_KEY = "niocast_browser_id";
-export const BROWSER_LABEL_STORAGE_KEY = "niocast_browser_label";
+export const ROOM_STORAGE_KEY = "castman_room_id";
+export const PAIRING_GRANT_STORAGE_KEY = "castman_pair_ticket";
+export const TAB_CLIENT_ID_STORAGE_KEY = "castman_tab_id";
+export const BROWSER_ID_STORAGE_KEY = "castman_browser_id";
+export const BROWSER_LABEL_STORAGE_KEY = "castman_browser_label";
 
 export const PAIRING_EXPIRY_SAFETY_MS = 15_000;
 export const SIGNALING_FAILURES_BEFORE_PROBE = 3;

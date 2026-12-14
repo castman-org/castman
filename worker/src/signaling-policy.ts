@@ -1,4 +1,4 @@
-import type { PeerRole, SignalingMessage } from "@niocast/shared";
+import type { PeerRole, SignalingMessage } from "@castman/shared";
 
 export interface RoomPeerMeta {
   role: PeerRole;

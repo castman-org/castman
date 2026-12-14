@@ -1,0 +1,24 @@
+name: Deploy castman website
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency: deploy-castman-site
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node --test website/test.mjs
+      - name: Verify download and projection before enabling the landing page
+        run: |
+          curl -fsS https://go.castman.org/api/health | jq -e '.service == "castman-app"'
+          curl -fsS https://download.castman.org/api/app/latest | jq -e '.available and (.fileName | startswith("castman-v"))'
+      - run: npx wrangler deploy --config website/wrangler.jsonc
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

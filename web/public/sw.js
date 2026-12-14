@@ -1,9 +1,9 @@
-// NIO Cast App-Shell Service Worker
+// castman App-Shell Service Worker
 // Caches the SPA HTML shell and immutable hashed Vite assets locally so car
 // head-unit browsers open instantly even over slow cross-border connections,
 // while updating the shell atomically in the background.
 
-const CACHE_NAME = "niocast-shell-v4";
+const CACHE_NAME = "castman-shell-v4";
 const SHELL_KEY = "/";
 const FORCE_RELOAD_PARAM = "_nc_r";
 
@@ -74,7 +74,7 @@ async function notifyClientsShellUpdated() {
       includeUncontrolled: false,
     });
     for (const client of clients) {
-      client.postMessage({ type: "NIOCAST_SHELL_UPDATED" });
+      client.postMessage({ type: "CASTMAN_SHELL_UPDATED" });
     }
   } catch {
     // ignore client messaging errors
@@ -149,7 +149,7 @@ async function revalidateShellAndAssets(cache, options) {
 
 self.addEventListener("message", (event) => {
   const data = event.data;
-  if (!data || data.type !== "NIOCAST_PREPARE_RELOAD") return;
+  if (!data || data.type !== "CASTMAN_PREPARE_RELOAD") return;
   const replyPort = event.ports && event.ports[0];
 
   event.waitUntil(

@@ -49,7 +49,7 @@ export async function activateAdbTcpip5555(
   try {
     onProgress?.("正在建立 USB ADB 连接，请在手机弹窗点击「允许 USB 调试」…");
     const connection = await device.connect();
-    const credentialStore = new AdbWebCredentialStore("NioCast");
+    const credentialStore = new AdbWebCredentialStore("Castman");
     transport = await AdbDaemonTransport.authenticate({
       serial: device.serial,
       connection,
@@ -62,7 +62,7 @@ export async function activateAdbTcpip5555(
     return {
       ok: true,
       serial: device.serial,
-      message: `激活成功（${reply || "port 5555"}），现在可以拔掉数据线，打开手机端 NIO Cast App 开始投屏！`,
+      message: `激活成功（${reply || "port 5555"}），现在可以拔掉数据线，打开手机端 castman App 开始投屏！`,
     };
   } catch (err) {
     const msg = String((err as Error)?.message ?? err);

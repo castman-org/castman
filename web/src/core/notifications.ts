@@ -2,7 +2,7 @@ import {
   NC_CMD,
   type NotificationDismissMessage,
   type PhoneNotificationItem,
-} from "@niocast/shared";
+} from "@castman/shared";
 
 export function normalizeNotificationKeys(
   keys: string | readonly string[],

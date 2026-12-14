@@ -1,5 +1,5 @@
 /**
- * Native NIO Cast binary wire framing for WebRTC DataChannels (shared across Web and Android).
+ * Native castman binary wire framing for WebRTC DataChannels (shared across Web and Android).
  *
  * Integrity is guaranteed by DTLS/SCTP (AEAD + CRC32C), so no redundant
  * application-level checksums or double-envelopes are used.

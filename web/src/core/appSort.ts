@@ -1,4 +1,4 @@
-import type { AppEntry } from "@niocast/shared";
+import type { AppEntry } from "@castman/shared";
 
 export const ALPHA_INDEX_LETTERS = [
   "A", "B", "C", "D", "E", "F", "G",

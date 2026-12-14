@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { SignalingMessage } from "@niocast/shared";
+import type { SignalingMessage } from "@castman/shared";
 import { PhonePresence } from "../src/core/phonePresence.ts";
 import { SignalingClient } from "../src/core/signaling.ts";
 

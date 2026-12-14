@@ -1,4 +1,4 @@
-import { HOME_SCREEN_TARGET, type StageId } from "@niocast/shared";
+import { HOME_SCREEN_TARGET, type StageId } from "@castman/shared";
 
 const MUSIC_APPS = new Set([
   "com.netease.cloudmusic",
@@ -48,7 +48,7 @@ const MEDIA_ACTION_KEYCODE: Record<string, number> = {
   stop: 86,
 };
 
-export const MEDIA_FOCUS_ELEMENT_ID = "niocast-media-focus";
+export const MEDIA_FOCUS_ELEMENT_ID = "castman-media-focus";
 export const MEDIA_FOCUS_SAMPLE_RATE = 16_000;
 export const MEDIA_FOCUS_DURATION_SEC = 20;
 export const MEDIA_FOCUS_TONE_HZ = 24;
@@ -68,9 +68,9 @@ export interface MediaKeyTarget {
 /**
  * Generates an inaudible 20s 16kHz PCM WAV keepalive buffer (24Hz, amp 8)
  * so car head-unit browsers keep MediaSession focus active and route
- * steering-wheel prev/next/play/pause buttons to NIO Cast.
+ * steering-wheel prev/next/play/pause buttons to castman.
  */
-export function buildNioCastFocusWavBytes(
+export function buildCastmanFocusWavBytes(
   durationSeconds = MEDIA_FOCUS_DURATION_SEC,
   sampleRate = MEDIA_FOCUS_SAMPLE_RATE,
 ): Uint8Array<ArrayBuffer> {
@@ -102,8 +102,8 @@ export function buildNioCastFocusWavBytes(
   return out;
 }
 
-function createNioCastFocusUrl(): string {
-  const wavBytes = buildNioCastFocusWavBytes();
+function createCastmanFocusUrl(): string {
+  const wavBytes = buildCastmanFocusWavBytes();
   return URL.createObjectURL(new Blob([wavBytes], { type: "audio/wav" }));
 }
 
@@ -126,8 +126,8 @@ export class SteeringWheelMediaController {
     this.ensureFocusAnchorPlaying();
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
-        title: "NIO Cast",
-        artist: activeAppNames.length ? activeAppNames.join(" · ") : "蔚来车机多屏互联",
+        title: "castman",
+        artist: activeAppNames.length ? activeAppNames.join(" · ") : "车机多屏互联",
         album: "车机热点多屏直连",
       });
       navigator.mediaSession.playbackState = "playing";
@@ -181,7 +181,7 @@ export class SteeringWheelMediaController {
       audio.loop = true;
       audio.setAttribute("playsinline", "");
       audio.style.display = "none";
-      this.focusAudioUrl = createNioCastFocusUrl();
+      this.focusAudioUrl = createCastmanFocusUrl();
       audio.src = this.focusAudioUrl;
       audio.addEventListener("ended", () => {
         audio.currentTime = 0;

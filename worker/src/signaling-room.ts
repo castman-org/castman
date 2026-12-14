@@ -5,7 +5,7 @@ import {
   type RoomHealthResponse,
   type RoomPairingState,
   type SignalingMessage,
-} from "@niocast/shared";
+} from "@castman/shared";
 import type { Env } from "./env.ts";
 import { sanitizeLabel } from "./pairing-policy.ts";
 import {

@@ -44,8 +44,8 @@ M0 先测原版，P0 和 P1 各自用上一批验收版本作对照并保留 A �
 
 #### P0-01 独立屏输入隔离
 
-1. [VirtualDisplaySession](../../../android/app/src/main/java/com/niocast/daemon/VirtualDisplaySession.kt) 创建失败或独立屏 ID 非正时立即失败，释放本次编码器、面和显示。只有明确选择主屏镜像且镜像已就绪才允许显示 0。[DisplayHostDaemon](../../../android/app/src/main/java/com/niocast/daemon/DisplayHostDaemon.kt) 移除无活动 stage-0 时默认发往 0 的逻辑，更新 HiddenApiTextInjectionTest 的旧预期。
-2. 守护进程按槽串行管理待打开、可控、已失效状态。核实目标任务归属后才开放输入。换应用、隐藏、显示移除、关槽或断链先撤销旧目标，取消旧手势。触摸、合成滑动、按键和异步文字在实际执行前校验捕获的会话与槽实例，迟到操作丢弃。[HiddenApi](../../../android/app/src/main/java/com/niocast/daemon/HiddenApi.kt) 设置目标显示失败必须中止注入，禁止降级到默认屏。失败通过现有错误路径返回，网页不再把发出开槽请求视为可操作。
+1. [VirtualDisplaySession](../../../android/app/src/main/java/org/castman/daemon/VirtualDisplaySession.kt) 创建失败或独立屏 ID 非正时立即失败，释放本次编码器、面和显示。只有明确选择主屏镜像且镜像已就绪才允许显示 0。[DisplayHostDaemon](../../../android/app/src/main/java/org/castman/daemon/DisplayHostDaemon.kt) 移除无活动 stage-0 时默认发往 0 的逻辑，更新 HiddenApiTextInjectionTest 的旧预期。
+2. 守护进程按槽串行管理待打开、可控、已失效状态。核实目标任务归属后才开放输入。换应用、隐藏、显示移除、关槽或断链先撤销旧目标，取消旧手势。触摸、合成滑动、按键和异步文字在实际执行前校验捕获的会话与槽实例，迟到操作丢弃。[HiddenApi](../../../android/app/src/main/java/org/castman/daemon/HiddenApi.kt) 设置目标显示失败必须中止注入，禁止降级到默认屏。失败通过现有错误路径返回，网页不再把发出开槽请求视为可操作。
 3. 单测注入创建返回 null、显示 0、设置 ID 抛错、无活动槽及延迟任务。真机用无敏感数据的计数页，分别测试显式镜像、独立屏失败、换槽中拖动、排队文本后关闭、断连及恢复。错误目标收到事件数为 0，正常镜像与独立屏仍可操作，失败后资源回到开槽前水平。旧协议缺少跨端代次，单列已在网络中迟到的输入风险，不宣称已实现 M3 的跨端隔离。
 
 #### P0-02 应用保护与退出清理
