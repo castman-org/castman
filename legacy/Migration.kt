@@ -76,7 +76,12 @@ fun MigrationPrompt() {
             Text("原有数据和偏好不会迁移。新版需重新授权、激活并扫码配对。", color = Color(0xffa4bdc3))
             if (message.isNotEmpty()) Text(message, color = mint)
             Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = mint, contentColor = Color(0xff09362f)),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = mint,
+                    contentColor = Color(0xff09362f),
+                    disabledContainerColor = Color(0xff153e42),
+                    disabledContentColor = ink,
+                ),
                 onClick = {
                     try {
                         val launch = installed
