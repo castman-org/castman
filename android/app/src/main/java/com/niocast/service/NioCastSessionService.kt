@@ -109,6 +109,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         private const val TAG = "NioCastSvc"
         const val ACTION_CONNECT = "com.niocast.ACTION_CONNECT"
         const val ACTION_APP_FOREGROUND = "com.niocast.ACTION_APP_FOREGROUND"
+        private const val ACTION_OFFLINE_NOW = "com.niocast.ACTION_OFFLINE_NOW"
         const val ACTION_APP_BACKGROUND = "com.niocast.ACTION_APP_BACKGROUND"
         const val ACTION_REQUEST_START_CAST = "com.niocast.ACTION_REQUEST_START_CAST"
         const val ACTION_TOGGLE_PAUSE_CAST = "com.niocast.ACTION_TOGGLE_PAUSE_CAST"
@@ -222,6 +223,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action ?: return
             val now = SystemClock.elapsedRealtime()
+            if (action == Intent.ACTION_SCREEN_ON) countdown?.let { updateCountdown(it) }
             val sinceOff = if (daemonScreenOffAtMs == 0L) Long.MAX_VALUE else now - daemonScreenOffAtMs
             val decision = decideScreenReceiverAction(
                 action = action,
@@ -389,10 +391,18 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
             ACTION_TOGGLE_PAUSE_CAST -> {
                 toggleManualPauseCast()
             }
+            ACTION_OFFLINE_NOW -> {
+                val timer = countdown
+                if (timer != null && intent.data == offlineUri(timer) && canGoOffline(timer)) {
+                    enterBackgroundStandby(timer.generation)
+                }
+            }
             ACTION_REPOST_CAST_NOTIFICATION -> {
                 if (!stopping && (_state.value.casting || webrtc.isDataPlaneActive())) {
                     startForegroundSafe()
-                } else {
+                } else if (countdown != null) {
+                    countdown?.let { updateCountdown(it) }
+                } else if (!_state.value.castRequestPending) {
                     clearForegroundNotification()
                 }
             }
@@ -437,6 +447,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                     return START_NOT_STICKY
                 }
 
+                cancelCountdown()
                 appInForeground = true
                 standbyGen.incrementAndGet()
 
@@ -536,8 +547,12 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         }
     }
 
-    private fun startForegroundSafe(overrideText: String? = null) {
-        val notif = buildNotification(overrideText)
+    private fun startForegroundSafe(
+        overrideText: String? = null,
+        standby: StandbyCountdown? = null,
+        minutes: Long = 0,
+    ) {
+        val notif = buildNotification(overrideText, standby, minutes)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIF_ID,
@@ -549,11 +564,17 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         }
     }
 
-    @Volatile private var backgroundJob: Job? = null
+    @Volatile private var countdown: StandbyCountdown? = null
+    private var backgroundJob: Job? = null
 
-    private fun handleAppForeground() {
+    private fun cancelCountdown() {
+        countdown = null
         backgroundJob?.cancel()
         backgroundJob = null
+    }
+
+    private fun handleAppForeground() {
+        cancelCountdown()
         appInForeground = true
         standbyGen.incrementAndGet()
         stopping = false
@@ -581,29 +602,51 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     private fun handleAppBackground() {
         appInForeground = false
-        if (_state.value.casting || webrtc.isDataPlaneActive() || _state.value.castRequestPending) {
-            return
-        }
-        backgroundJob?.cancel()
-        val minutes = pairingStore.backgroundMinutes
-        val myGen = standbyGen.incrementAndGet()
-        if (minutes == 0 || pairingStore.loadPairing() == null) {
-            enterBackgroundStandby(myGen)
-            return
-        }
-        backgroundJob = scope.launch(Dispatchers.Main.immediate) {
-            delay(minutes * 60_000L)
-            if (appInForeground || standbyGen.get() != myGen) return@launch
-            backgroundJob = null
-            enterBackgroundStandby(myGen)
-        }
-        runCatching { startForegroundSafe("后台在线 · ${minutes} 分钟后离线") }
-            .onFailure { DiagnosticLogStore.warn("APP", "background notification: ${it.message}") }
+        cancelCountdown()
+        if (stopping || _state.value.casting || webrtc.isDataPlaneActive()) return
+        val gen = standbyGen.incrementAndGet()
+        val minutes = if (pairingStore.loadPairing() == null) 0 else pairingStore.backgroundMinutes
+        val timer = StandbyCountdown(gen, SystemClock.elapsedRealtime() + minutes * StandbyCountdown.MINUTE_MS)
+        countdown = timer
+        updateCountdown(timer)
     }
+
+    private fun canGoOffline(timer: StandbyCountdown) =
+        !stopping && !appInForeground && standbyGen.get() == timer.generation &&
+            !_state.value.casting && !webrtc.isDataPlaneActive() && !_state.value.castRequestPending
+
+    private fun updateCountdown(timer: StandbyCountdown) {
+        if (timer !== countdown) return
+        backgroundJob?.cancel()
+        backgroundJob = scope.launch(Dispatchers.Main.immediate) {
+            while (timer === countdown && !stopping && !appInForeground && standbyGen.get() == timer.generation) {
+                if (_state.value.casting || webrtc.isDataPlaneActive()) return@launch
+                // Keep the original deadline if a pending start request times out.
+                if (_state.value.castRequestPending) {
+                    delay(1_000L)
+                    continue
+                }
+                val now = SystemClock.elapsedRealtime()
+                val minutes = timer.minutesLeft(now)
+                if (minutes == 0L) {
+                    enterBackgroundStandby(timer.generation)
+                    return@launch
+                }
+                runCatching { startForegroundSafe(standby = timer, minutes = minutes) }
+                    .onFailure { DiagnosticLogStore.warn("APP", "background notification: ${it.message}") }
+                val next = now + timer.nextTickMs(now)
+                delay((next - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
+            }
+        }
+    }
+
+    private fun offlineUri(timer: StandbyCountdown) =
+        android.net.Uri.parse("niocast://offline/${timer.generation}/${timer.deadlineMs}")
 
     private fun enterBackgroundStandby(myGen: Long) {
         if (appInForeground || standbyGen.get() != myGen || _state.value.casting ||
             webrtc.isDataPlaneActive() || _state.value.castRequestPending) return
+        cancelCountdown()
         clearPendingCastRequest()
         clearForegroundNotification()
         val pairedInfo = pairingStore.loadPairing()
@@ -993,8 +1036,8 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                 )
             }
             requestTileRefresh()
-            if (!appInForeground) {
-                handleAppBackground()
+            scope.launch(Dispatchers.Main.immediate) {
+                if (!appInForeground) handleAppBackground()
             }
         }
     }
@@ -1025,6 +1068,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     private fun stopAllInternal(notifyRemote: Boolean = true) {
+        cancelCountdown()
         clearPendingCastRequest()
         manualCastPaused = false
         slotVisibilityMap.clear()
@@ -1075,7 +1119,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         val current = _state.value
         val activeCasting = !stopping && (current.casting || webrtc.isDataPlaneActive())
         if (!activeCasting) {
-            if (!current.castRequestPending && backgroundJob?.isActive != true) {
+            if (!current.castRequestPending && countdown == null) {
                 clearForegroundNotification()
             }
             return
@@ -1578,6 +1622,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
                         lastError = null,
                     )
                 }
+                scope.launch(Dispatchers.Main.immediate) { if (_state.value.casting) cancelCountdown() }
                 startForegroundSafe()
                 if (!ensureDaemonConnected()) {
                     val detail = "手机投屏服务未启动。请在手机 App 内重新激活无线调试或 ADB 后重试。"
@@ -2048,7 +2093,11 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         }
     }
 
-    private fun buildNotification(overrideText: String? = null): Notification {
+    private fun buildNotification(
+        overrideText: String?,
+        standby: StandbyCountdown?,
+        minutes: Long,
+    ): Notification {
         val current = _state.value
         val label = current.browserLabel.ifBlank { current.roomId }.ifBlank { "蔚来车机" }
         val isPaused = current.castPaused
@@ -2074,18 +2123,22 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val waiting = standby != null && !isCasting && !current.castRequestPending
         val routeText = if (current.audioToCar) "声音：车机网页" else "声音：手机/蓝牙"
         val bodyText = overrideText ?: when {
+            waiting -> "待机中 · ${minutes} 分钟后离线"
             isCasting && isPaused -> "$label · 已暂停画面编码（$routeText）"
             isCasting -> "$label · $routeText"
             else -> "正在连接 $label…"
         }
         val titleText = when {
+            waiting -> "NIO Cast · 待机中"
             isCasting && isPaused -> "NIO Cast · 投屏已暂停"
             isCasting -> "NIO Cast · 正在投屏"
             else -> "NIO Cast · 正在发起投屏"
         }
         val chipText = when {
+            waiting -> "待机中"
             isCasting && isPaused -> "已暂停"
             isCasting -> "投屏中"
             else -> "连接中"
@@ -2102,7 +2155,7 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
             .setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
-            .setShowWhen(true)
+            .setShowWhen(!waiting)
             .setWhen(startWhen)
             .setDeleteIntent(repostPi)
             .addExtras(
@@ -2116,6 +2169,18 @@ class NioCastSessionService : Service(), SignalingListener, WebRtcCastListener {
         }
         if (contentPi != null) {
             builder.setContentIntent(contentPi)
+        }
+        if (waiting && standby != null) {
+            val offlinePi = PendingIntent.getService(
+                this,
+                2005,
+                Intent(this, NioCastSessionService::class.java).apply {
+                    action = ACTION_OFFLINE_NOW
+                    data = offlineUri(standby)
+                },
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "立即离线", offlinePi)
         }
         if (isCasting) {
             val pausePi = PendingIntent.getService(
