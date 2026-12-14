@@ -4054,3 +4054,15 @@ input[type="password"]:focus {
     gap: 6px;
   }
 }
+
+#migration-modal .modal-card {
+  overflow-y: auto;
+}
+
+#migration-qr {
+  align-self: center;
+}
+
+#migration-download {
+  text-decoration: none;
+}

@@ -1,4 +1,5 @@
 import "./styles/main.css";
+import { isLegacyPhone, reminderDue } from "./core/legacyMigration";
 import QRCode from "qrcode";
 import {
   HOME_SCREEN_TARGET,
@@ -863,11 +864,43 @@ function handleNetworkMismatch(payload: NetworkMismatchPayload): void {
   }
 }
 
+const migrationModal = $<HTMLElement>("migration-modal");
+const migrationDownload = $<HTMLAnchorElement>("migration-download");
+const dismissalKey = "castman.legacyDismissedAt";
+let lastDismissal = 0;
+
+function showMigrationReminder(): void {
+  try {
+    lastDismissal = Number(localStorage.getItem(dismissalKey));
+  } catch { /* Keep the in-memory timestamp when storage is unavailable. */ }
+  if (!reminderDue(lastDismissal, Date.now())) return;
+  migrationModal.style.display = "flex";
+  const qr = $<HTMLElement>("migration-qr");
+  if (!qr.querySelector("svg")) {
+    void QRCode.toString(migrationDownload.href, { type: "svg", margin: 2 })
+      .then(svg => { qr.innerHTML = svg; })
+      .catch(() => { qr.textContent = "请访问 www.castman.org 下载"; });
+  }
+}
+
+function closeOverlay(overlay: HTMLElement): void {
+  if (overlay === migrationModal) {
+    lastDismissal = Date.now();
+    try {
+      localStorage.setItem(dismissalKey, String(lastDismissal));
+    } catch { /* Storage may be disabled on the head unit. */ }
+  }
+  overlay.style.display = "none";
+}
+
+migrationDownload.addEventListener("click", () => closeOverlay(migrationModal));
+
 const signaling = new SignalingClient({
   onPhonePresence: (state) => {
     phoneOnline = state === "online";
     phoneCheck = state === "checking" || state === "unresponsive" ? state : null;
     if (!phoneOnline) {
+      migrationModal.style.display = "none";
       phoneReadiness = null;
       touchReadinessAt = -Infinity;
       webrtc.setPhoneWifiStatus(null);
@@ -2253,6 +2286,11 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
         if (!phoneOnline || msg.role !== "phone") break;
         const firstReadiness = phoneReadiness === null;
         phoneReadiness = msg.payload as unknown as DeviceReadinessPayload;
+        if (!isLegacyPhone(phoneReadiness.appVersionName, phoneReadiness.appVersionCode)) {
+          migrationModal.style.display = "none";
+        } else if (firstReadiness && !isInActiveCast()) {
+          showMigrationReminder();
+        }
         touchReadinessAt = performance.now();
         if (phoneReadiness.appVersionName || phoneReadiness.appVersionCode) {
           const phoneKey =
@@ -3750,7 +3788,7 @@ function bindUI(): void {
       document.querySelectorAll<HTMLElement>(".modal-overlay"),
     ).filter((el) => el.style.display !== "none" && getComputedStyle(el).display !== "none");
     if (openOverlays.length > 0) {
-      openOverlays[openOverlays.length - 1].style.display = "none";
+      closeOverlay(openOverlays[openOverlays.length - 1]);
       return;
     }
     if (immersiveMode) {
@@ -4330,13 +4368,13 @@ function bindUI(): void {
   document.querySelectorAll<HTMLElement>("[data-close]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const targetId = btn.dataset.close;
-      if (targetId) $<HTMLElement>(targetId).style.display = "none";
+      if (targetId) closeOverlay($<HTMLElement>(targetId));
     });
   });
 
   document.querySelectorAll<HTMLElement>(".modal-overlay").forEach((overlay) => {
     overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) overlay.style.display = "none";
+      if (e.target === overlay) closeOverlay(overlay);
     });
   });
 

@@ -1089,5 +1089,23 @@
   <div class="toast-container" id="toast-container"></div>
 
   <script type="module" src="/src/main.ts"></script>
+  <div class="modal-overlay" id="migration-modal" style="display:none;">
+    <div class="modal-card modal-compact" role="dialog" aria-labelledby="migration-title">
+      <div class="modal-header">
+        <h2 id="migration-title">检测到旧版 NIO Cast</h2>
+        <button class="modal-close" data-close="migration-modal" type="button" aria-label="关闭">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="compact-modal-body">
+        <p class="compact-modal-desc">NIO Cast 已更名为 castman。请用手机扫码安装新版，重新激活并扫码配对。旧版仍可继续投屏。</p>
+        <div class="apk-qr-box" id="migration-qr" aria-label="下载 castman 的二维码"></div>
+      </div>
+      <div class="compact-modal-footer">
+        <button class="cedar-btn-subtle" data-close="migration-modal" type="button">稍后提醒</button>
+        <a class="primary-btn" id="migration-download" href="https://download.castman.org/download/castman-latest.apk">下载 castman</a>
+      </div>
+    </div>
+  </div>
 </body>
 </html>
