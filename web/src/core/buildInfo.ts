@@ -94,11 +94,15 @@ export function formatDetailedBuildInfo(
   utcOffsetMinutes?: number,
 ): string {
   const ver = info.version ? `v${info.version}` : "v0.0.0";
+  return `${ver} · ${formatBuildDetails(info, utcOffsetMinutes)}`;
+}
+
+export function formatBuildDetails(info: WebBuildInfo, utcOffsetMinutes?: number): string {
   const commitRef = formatCommitRef(info);
   const branchSuffix =
     info.branch && info.branch !== "HEAD" ? ` (${info.branch})` : "";
   const fullTime = formatBuildTime(info.buildTime, { utcOffsetMinutes });
-  const parts = [`${ver} · ${commitRef}${branchSuffix}`];
+  const parts = [`${commitRef}${branchSuffix}`];
   if (fullTime !== "--") {
     parts.push(fullTime);
   }

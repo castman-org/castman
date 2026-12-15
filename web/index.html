@@ -462,7 +462,14 @@
         <div class="diag-row"><span>视频码率 / 帧率 / 硬解</span><strong id="diag-bitrate">--</strong></div>
         <div class="diag-row"><span>手机温控与发送背压</span><strong id="diag-sender">--</strong></div>
         <div class="diag-row"><span>音频接收与缓冲</span><strong id="diag-audio">--</strong></div>
-        <div class="diag-row"><span>前端版本</span><strong class="mono-hash" id="diag-web-version">--</strong></div>
+        <section class="diag-versions" aria-label="版本信息">
+          <dl>
+            <div><dt>Web</dt><dd id="diag-web-version">--</dd></div>
+            <div><dt>Android</dt><dd id="diag-android-version">未上报</dd></div>
+            <div><dt>通信协议</dt><dd id="diag-wire-version">--</dd></div>
+          </dl>
+          <div class="mono-hash" id="diag-web-build"></div>
+        </section>
         <div class="diag-row diag-update-row" id="diag-web-update-row" style="display:none;">
           <span id="diag-web-update-text">发现网页端新版本</span>
           <button class="primary-btn diag-update-btn" id="btn-diag-web-update" type="button">刷新更新</button>

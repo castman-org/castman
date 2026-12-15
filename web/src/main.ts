@@ -6,6 +6,7 @@ import {
   isValidRoomId,
   NC_CMD,
   STAGE_IDS,
+  WIRE_VERSION,
   type AppEntry,
   type AudioOutputRoute,
   type ControlMessage,
@@ -25,6 +26,7 @@ import {
 } from "./core/appSort.ts";
 import {
   formatCompactBuildBadge,
+  formatBuildDetails,
   formatDetailedBuildInfo,
   formatPairingBuildBadge,
   getWebBuildInfo,
@@ -95,6 +97,7 @@ import {
 } from "./core/themeAndEnv.ts";
 import { WebRtcManager, type TransportDiagnostics } from "./core/webrtc.ts";
 import { formatMetricsBadgeText } from "./core/videoDecoder.ts";
+import { formatAndroidVersion, getDiagnosticVersions } from "./core/diagnosticVersions.ts";
 import { VideoHealth } from "./core/videoHealth.ts";
 import { webDiagLog } from "./core/diagLog.ts";
 
@@ -1178,7 +1181,16 @@ function openDiagnostics(): void {
   refreshTouch();
 }
 
+function diagnosticVersions() {
+  return getDiagnosticVersions(getWebBuildInfo().version, WIRE_VERSION, phoneOnline, phoneCheck, phoneReadiness);
+}
+
+function refreshAndroidVersion(): void {
+  $<HTMLElement>("diag-android-version").textContent = formatAndroidVersion(diagnosticVersions());
+}
+
 function refreshLiveDiagPanel(): void {
+  refreshAndroidVersion();
   const summary = webrtc.getDiagnosticSummary();
   const stateEl = document.getElementById("diag-live-state");
   if (stateEl) {
@@ -2312,6 +2324,7 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
         if (!phoneOnline || msg.role !== "phone") break;
         const firstReadiness = phoneReadiness === null;
         phoneReadiness = msg.payload as unknown as DeviceReadinessPayload;
+        refreshAndroidVersion();
         if (!isLegacyPhone(phoneReadiness.appVersionName, phoneReadiness.appVersionCode)) {
           migrationModal.style.display = "none";
         } else if (firstReadiness && !isInActiveCast()) {
@@ -4320,6 +4333,7 @@ function bindUI(): void {
       await webrtc.captureIceStatsSnapshot("manual_upload");
       const summary = {
         ...webrtc.getDiagnosticSummary(),
+        versions: diagnosticVersions(),
         signalingConnected: signaling.isConnected(),
         phoneOnline,
         phoneReadiness,
@@ -4496,10 +4510,10 @@ function renderWebBuildInfo(): void {
     pairingBadge.title = `前端版本：${detailed}（点击查看诊断详情）`;
   }
 
-  const diagVersion = document.getElementById("diag-web-version");
-  if (diagVersion) {
-    diagVersion.textContent = detailed;
-  }
+  $<HTMLElement>("diag-web-version").textContent = `v${info.version}`;
+  $<HTMLElement>("diag-wire-version").textContent = `v${WIRE_VERSION}`;
+  $<HTMLElement>("diag-web-build").textContent = `Web 构建 · ${formatBuildDetails(info)}`;
+  refreshAndroidVersion();
 
   console.info("[castman Web]", detailed);
 }

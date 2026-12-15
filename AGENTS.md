@@ -11,6 +11,8 @@ description: Git workflow and UI prototype fidelity rules for this repository.
 
 # Release Decisions
 
+- **Version Web and Android independently.** Start from each affected channel’s current production version and increment it independently, even when releasing both together. Increment Android versionCode only for Android releases. Keep the wire protocol version independent and preserve backward compatibility where possible. Show the running Web build, the connected phone’s reported Android app version and code, and the wire version in Web diagnostics and uploaded summaries. Mark missing phone data explicitly and never substitute the latest downloadable APK.
+
 - **Decide whether to release after each change.** Follow explicit user instructions. Otherwise, weigh the benefit of shipping now against regression risk and the cost of waiting. Favor prompt releases for meaningful improvements to user experience, performance, reliability, or troubleshooting, and prioritize serious bug fixes. These examples are not exhaustive. Documentation, tests, tooling, and internal refactors with no production impact can usually wait.
 - **Act on the decision.** When a release is warranted, publish only the affected channels once required local checks, applicable live verification, and CI on main pass. Check production versions, increment the release version and Android versionCode as applicable, and run the repository release workflows. Verify the deployed web version for web releases and the published APK metadata, checksum, and signature for Android releases. Briefly report what shipped or why the release was deferred.
 

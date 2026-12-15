@@ -3251,6 +3251,49 @@ input[type="password"]:focus {
   font-variant-numeric: tabular-nums;
 }
 
+.diag-versions {
+  container-type: inline-size;
+  border-bottom: 1px solid var(--skin-border);
+  padding-bottom: 12px;
+  color: var(--skin-text-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.diag-versions dl {
+  display: grid;
+  grid-template-columns: 1fr 1.3fr .85fr;
+  margin: 0 0 8px;
+  padding: 12px 0;
+  background: var(--skin-surface-subtle);
+  border-radius: 10px;
+}
+
+.diag-versions dl > div {
+  padding: 0 14px;
+}
+
+.diag-versions dl > div + div {
+  border-left: 1px solid var(--skin-border);
+}
+
+.diag-versions dd {
+  margin: 5px 0 0;
+  color: var(--skin-text);
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+#diag-web-build {
+  line-height: 1.6;
+}
+
+@container (max-width: 400px) {
+  .diag-versions dl > div { padding: 0 9px; }
+  .diag-versions dd { font-size: 13px; }
+}
+
 .diag-alert {
   padding: 10px 12px;
   border-radius: 10px;
