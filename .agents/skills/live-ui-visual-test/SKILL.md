@@ -16,7 +16,7 @@ Run real-runtime visual and interaction checks after every UI/UX edit. Never dec
 - Determine which surfaces changed: **Web** (`web/`), **Android** (`android/`), or **both**.
 - Locate the prototype or design reference (e.g., HTML prototype, screenshots, design tokens).
 - Check live channel availability before testing:
-  - **Web**: local Vite dev server (`npm --prefix web run dev -- --host 127.0.0.1 --port 5173 --strictPort`) or deployed URL (`https://nio-cast.wnli.cc/`), inspected with the `browser` subagent / Chrome Remote Debugging. (On Windows, a local server intended for the user's browser or external access must run with `BypassSandbox: true`.)
+  - **Web**: local Vite dev server (`npm --prefix web run dev -- --host 127.0.0.1 --port 5173 --strictPort`) or deployed URL (`https://go.castman.org/`), inspected with the `browser` subagent / Chrome Remote Debugging. (On Windows, a local server intended for the user's browser or external access must run with `BypassSandbox: true`.)
   - **Android**: run `adb devices` to confirm a physical device or emulator is `device` (online).
     Never assume fixed or vendor-hardcoded tool paths. If `adb`, `java`, `gradle`, or an emulator binary is missing from `PATH` or `adb devices` is empty, discover tools dynamically from the current machine environment first, and set them up if missing:
     - Check `PATH`, `Get-Command`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `JAVA_HOME`, and installed package managers (`winget`, `choco`, `scoop`, `brew`, `apt`).
@@ -39,7 +39,7 @@ Run real-runtime visual and interaction checks after every UI/UX edit. Never dec
 1. Confirm device availability with `adb devices`.
 2. Build or obtain the target APK and install it onto the device:
    - If building locally, build debug/release APK and run `adb install -r <apk-path>`.
-   - If local JDK/build is unavailable and CI built the target commit, download `https://nio-cast.wnli.cc/download/niocast-latest.apk` and run `adb install -r <apk-path>`.
+   - If local JDK/build is unavailable and CI built the target commit, download `https://download.castman.org/download/castman-latest.apk` and run `adb install -r <apk-path>`.
 3. Launch and navigate through every modified screen, state, and light/dark theme:
    - Use `adb shell am start` for target activities/screens, `adb shell input tap <x> <y>` for controls, and `adb shell uiautomator dump /sdcard/ui.xml` + `adb pull` when exact bounds or hierarchy inspection is needed.
 4. Capture and visually inspect screenshots (Windows-safe workflow):
