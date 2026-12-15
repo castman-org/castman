@@ -27,6 +27,8 @@ import {
   type DataPlaneIssueSeverity,
 } from "./connectionPolicy.ts";
 import type { SignalingClient } from "./signaling.ts";
+import { getWebBuildInfo } from "./buildInfo.ts";
+import { selectOfferProtocol, webProtocol, type SessionProtocol } from "./wireNegotiation.ts";
 import { webDiagLog } from "./diagLog.ts";
 import {
   HotspotAbrController,
@@ -291,7 +293,7 @@ export class WebRtcManager {
   private deferredTcpCandidates: RTCIceCandidate[] = [];
   private tcpFallbackTimer: number | null = null;
   private lastConnectedLocalIp: string | null = readLastConnectedLocalIp();
-  private negotiation: { id: string; offerReceived: boolean; numbered: boolean } | null = null;
+  private negotiation: { protocol?: SessionProtocol; id: string; offerReceived: boolean; numbered: boolean } | null = null;
   private remoteDescriptionSet = false;
   private answerSent = false;
   private channelsReadyEmitted = false;
@@ -309,6 +311,18 @@ export class WebRtcManager {
   private initialConnectRetryAttempts = 0;
   private receiptTimer: number | null = null;
   private receivedAck = false;
+
+  get sessionProtocol(): SessionProtocol | null {
+    return this.answerSent ? this.negotiation?.protocol ?? null : null;
+  }
+
+  supportsCapability(name: string): boolean {
+    const protocol = this.sessionProtocol;
+    // Preserve the existing v1 behavior for peers predating capability declarations.
+    if (!protocol) return false;
+    return protocol.legacyClient ? name === "lan_signal" || name === "notification_sync" :
+      protocol.capabilities.includes(name);
+  }
 
   acknowledgeNegotiation(id?: string): void {
     if (!id || this.negotiation?.id !== id || this.receivedAck) return;
@@ -416,6 +430,14 @@ export class WebRtcManager {
     };
   }
 
+  private confirmAnswer(): void {
+    const attempt = this.negotiation;
+    if (!attempt?.protocol) return;
+    this.answerSent = true;
+    webDiagLog.info("PROTOCOL", "answer sent", { negId: attempt.id.slice(0, 8), ...attempt.protocol });
+    this.checkChannelsReady();
+  }
+
   private lanCapable = false;
   private lanAttempt: string | null = null;
 
@@ -466,7 +488,7 @@ export class WebRtcManager {
       type: "command",
       cmdType: "session.negotiate",
       negotiationId: negotiation.id,
-      payload: { iceRestart: reuse },
+      payload: { iceRestart: reuse, protocol: webProtocol, webVersion: getWebBuildInfo().version },
     })) {
       return this.retryMissingOffer("协商请求发送失败");
     }
@@ -589,6 +611,17 @@ export class WebRtcManager {
     if (msg.type === "offer" && msg.sdp) {
       const attempt = this.negotiation!;
       if (attempt.offerReceived) return;
+      const protocol = selectOfferProtocol(msg.protocol);
+      if (!protocol || (msg.protocol !== undefined && msg.negotiationId !== attempt.id)) {
+        webDiagLog.error("PROTOCOL", "incompatible offer", { negId: attempt.id.slice(0, 8) });
+        this.sendSessionSignal({
+          type: "command", cmdType: "session.unavailable", negotiationId: attempt.id,
+          payload: { reason: "protocol_mismatch" },
+        });
+        this.triggerFatalDisconnect("通信协议不兼容，请刷新网页并更新手机 App 后重试");
+        return;
+      }
+      attempt.protocol = protocol;
       attempt.offerReceived = true;
       this.clearReceiptTimer();
       const embeddedCands = msg.sdp.split("\n").filter((l) => /^a=candidate:/i.test(l)).length;
@@ -1490,13 +1523,13 @@ export class WebRtcManager {
     if (!pc.localDescription?.sdp || !this.signaling.send({
       type: "answer",
       negotiationId: attempt.id,
+      wireVersion: attempt.protocol?.negotiatedVersion,
       sdp: filterHotspotSdp(pc.localDescription.sdp),
     })) {
       this.triggerFatalDisconnect("连接应答发送失败，请等待信令重连后重试");
       return;
     }
-    this.answerSent = true;
-    this.checkChannelsReady();
+    this.confirmAnswer();
 
     const allLocal = [...preRolledCandidates, ...this.pendingLocalCandidates];
     this.pendingLocalCandidates = [];
@@ -1542,13 +1575,13 @@ export class WebRtcManager {
     if (!pc.localDescription?.sdp || !this.sendSessionSignal({
         type: "answer",
         negotiationId: attempt.id,
+        wireVersion: attempt.protocol?.negotiatedVersion,
         sdp: filterHotspotSdp(pc.localDescription.sdp),
     })) {
       this.triggerFatalDisconnect("连接应答发送失败，请等待信令重连后重试");
       return;
     }
-    this.answerSent = true;
-    this.checkChannelsReady();
+    this.confirmAnswer();
 
     if (this.pendingLocalCandidates.length > 1) {
       this.pendingLocalCandidates.sort(
@@ -1759,11 +1792,17 @@ export class WebRtcManager {
           if (msg.cmd === NC_CMD.LAN_SIGNAL) {
             const signal = msg.signal;
             if (!signal) {
+              if (this.negotiation?.protocol && !this.negotiation.protocol.legacyClient &&
+                  !this.negotiation.protocol.capabilities.includes("lan_signal")) return;
               this.lanCapable = true;
               this.signaling.setLanActive?.(true);
             } else if (this.lanAttempt && signal.negotiationId === this.lanAttempt &&
                 (signal.type === "offer" || signal.type === "candidate")) {
               void this.handleSignal(signal);
+            } else if (this.lanAttempt && signal.negotiationId === this.lanAttempt &&
+                signal.type === "command" && signal.cmdType === "session.unavailable" &&
+                signal.payload?.reason === "protocol_mismatch") {
+              this.triggerFatalDisconnect("通信协议不兼容，请刷新网页并更新手机 App 后重试");
             }
             return;
           }

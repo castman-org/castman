@@ -2,7 +2,7 @@ import type { DeviceReadinessPayload } from "@castman/shared";
 
 export function getDiagnosticVersions(
   webVersion: string,
-  wireVersion: number,
+  wireVersion: number | null,
   online: boolean,
   check: "checking" | "unresponsive" | null,
   readiness: Pick<DeviceReadinessPayload, "appVersionName" | "appVersionCode"> | null,

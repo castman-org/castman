@@ -399,3 +399,53 @@ test("live ICE restart prefers negotiated LAN signaling and falls back with a fr
   assert.notEqual(fallback.negotiationId, request.negotiationId);
   assert.equal(fallback.payload?.iceRestart, false);
 });
+
+test("protocol handshake confirms the common version and limits optional capabilities", async t => {
+  const h = setup(t);
+  const negotiationId = h.start();
+  const request = h.sent[0];
+  assert.ok(request.type === "command");
+  assert.deepEqual((request.payload?.protocol as {versions: number[]}).versions, [1]);
+  await h.manager.handleSignal({ ...offer, negotiationId,
+    protocol: { versions: [2, 1], selected: 1, capabilities: ["lan_signal", "future_feature"] } });
+  const answer = h.sent.find(m => m.type === "answer");
+  assert.equal(answer?.wireVersion, 1);
+  assert.equal(h.manager.sessionProtocol?.compatibilityMode, true);
+  assert.equal(h.manager.supportsCapability("lan_signal"), true);
+  assert.equal(h.manager.supportsCapability("future_feature"), false);
+  assert.equal(h.manager.supportsCapability("notification_sync"), false);
+  h.manager.close();
+  assert.equal(h.manager.sessionProtocol, null);
+});
+
+test("old Android without protocol uses v1 without losing existing controls", async t => {
+  const h = setup(t);
+  await h.manager.handleSignal({ ...offer, negotiationId: h.start() });
+  assert.equal(h.manager.sessionProtocol?.legacyClient, true);
+  assert.equal(h.manager.sessionProtocol?.negotiatedVersion, 1);
+  assert.equal(h.manager.supportsCapability("notification_sync"), true);
+});
+
+test("unsupported or inconsistent offers stop before SDP and never schedule retries", async t => {
+  const h = setup(t);
+  for (const protocol of [null, {}, {versions: [], selected: 1}, {versions: [2], selected: 2},
+    {versions: [1], selected: 2}, {versions: ["1"], selected: 1}, {versions: [1], selected: 1, capabilities: "bad"}]) {
+    await h.manager.handleSignal({ ...offer, protocol, negotiationId: h.start() });
+    assert.match(h.failures.at(-1)!, /协议不兼容/);
+    assert.equal(h.timers.size, 0);
+    assert.equal(h.manager.sessionProtocol, null);
+  }
+  assert.equal(h.peers.length, 0);
+  assert.equal(h.sent.some(m => m.type === "answer"), false);
+});
+
+test("a stale incompatible offer cannot cancel a newer agreement", async t => {
+  const h = setup(t);
+  const stale = h.start();
+  const current = h.start();
+  await h.manager.handleSignal({ ...offer, negotiationId: stale, protocol: { versions: [2], selected: 2 } });
+  assert.deepEqual(h.failures, []);
+  await h.manager.handleSignal({ ...offer, negotiationId: current, protocol: { versions: [1], selected: 1 } });
+  assert.equal(h.manager.sessionProtocol?.negotiatedVersion, 1);
+  assert.equal(h.manager.supportsCapability("notification_sync"), false);
+});

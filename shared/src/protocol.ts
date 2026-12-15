@@ -99,6 +99,7 @@ export type DeviceReadinessPayload = {
   model?: string;
   appVersionName?: string;
   appVersionCode?: number;
+  protocol?: { versions: number[]; capabilities?: string[] };
   miuiInputAllowed?: boolean | null;
   notificationAccessGranted?: boolean;
   wirelessPaired?: boolean;
@@ -426,8 +427,8 @@ export type SignalingMessage =
   | { type: "peer.offline"; role: PeerRole; name: string; roomSize: number }
   | { type: "host.occupied"; activeName: string }
   | { type: "host.superseded"; reason: "switched" | "expired" }
-  | { type: "offer"; role?: PeerRole; sdp: string; negotiationId?: string }
-  | { type: "answer"; role?: PeerRole; sdp: string; negotiationId?: string }
+  | { type: "offer"; protocol?: unknown; role?: PeerRole; sdp: string; negotiationId?: string }
+  | { type: "answer"; wireVersion?: number; role?: PeerRole; sdp: string; negotiationId?: string }
   | {
       type: "candidate";
       role?: PeerRole;

@@ -35,6 +35,7 @@ import org.castman.privilege.ActivationSnapshot
 import org.castman.privilege.PrivilegeManager
 import org.castman.protocol.LoopbackStreamType
 import org.castman.protocol.NcCmd
+import org.castman.protocol.WireNegotiation
 import org.castman.protocol.CastmanProtocol
 import org.castman.signaling.EdgeSignalingClient
 import org.castman.signaling.PairingStore
@@ -135,6 +136,8 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
 
         @Volatile
         private var activeInstance: CastmanSessionService? = null
+
+        fun protocolSummary() = activeInstance?.webrtc?.sessionProtocol()?.diagnostics()
 
         fun captureIceStatsForUpload() {
             activeInstance?.webrtc?.captureIceStatsSnapshot("manual_upload")
@@ -248,7 +251,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     private val notificationObserver = object : CastNotificationObserver {
         override fun onNotificationPosted(item: CastNotificationPayload) {
-            if (!webrtc.isDataPlaneActive()) return
+            if (!webrtc.isDataPlaneActive() || webrtc.sessionProtocol()?.supports("notification_sync") != true) return
             webrtc.sendControlJson(
                 JSONObject().apply {
                     put("cmd", NcCmd.NOTIFICATION_POST)
@@ -258,7 +261,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         }
 
         override fun onNotificationRemoved(key: String) {
-            if (!webrtc.isDataPlaneActive()) return
+            if (!webrtc.isDataPlaneActive() || webrtc.sessionProtocol()?.supports("notification_sync") != true) return
             webrtc.sendControlJson(
                 JSONObject().apply {
                     put("cmd", NcCmd.NOTIFICATION_REMOVE)
@@ -1561,7 +1564,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     override fun onSignalMessage(signalType: String, msg: JSONObject) {
         val negotiationId = msg.optString("negotiationId").ifEmpty { null }
         when (signalType) {
-            "answer" -> webrtc.handleRemoteAnswer(msg.optString("sdp"), negotiationId)
+            "answer" -> webrtc.handleRemoteAnswer(msg.optString("sdp"), negotiationId, msg.opt("wireVersion"))
             "candidate" -> webrtc.addRemoteCandidate(
                 msg.optString("sdpMid").ifEmpty { null },
                 msg.optInt("sdpMLineIndex", 0),
@@ -1587,9 +1590,18 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     private fun handleSessionCommand(cmdType: String, payload: JSONObject?, negotiationId: String?, local: Boolean) {
         when (cmdType) {
             "device.probe" -> publishReadiness()
+            "session.unavailable" -> if (negotiationId != null && payload?.optString("reason") == "protocol_mismatch") {
+                onProtocolMismatch(negotiationId)
+            }
             "session.negotiate" -> scope.launch(sessionCommands) {
                 if (stopping) return@launch
                 if (negotiationId != null && webrtc.hasNegotiation(negotiationId)) return@launch
+                val protocol = WireNegotiation.fromRequest(payload)
+                if (protocol == null || (!protocol.legacy && negotiationId.isNullOrBlank())) {
+                    webrtc.rejectProtocol(negotiationId, local)
+                    onDataPlaneFailed(WireNegotiation.INCOMPATIBLE)
+                    return@launch
+                }
                 clearPendingCastRequest()
                 manualCastPaused = false
                 slotVisibilityMap.clear()
@@ -1636,7 +1648,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                     signaling.sendCommand("session.unavailable", JSONObject().put("detail", detail), negotiationId)
                     return@launch
                 }
-                webrtc.startOffer(iceRestart, negotiationId, local)
+                webrtc.startOffer(iceRestart, negotiationId, local, protocol)
             }
             "network.mismatch" -> scope.launch(sessionCommands) {
                 if (stopping || webrtc.isDataPlaneActive()) return@launch
@@ -1732,6 +1744,12 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         }
     }
 
+    override fun onProtocolMismatch(id: String) {
+        scope.launch(sessionCommands) {
+            if (!stopping && webrtc.hasNegotiation(id)) onDataPlaneFailed(WireNegotiation.INCOMPATIBLE)
+        }
+    }
+
     override fun onNegotiationFailed(reason: String) {
         DiagnosticLogStore.error("SIG", "negotiation failed", mapOf("reason" to reason))
         clearPendingCastRequest()
@@ -1769,9 +1787,13 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 val signal = json.optJSONObject("signal") ?: return
                 val id = signal.optString("negotiationId").takeIf { it.isNotBlank() } ?: return
                 when (val type = signal.optString("type")) {
-                    "command" -> if (signal.optString("cmdType") == "session.negotiate" &&
-                        signal.optJSONObject("payload")?.optBoolean("iceRestart") == true) {
-                        handleSessionCommand("session.negotiate", signal.optJSONObject("payload"), id, local = true)
+                    "command" -> {
+                        val command = signal.optString("cmdType")
+                        val payload = signal.optJSONObject("payload")
+                        if ((command == "session.negotiate" && payload?.optBoolean("iceRestart") == true) ||
+                            command == "session.unavailable") {
+                            handleSessionCommand(command, payload, id, local = true)
+                        }
                     }
                     "answer", "candidate" -> if (webrtc.hasNegotiation(id)) onSignalMessage(type, signal)
                 }
@@ -1797,6 +1819,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 }
             }
             NcCmd.NOTIFICATION_LIST_REQ -> scope.launch {
+                if (webrtc.sessionProtocol()?.supports("notification_sync") != true) return@launch
                 val resp = JSONObject().apply {
                     put("cmd", NcCmd.NOTIFICATION_LIST_RES)
                     put("notifications", CastNotificationListenerService.getActiveNotificationsJson())
@@ -1804,6 +1827,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 webrtc.sendControlJson(resp)
             }
             NcCmd.NOTIFICATION_DISMISS -> scope.launch {
+                if (webrtc.sessionProtocol()?.supports("notification_sync") != true) return@launch
                 val singleKey = json.optString("key", "")
                 val arr = json.optJSONArray("keys")
                 val batchKeys = if (arr != null) {

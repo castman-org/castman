@@ -3292,6 +3292,7 @@ input[type="password"]:focus {
 @container (max-width: 400px) {
   .diag-versions dl > div { padding: 0 9px; }
   .diag-versions dd { font-size: 13px; }
+  #diag-wire-version { word-break: keep-all; }
 }
 
 .diag-alert {

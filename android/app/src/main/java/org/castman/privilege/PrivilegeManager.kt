@@ -8,6 +8,7 @@ import org.castman.daemon.DisplayHostDaemon
 import org.castman.network.HotspotWifiSnapshot
 import org.castman.protocol.LoopbackStreamType
 import org.castman.protocol.NcCmd
+import org.castman.protocol.WireNegotiation
 import org.castman.protocol.CastmanProtocol
 import org.json.JSONObject
 import java.net.InetSocketAddress
@@ -43,6 +44,7 @@ data class ActivationSnapshot(
         put("model", model)
         put("appVersionName", appVersionName)
         put("appVersionCode", appVersionCode)
+        put("protocol", WireNegotiation.advertisement())
         put("wirelessPaired", wirelessPaired)
         if (notificationAccessGranted != null) {
             put("notificationAccessGranted", notificationAccessGranted)

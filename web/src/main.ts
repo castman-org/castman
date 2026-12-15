@@ -6,7 +6,6 @@ import {
   isValidRoomId,
   NC_CMD,
   STAGE_IDS,
-  WIRE_VERSION,
   type AppEntry,
   type AudioOutputRoute,
   type ControlMessage,
@@ -97,6 +96,7 @@ import {
 } from "./core/themeAndEnv.ts";
 import { WebRtcManager, type TransportDiagnostics } from "./core/webrtc.ts";
 import { formatMetricsBadgeText } from "./core/videoDecoder.ts";
+import { protocolLabel, webProtocol } from "./core/wireNegotiation.ts";
 import { formatAndroidVersion, getDiagnosticVersions } from "./core/diagnosticVersions.ts";
 import { VideoHealth } from "./core/videoHealth.ts";
 import { webDiagLog } from "./core/diagLog.ts";
@@ -1120,7 +1120,9 @@ const webrtc = new WebRtcManager(signaling, {
     if (!wasAlreadyInCastView) enterCastView();
     refreshActiveCastIndicator();
     webrtc.sendControl({ cmd: NC_CMD.APPS_LIST_REQ });
-    webrtc.sendControl({ cmd: NC_CMD.NOTIFICATION_LIST_REQ });
+    if (webrtc.supportsCapability("notification_sync")) {
+      webrtc.sendControl({ cmd: NC_CMD.NOTIFICATION_LIST_REQ });
+    }
     const active = slots.filter((s) => s.isPlaying);
     if (active.length > 0) {
       setCarView("stage");
@@ -1166,6 +1168,9 @@ function openDiagnostics(): void {
   const refreshTouch = () => {
     if (modal.style.display === "none") return;
     const now = performance.now();
+    const wire = $<HTMLElement>("diag-wire-version");
+    const label = protocolLabel(webrtc.sessionProtocol);
+    if (wire.textContent !== label) wire.textContent = label;
     $<HTMLElement>("diag-touch").textContent = formatTouchDiagnostics({
       readiness: phoneReadiness,
       readinessAgeMs: now - touchReadinessAt,
@@ -1182,7 +1187,12 @@ function openDiagnostics(): void {
 }
 
 function diagnosticVersions() {
-  return getDiagnosticVersions(getWebBuildInfo().version, WIRE_VERSION, phoneOnline, phoneCheck, phoneReadiness);
+  const protocol = webrtc.sessionProtocol;
+  return {
+    ...getDiagnosticVersions(getWebBuildInfo().version, protocol?.negotiatedVersion ?? null, phoneOnline, phoneCheck, phoneReadiness),
+    webSupportedVersions: webProtocol.versions,
+    ...protocol,
+  };
 }
 
 function refreshAndroidVersion(): void {
@@ -2380,7 +2390,7 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
         exitCastView();
         showConnectionError({
           kind: "unavailable",
-          title: "手机端投屏服务未就绪",
+          title: msg.payload?.reason === "protocol_mismatch" ? "通信协议不兼容" : "手机端投屏服务未就绪",
           desc: `${detail}（已停止后台自动重试）`,
           canRetry: signaling.isConnected() && phoneOnline,
         });
@@ -4511,7 +4521,7 @@ function renderWebBuildInfo(): void {
   }
 
   $<HTMLElement>("diag-web-version").textContent = `v${info.version}`;
-  $<HTMLElement>("diag-wire-version").textContent = `v${WIRE_VERSION}`;
+  $<HTMLElement>("diag-wire-version").textContent = protocolLabel(webrtc.sessionProtocol);
   $<HTMLElement>("diag-web-build").textContent = `Web 构建 · ${formatBuildDetails(info)}`;
   refreshAndroidVersion();
 

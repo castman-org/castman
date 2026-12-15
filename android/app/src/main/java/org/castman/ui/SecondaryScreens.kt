@@ -1656,6 +1656,7 @@ internal fun DiagnosticsScreen(
                     CastmanSessionService.captureIceStatsForUpload()
                     delay(250)
                     val summary = mapOf(
+                        "protocol" to CastmanSessionService.protocolSummary(),
                         "signalingStatus" to serviceState.signalingStatus,
                         "webrtcState" to serviceState.webrtcState,
                         "transportPath" to serviceState.transportPath,

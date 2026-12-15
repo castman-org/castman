@@ -8,6 +8,7 @@ import org.castman.network.HotspotNetworkGuard
 import org.castman.network.NetworkMismatchDiagnosis
 import org.castman.protocol.NcCmd
 import org.castman.protocol.DataChannels
+import org.castman.protocol.WireNegotiation
 import org.castman.protocol.CastmanProtocol
 import org.castman.protocol.VideoFlags
 import org.castman.signaling.EdgeSignalingClient
@@ -47,6 +48,7 @@ interface WebRtcCastListener {
     fun onDataPlaneFailed(reason: String)
     fun onNetworkMismatch(diagnosis: NetworkMismatchDiagnosis)
     fun onNegotiationFailed(reason: String)
+    fun onProtocolMismatch(id: String)
     fun onControlMessage(json: JSONObject)
     fun onRequestKeyFrame(slotIndex: Int)
 }
@@ -94,7 +96,11 @@ class WebRtcCastManager(
 
     private val sessionGen = AtomicLong(0)
     private val candidateLock = Any()
-    private class OfferAttempt(val id: String?, var local: Boolean = false) {
+    private class OfferAttempt(
+        val id: String?,
+        val protocol: WireNegotiation.Selection,
+        var local: Boolean = false,
+    ) {
         var offerSent = false
         var answerReceived = false
         var failed = false
@@ -212,10 +218,14 @@ class WebRtcCastManager(
     @Volatile var diagnosticNegotiation = "-"
         private set
 
-    fun startOffer(iceRestart: Boolean = false, negotiationId: String? = null, local: Boolean = false) {
+    fun sessionProtocol() = synchronized(candidateLock) {
+        negotiation?.takeIf { remoteDescriptionSet && !it.failed }?.protocol
+    }
+
+    fun startOffer(iceRestart: Boolean, negotiationId: String?, local: Boolean, protocol: WireNegotiation.Selection) {
         ensureFactory()
         diagnosticNegotiation = negotiationId?.take(8) ?: "-"
-        val attempt = OfferAttempt(negotiationId)
+        val attempt = OfferAttempt(negotiationId, protocol)
         val current = peerConnection
         val wifiSnap = networkGuard.refresh()
         DiagnosticLogStore.info(
@@ -413,7 +423,7 @@ class WebRtcCastManager(
         createAndSendOffer(pc, MediaConstraints(), attempt)
     }
 
-    fun handleRemoteAnswer(sdp: String, negotiationId: String? = null) {
+    fun handleRemoteAnswer(sdp: String, negotiationId: String?, wireVersion: Any?) {
         val pc = peerConnection ?: return
         val gen = sessionGen.get()
         val attempt = synchronized(candidateLock) {
@@ -421,6 +431,12 @@ class WebRtcCastManager(
             if (current.id != negotiationId || !current.offerSent || current.failed || current.answerReceived) return
             current.answerReceived = true
             current
+        }
+        if (!attempt.protocol.acceptsAnswer(wireVersion)) {
+            rejectProtocol(attempt.id, attempt.local)
+            if (attempt.id != null) listener.onProtocolMismatch(attempt.id)
+            else listener.onDataPlaneFailed(WireNegotiation.INCOMPATIBLE)
+            return
         }
         val filteredAnswer = WebRtcSessionPolicy.filterSdpCandidates(sdp, ::isRemoteHotspotCandidate)
         val totalCands = sdp.lineSequence().count { it.startsWith("a=candidate:", ignoreCase = true) }
@@ -437,6 +453,8 @@ class WebRtcCastManager(
                     synchronized(candidateLock) {
                         if (sessionGen.get() != gen || negotiation !== attempt || attempt.failed) return
                         remoteDescriptionSet = true
+                        DiagnosticLogStore.info("PROTOCOL", "answer accepted",
+                            attempt.protocol.diagnostics() + ("negId" to attempt.id?.take(8)))
                         toFlush = pendingRemoteCandidates.toList()
                         pendingRemoteCandidates.clear()
                     }
@@ -769,7 +787,9 @@ class WebRtcCastManager(
             currentDisplayState() != "CONNECTED"
         ) return false
         if (!hasEverConnected) {
-            sendControlJson(JSONObject().put("cmd", NcCmd.LAN_SIGNAL))
+            if (sessionProtocol()?.supports("lan_signal") == true) {
+                sendControlJson(JSONObject().put("cmd", NcCmd.LAN_SIGNAL))
+            }
             DiagnosticLogStore.info("RTC", "channels ready (CONNECTED)")
             captureIceStatsSnapshot("connected")
         }
@@ -988,6 +1008,16 @@ class WebRtcCastManager(
         }
     }
 
+    fun rejectProtocol(id: String?, local: Boolean) {
+        val payload = JSONObject().put("reason", "protocol_mismatch").put("detail", WireNegotiation.INCOMPATIBLE)
+        if (local) {
+            val signal = JSONObject().put("type", "command").put("cmdType", "session.unavailable")
+                .put("negotiationId", id).put("payload", payload)
+            sendControlJson(JSONObject().put("cmd", NcCmd.LAN_SIGNAL).put("signal", signal))
+        }
+        signaling.sendCommand("session.unavailable", payload, id)
+    }
+
     private fun failNegotiation(attempt: OfferAttempt, detail: String) {
         synchronized(candidateLock) {
             if (negotiation !== attempt || attempt.failed) return
@@ -1014,8 +1044,10 @@ class WebRtcCastManager(
                         val sent = synchronized(candidateLock) {
                             if (sessionGen.get() != gen || negotiation !== attempt || attempt.failed) return
                             attempt.localIceUfrags = SDP_ICE_UFRAG.findAll(offer).map { it.groupValues[1] }.toSet()
-                            (sendLanSignal(attempt, JSONObject().put("type", "offer").put("sdp", offer)) ||
-                                signaling.sendOffer(offer, attempt.id)).also { accepted ->
+                            val protocol = attempt.protocol.offer()
+                            val signal = JSONObject().put("type", "offer").put("sdp", offer).put("protocol", protocol)
+                            (sendLanSignal(attempt, signal) ||
+                                signaling.sendOffer(offer, attempt.id, protocol)).also { accepted ->
                                 if (accepted) {
                                     attempt.offerSent = true
                                     attempt.localCandidates.forEach { sendLocalCandidate(it, attempt) }

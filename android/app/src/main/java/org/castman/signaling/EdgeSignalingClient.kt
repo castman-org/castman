@@ -388,10 +388,11 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         return webSocket?.send(obj.toString()) == true
     }
 
-    fun sendOffer(sdp: String, negotiationId: String? = null): Boolean {
+    fun sendOffer(sdp: String, negotiationId: String?, protocol: JSONObject): Boolean {
         return sendJson(
             JSONObject().apply {
                 put("type", "offer")
+                put("protocol", protocol)
                 put("negotiationId", negotiationId)
                 put("sdp", sdp)
             },
