@@ -100,6 +100,8 @@ import { protocolLabel, webProtocol } from "./core/wireNegotiation.ts";
 import { formatAndroidVersion, getDiagnosticVersions } from "./core/diagnosticVersions.ts";
 import { VideoHealth } from "./core/videoHealth.ts";
 import { webDiagLog } from "./core/diagLog.ts";
+import "./styles/diagnostics.css";
+import { CarDiagnosticsWorkbench } from "./diagnostics/carDiagnosticsWorkbench.ts";
 
 const $ = <T extends HTMLElement>(id: string): T =>
   document.getElementById(id) as T;
@@ -910,6 +912,28 @@ function closeOverlay(overlay: HTMLElement): void {
       localStorage.setItem(dismissalKey, String(lastDismissal));
     } catch { /* Storage may be disabled on the head unit. */ }
   }
+  if (overlay.id === "diag-modal") {
+    carDiagWorkbench?.deactivate();
+    overlay.removeAttribute("data-standalone");
+    try {
+      const normalizedPath = location.pathname.replace(/\/+$/, "");
+      if (normalizedPath === "/diagnostics") {
+        const nextUrl = new URL(location.href);
+        nextUrl.pathname = "/";
+        history.pushState(null, "", nextUrl.toString());
+      } else if (
+        new URLSearchParams(location.search).get("view") === "diagnostics" ||
+        location.hash === "#diagnostics"
+      ) {
+        const nextUrl = new URL(location.href);
+        nextUrl.searchParams.delete("view");
+        if (nextUrl.hash === "#diagnostics") nextUrl.hash = "";
+        history.replaceState(null, "", nextUrl.toString());
+      }
+    } catch {
+      // ignore history errors
+    }
+  }
   overlay.style.display = "none";
 }
 
@@ -1155,10 +1179,84 @@ const webrtc = new WebRtcManager(signaling, {
 });
 
 let touchRefreshTimer: number | undefined;
+let carDiagWorkbench: CarDiagnosticsWorkbench | null = null;
+let activeDiagnosticsTab: "link" | "probe" = "link";
 
-function openDiagnostics(): void {
+function ensureCarDiagWorkbench(): CarDiagnosticsWorkbench {
+  if (!carDiagWorkbench) {
+    carDiagWorkbench = new CarDiagnosticsWorkbench({
+      mountEl: $<HTMLElement>("diag-probe-root"),
+      getContext: () => {
+        const buildInfo = getWebBuildInfo();
+        return {
+          roomId: currentRoomId ?? undefined,
+          appVersion: `${buildInfo.version} (${buildInfo.commit})`,
+          webBuild: buildInfo,
+          recentLogEvents: () => webDiagLog.getEvents(),
+        };
+      },
+      onToast: showToast,
+    });
+  }
+  return carDiagWorkbench;
+}
+
+function isDiagnosticsRoute(loc: Location): boolean {
+  const path = loc.pathname.replace(/\/+$/, "");
+  if (path === "/diagnostics") return true;
+  if (new URLSearchParams(loc.search).get("view") === "diagnostics") return true;
+  if (loc.hash === "#diagnostics") return true;
+  return false;
+}
+
+function switchDiagnosticsTab(tab: "link" | "probe"): void {
+  activeDiagnosticsTab = tab;
+  const card = document.getElementById("diag-modal-card");
+  const linkBody = document.getElementById("diag-body");
+  const linkFooter = document.getElementById("diag-link-footer");
+  const probeRoot = document.getElementById("diag-probe-root");
+  const btnLink = document.getElementById("btn-diag-tab-link");
+  const btnProbe = document.getElementById("btn-diag-tab-probe");
+
+  card?.setAttribute("data-active-tab", tab);
+  btnLink?.classList.toggle("active", tab === "link");
+  btnProbe?.classList.toggle("active", tab === "probe");
+  btnLink?.setAttribute("aria-selected", String(tab === "link"));
+  btnProbe?.setAttribute("aria-selected", String(tab === "probe"));
+
+  if (tab === "probe") {
+    if (linkBody) linkBody.style.display = "none";
+    if (linkFooter) linkFooter.style.display = "none";
+    if (probeRoot) probeRoot.style.display = "block";
+    ensureCarDiagWorkbench().activate();
+  } else {
+    carDiagWorkbench?.deactivate();
+    if (probeRoot) probeRoot.style.display = "none";
+    if (linkBody) linkBody.style.display = "flex";
+    if (linkFooter) linkFooter.style.display = "flex";
+  }
+}
+
+function openDiagnostics(
+  initialTab?: "link" | "probe" | Event,
+  options?: { standalone?: boolean },
+): void {
   const modal = $<HTMLElement>("diag-modal");
+  const tab: "link" | "probe" =
+    initialTab === "probe" || initialTab === "link"
+      ? initialTab
+      : isDiagnosticsRoute(location)
+        ? "probe"
+        : "link";
+
+  if (options?.standalone) {
+    modal.setAttribute("data-standalone", "true");
+  } else {
+    modal.removeAttribute("data-standalone");
+  }
+
   modal.style.display = "flex";
+  switchDiagnosticsTab(tab);
   refreshLiveDiagPanel();
   if (phoneOnline && signaling.isConnected()) {
     signaling.send({ type: "command", cmdType: "device.probe", payload: { action: "query" } });
@@ -1167,19 +1265,21 @@ function openDiagnostics(): void {
   // Refresh while visible even if missing data means there are no further callbacks.
   const refreshTouch = () => {
     if (modal.style.display === "none") return;
-    const now = performance.now();
-    const wire = $<HTMLElement>("diag-wire-version");
-    const label = protocolLabel(webrtc.sessionProtocol);
-    if (wire.textContent !== label) wire.textContent = label;
-    $<HTMLElement>("diag-touch").textContent = formatTouchDiagnostics({
-      readiness: phoneReadiness,
-      readinessAgeMs: now - touchReadinessAt,
-      telemetryAgeMs: now - touchTelemetryAt,
-      touchAccepted,
-      phoneOnline: phoneOnline && signaling.isConnected(),
-      casting: isInActiveCast(),
-      transportHealthy: webrtc.isTransportHealthy(),
-    });
+    if (activeDiagnosticsTab === "link") {
+      const now = performance.now();
+      const wire = $<HTMLElement>("diag-wire-version");
+      const label = protocolLabel(webrtc.sessionProtocol);
+      if (wire.textContent !== label) wire.textContent = label;
+      $<HTMLElement>("diag-touch").textContent = formatTouchDiagnostics({
+        readiness: phoneReadiness,
+        readinessAgeMs: now - touchReadinessAt,
+        telemetryAgeMs: now - touchTelemetryAt,
+        touchAccepted,
+        phoneOnline: phoneOnline && signaling.isConnected(),
+        casting: isInActiveCast(),
+        transportHealthy: webrtc.isTransportHealthy(),
+      });
+    }
     touchRefreshTimer = window.setTimeout(refreshTouch, 500);
   };
   window.clearTimeout(touchRefreshTimer);
@@ -3949,7 +4049,14 @@ function bindUI(): void {
     openDiagnostics();
   });
 
-  const openDiagFromVersion = openDiagnostics;
+  document.getElementById("btn-diag-tab-link")?.addEventListener("click", () => {
+    switchDiagnosticsTab("link");
+  });
+  document.getElementById("btn-diag-tab-probe")?.addEventListener("click", () => {
+    switchDiagnosticsTab("probe");
+  });
+
+  const openDiagFromVersion = () => openDiagnostics("link");
   document.getElementById("topbar-version-badge")?.addEventListener(
     "click",
     openDiagFromVersion,
@@ -4283,7 +4390,20 @@ function bindUI(): void {
         reason: "web_user_stop",
       });
     if (sentOverDc) {
-      window.setTimeout(() => {
+      window.addEventListener("popstate", () => {
+    const modal = document.getElementById("diag-modal");
+    if (isDiagnosticsRoute(location)) {
+      openDiagnostics("probe", { standalone: true });
+    } else if (modal && modal.style.display !== "none" && modal.getAttribute("data-standalone") === "true") {
+      closeOverlay(modal);
+    }
+  });
+
+  if (isDiagnosticsRoute(location)) {
+    openDiagnostics("probe", { standalone: true });
+  }
+
+  window.setTimeout(() => {
         exitCastView();
         updatePhoneStatusCard();
       }, 80);
@@ -4648,6 +4768,19 @@ async function bootstrap(): Promise<void> {
       showToast("本地保存的房间号无效，正在重新生成新房间…", "warn");
     }
     void createAndConnectNewRoom({ reason: "initial" });
+  }
+
+  window.addEventListener("popstate", () => {
+    const modal = document.getElementById("diag-modal");
+    if (isDiagnosticsRoute(location)) {
+      openDiagnostics("probe", { standalone: true });
+    } else if (modal && modal.style.display !== "none" && modal.getAttribute("data-standalone") === "true") {
+      closeOverlay(modal);
+    }
+  });
+
+  if (isDiagnosticsRoute(location)) {
+    openDiagnostics("probe", { standalone: true });
   }
 
   window.setTimeout(() => {

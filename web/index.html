@@ -442,9 +442,15 @@
 
   <!-- Hotspot LAN & Stream Diagnostics Modal -->
   <div class="modal-overlay" id="diag-modal" style="display:none;">
-    <div class="modal-card">
+    <div class="modal-card modal-diag-page" id="diag-modal-card" data-active-tab="link">
       <div class="modal-header">
-        <h2>热点直连链路与性能诊断</h2>
+        <div class="diag-header-left">
+          <h2>热点直连链路与车机能力诊断</h2>
+          <div class="diag-mode-tabs" role="tablist" aria-label="诊断视图切换">
+            <button class="diag-mode-tab active" id="btn-diag-tab-link" data-diag-tab="link" type="button" role="tab" aria-selected="true">链路与实时连接</button>
+            <button class="diag-mode-tab" id="btn-diag-tab-probe" data-diag-tab="probe" type="button" role="tab" aria-selected="false">车机能力探测（7 项）</button>
+          </div>
+        </div>
         <button class="modal-close" data-close="diag-modal" type="button" aria-label="关闭">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
         </button>
@@ -484,13 +490,14 @@
           <pre class="diag-log-box thin-scroll" id="diag-live-log">等待诊断事件…</pre>
         </div>
       </div>
-      <div class="modal-footer">
+      <div class="modal-footer" id="diag-link-footer">
         <button class="ghost-btn" id="btn-upload-diag-log" type="button">上传诊断日志</button>
         <button class="ghost-btn" id="btn-unmask-lan" type="button">授权局域网直连</button>
         <button class="ghost-btn" id="btn-force-idr" type="button">请求关键帧</button>
         <button class="ghost-btn" id="btn-diag-reinit-room" type="button">重建连接通道</button>
         <button class="primary-btn" id="btn-ice-restart" type="button">重新协商直连</button>
       </div>
+      <div class="diag-probe-root thin-scroll" id="diag-probe-root" style="display:none;"></div>
     </div>
   </div>
 
