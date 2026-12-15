@@ -9,6 +9,8 @@ description: Git workflow and UI prototype fidelity rules for this repository.
 - **Isolate Concurrent Edits**: Always check `git status` and `git diff` before staging. Stage only the files/hunks belonging to the current task—never blindly run `git add -A` if unrelated uncommitted changes exist in the working tree.
 - **Never Commit Secrets or Generated Artifacts**: Keep `.env`, `.dev.vars`, keystores, `node_modules/`, and build outputs untracked.
 
+- **Release diagnostic improvements promptly** — Unless the user asks to hold a release, publish troubleshooting improvements to the affected castman channels as soon as required local checks, live verification where applicable, and CI pass on main. Check current production versions, increment the release version and Android versionCode as applicable, run the repository release workflows, and verify the deployed web version and published APK metadata, checksum, and signature for the channels released.
+
 # UI Prototype Fidelity Rules
 
 - **Design & Preview Candidates Before Editing Code**: When asked to design new visual assets or UI without an already-approved prototype/mockup (e.g., app/web icons, logos, illustrations, color themes, or new screen layouts), never modify repository files, generate project assets, or commit first. Generate **3–4 distinct visual candidates** in the artifact/scratch directory with key context checks (e.g., light/dark backgrounds, small favicon/status-bar sizes, platform masks, or responsive states), present them in a user-facing preview artifact (`RequestFeedback: true`), and wait for explicit user selection or iteration before implementing in the repository.
