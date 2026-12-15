@@ -27,6 +27,8 @@ object WireNegotiation {
         val features: List<String>,
         val legacy: Boolean,
         val webVersion: String?,
+        val webCommit: String? = null,
+        val webBuildTime: String? = null,
     ) {
         fun acceptsAnswer(value: Any?) = (legacy && value == null) || value == selected
         fun supports(feature: String) = if (legacy) {
@@ -35,6 +37,8 @@ object WireNegotiation {
         fun offer() = advertisement().put("selected", selected)
         fun diagnostics() = mapOf(
             "webVersion" to webVersion,
+            "webCommit" to webCommit,
+            "webBuildTime" to webBuildTime,
             "webSupportedVersions" to webVersions,
             "androidSupportedVersions" to versions,
             "negotiatedVersion" to selected,
@@ -54,14 +58,38 @@ object WireNegotiation {
         val caps = if (protocol.has("capabilities")) {
             protocol.optJSONArray("capabilities")?.values(64) ?: return null
         } else emptyList<Any?>()
-        val web = (payload.opt("webVersion") as? String)?.takeIf { it.matches(Regex("[A-Za-z0-9.+-]{1,48}")) }
-        return select(remote, caps, web)
+        return select(
+            remote = remote,
+            caps = caps,
+            web = payload.opt("webVersion"),
+            webCommit = payload.opt("webCommit"),
+            webBuildTime = payload.opt("webBuildTime"),
+        )
     }
 
-    internal fun select(remote: List<*>?, caps: List<*>, web: String?): Selection? {
+    internal fun select(
+        remote: List<*>?,
+        caps: List<*>,
+        web: Any?,
+        webCommit: Any? = null,
+        webBuildTime: Any? = null,
+    ): Selection? {
         val supported = remote ?: listOf(1)
         val selected = highestCommon(versions, supported) ?: return null
         if (caps.size > 64 || caps.any { it !is String || it.length > 64 }) return null
-        return Selection(selected, supported.filterIsInstance<Int>(), capabilities.filter { it in caps }, remote == null, web)
+        val safeWeb = (web as? String)?.takeIf { it.matches(Regex("[A-Za-z0-9.+-]{1,48}")) }
+        val safeCommit = (webCommit as? String)?.takeIf { it.matches(Regex("[0-9a-f]{7,40}")) }
+        val safeBuildTime = (webBuildTime as? String)?.takeIf {
+            it.length <= 32 && runCatching { java.time.Instant.parse(it) }.isSuccess
+        }
+        return Selection(
+            selected = selected,
+            webVersions = supported.filterIsInstance<Int>(),
+            features = capabilities.filter { it in caps },
+            legacy = remote == null,
+            webVersion = safeWeb,
+            webCommit = safeCommit,
+            webBuildTime = safeBuildTime,
+        )
     }
 }

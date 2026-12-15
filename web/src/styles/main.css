@@ -3285,7 +3285,8 @@ input[type="password"]:focus {
   font-variant-numeric: tabular-nums;
 }
 
-#diag-web-build {
+#diag-web-build,
+#diag-android-build {
   line-height: 1.6;
 }
 

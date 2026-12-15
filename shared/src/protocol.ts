@@ -99,6 +99,7 @@ export type DeviceReadinessPayload = {
   model?: string;
   appVersionName?: string;
   appVersionCode?: number;
+  appBuild?: { commit: string; buildTime: string; type: string };
   protocol?: { versions: number[]; capabilities?: string[] };
   miuiInputAllowed?: boolean | null;
   notificationAccessGranted?: boolean;

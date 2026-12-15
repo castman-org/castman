@@ -488,7 +488,10 @@ export class WebRtcManager {
       type: "command",
       cmdType: "session.negotiate",
       negotiationId: negotiation.id,
-      payload: { iceRestart: reuse, protocol: webProtocol, webVersion: getWebBuildInfo().version },
+      payload: {
+        iceRestart: reuse, protocol: webProtocol, webVersion: getWebBuildInfo().version,
+        webCommit: getWebBuildInfo().commit, webBuildTime: getWebBuildInfo().buildTime,
+      },
     })) {
       return this.retryMissingOffer("协商请求发送失败");
     }

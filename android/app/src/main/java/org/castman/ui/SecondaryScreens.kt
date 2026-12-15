@@ -1466,6 +1466,19 @@ internal fun DiagnosticsScreen(
                     "未连接"
                 }
 
+                DiagnosticKvRow("Android 版本", "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                DiagnosticKvRow("Android 构建", "${BuildConfig.GIT_COMMIT.take(12)} · ${BuildConfig.BUILD_TYPE}")
+                DiagnosticKvRow("构建时间", BuildConfig.BUILD_TIME)
+                if (serviceState.casting) {
+                    CastmanSessionService.protocolSummary()?.let { protocol ->
+                        val version = protocol["webVersion"]?.let { "v$it" } ?: "未上报"
+                        val commit = protocol["webCommit"]?.toString()?.take(12)
+                        DiagnosticKvRow("Web 版本", listOfNotNull(version, commit).joinToString(" · "))
+                        protocol["webBuildTime"]?.let { DiagnosticKvRow("Web 构建时间", it.toString()) }
+                        DiagnosticKvRow("通信协议", "v${protocol["negotiatedVersion"]}" +
+                            if (protocol["compatibilityMode"] == true) " · 兼容模式" else "")
+                    }
+                }
                 DiagnosticKvRow("信令连接", serviceState.signalingStatus)
                 DiagnosticKvRow("WebRTC 路径", pathLabel)
                 val lastTouch = serviceState.liveMetrics.touchAccepted.takeIf {
@@ -1656,6 +1669,7 @@ internal fun DiagnosticsScreen(
                     CastmanSessionService.captureIceStatsForUpload()
                     delay(250)
                     val summary = mapOf(
+                        "androidBuild" to org.castman.AndroidBuild.details,
                         "protocol" to CastmanSessionService.protocolSummary(),
                         "signalingStatus" to serviceState.signalingStatus,
                         "webrtcState" to serviceState.webrtcState,
@@ -1764,7 +1778,7 @@ internal fun VersionAndUpdateScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "当前版本：v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                    text = "当前版本：v${BuildConfig.VERSION_NAME}",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -1827,7 +1841,7 @@ internal fun VersionAndUpdateScreen(
                                     ""
                                 }
                                 Text(
-                                    text = "发现最新版本：v${updateState.release.versionName} (Build ${updateState.release.versionCode})$sizeText",
+                                    text = "发现最新版本：v${updateState.release.versionName}$sizeText",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                 )
@@ -2016,8 +2030,8 @@ internal fun UpdatePromptDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "当前版本：v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})\n" +
-                        "最新版本：v${rel.versionName} (Build ${rel.versionCode})",
+                    "当前版本：v${BuildConfig.VERSION_NAME}\n" +
+                        "最新版本：v${rel.versionName}",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 if (rel.size > 0L || rel.abi.isNotBlank()) {

@@ -5,11 +5,17 @@ export function getDiagnosticVersions(
   wireVersion: number | null,
   online: boolean,
   check: "checking" | "unresponsive" | null,
-  readiness: Pick<DeviceReadinessPayload, "appVersionName" | "appVersionCode"> | null,
+  readiness: Pick<DeviceReadinessPayload, "appVersionName" | "appVersionCode" | "appBuild"> | null,
 ) {
   const name = online ? readiness?.appVersionName : null;
   const code = online ? readiness?.appVersionCode : null;
+  const build = online ? readiness?.appBuild : null;
+  const androidBuild = build && typeof build.commit === "string" && /^[0-9a-f]{7,40}$|^unknown$/.test(build.commit) &&
+    typeof build.buildTime === "string" && build.buildTime.length <= 32 && Number.isFinite(Date.parse(build.buildTime)) &&
+    typeof build.type === "string" && /^(debug|release)$/.test(build.type)
+    ? { commit: build.commit, buildTime: build.buildTime, type: build.type } : null;
   return {
+    androidBuild,
     webVersion,
     wireVersion,
     phoneState: online ? "online" : check ?? "offline",

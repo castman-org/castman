@@ -4,7 +4,6 @@ import {
   formatBuildTime,
   formatCompactBuildBadge,
   formatDetailedBuildInfo,
-  formatPairingBuildBadge,
   getWebBuildInfo,
   type WebBuildInfo,
 } from "../src/core/buildInfo.ts";
@@ -33,12 +32,8 @@ test("formatBuildTime renders full and short timestamps with fixed offset", () =
   assert.equal(formatBuildTime(""), "--");
 });
 
-test("formatCompactBuildBadge and formatPairingBuildBadge format clean prod builds", () => {
-  assert.equal(formatCompactBuildBadge(SAMPLE_PROD), "v1.0.0 · aa9ba96");
-  assert.equal(
-    formatPairingBuildBadge(SAMPLE_PROD, 480),
-    "v1.0.0 · aa9ba96 · 12-10 23:30",
-  );
+test("public labels show only the version and diagnostics retain the build", () => {
+  assert.equal(formatCompactBuildBadge(SAMPLE_PROD), "v1.0.0");
   assert.equal(
     formatDetailedBuildInfo(SAMPLE_PROD, 480),
     "v1.0.0 · aa9ba96 (main) · 2026-12-10 23:30",
@@ -52,11 +47,7 @@ test("dirty and development builds include clear indicators", () => {
     mode: "development",
     branch: "HEAD",
   };
-  assert.equal(formatCompactBuildBadge(devDirty), "v1.0.0 · aa9ba96*");
-  assert.equal(
-    formatPairingBuildBadge(devDirty, 480),
-    "v1.0.0 · aa9ba96* · 12-10 23:30 · dev",
-  );
+  assert.equal(formatCompactBuildBadge(devDirty), "v1.0.0");
   assert.equal(
     formatDetailedBuildInfo(devDirty, 480),
     "v1.0.0 · aa9ba96* · 2026-12-10 23:30 · 含本地未提交改动 · 开发模式",

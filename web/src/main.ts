@@ -26,8 +26,8 @@ import {
 import {
   formatCompactBuildBadge,
   formatBuildDetails,
+  formatBuildTime,
   formatDetailedBuildInfo,
-  formatPairingBuildBadge,
   getWebBuildInfo,
   type WebBuildInfo,
 } from "./core/buildInfo.ts";
@@ -1196,7 +1196,12 @@ function diagnosticVersions() {
 }
 
 function refreshAndroidVersion(): void {
-  $<HTMLElement>("diag-android-version").textContent = formatAndroidVersion(diagnosticVersions());
+  const versions = diagnosticVersions();
+  $<HTMLElement>("diag-android-version").textContent = formatAndroidVersion(versions);
+  const build = versions.androidBuild;
+  $<HTMLElement>("diag-android-build").textContent = build
+    ? `Android 构建 · ${build.commit.slice(0, 12)} · ${formatBuildTime(build.buildTime)} · ${build.type}`
+    : (versions.androidVersion || versions.androidVersionCode != null) ? "Android 构建 · 未上报" : "";
 }
 
 function refreshLiveDiagPanel(): void {
@@ -3636,12 +3641,12 @@ async function refreshApkDownloadUI(): Promise<void> {
   directLink.href = targetPath;
 
   if (info.available) {
-    const verLabel = `v${info.versionName ?? "1.0.0"}`;
+    const verLabel = info.versionName ? `v${info.versionName}` : "版本未知";
     const sizeLabel = info.size ? formatBytes(info.size) : "";
     if (heroMeta) {
       heroMeta.textContent = `${verLabel}${sizeLabel ? ` · ${sizeLabel}` : ""} · Cloudflare 高速直链`;
     }
-    versionBadge.textContent = `${verLabel} (Build ${info.versionCode ?? 1})`;
+    versionBadge.textContent = verLabel;
     fileNameEl.textContent = info.fileName ?? "castman-latest.apk";
     abiEl.textContent = info.abi ?? "arm64-v8a / armeabi-v7a";
     sizeEl.textContent = sizeLabel || "--";
@@ -4344,6 +4349,7 @@ function bindUI(): void {
       const summary = {
         ...webrtc.getDiagnosticSummary(),
         versions: diagnosticVersions(),
+        webBuild: getWebBuildInfo(),
         signalingConnected: signaling.isConnected(),
         phoneOnline,
         phoneReadiness,
@@ -4505,19 +4511,18 @@ async function checkServiceHealthInBackground(): Promise<void> {
 function renderWebBuildInfo(): void {
   const info = getWebBuildInfo();
   const compact = formatCompactBuildBadge(info);
-  const hero = formatPairingBuildBadge(info);
   const detailed = formatDetailedBuildInfo(info);
 
   const topbarBadge = document.getElementById("topbar-version-badge");
   if (topbarBadge) {
     topbarBadge.textContent = compact;
-    topbarBadge.title = `前端版本：${detailed}（点击查看诊断详情）`;
+    topbarBadge.title = `前端版本：${compact}（点击查看诊断详情）`;
   }
 
   const pairingBadge = document.getElementById("pairing-version-badge");
   if (pairingBadge) {
-    pairingBadge.textContent = hero;
-    pairingBadge.title = `前端版本：${detailed}（点击查看诊断详情）`;
+    pairingBadge.textContent = compact;
+    pairingBadge.title = `前端版本：${compact}（点击查看诊断详情）`;
   }
 
   $<HTMLElement>("diag-web-version").textContent = `v${info.version}`;
@@ -4565,11 +4570,10 @@ function initWebUpdateNotifier(): void {
 
   const showUpdatePrompt = (remote: WebBuildInfo) => {
     const compact = formatCompactBuildBadge(remote);
-    const detailed = formatDetailedBuildInfo(remote);
 
     if (versionEl) {
       versionEl.textContent = compact;
-      versionEl.title = detailed;
+      versionEl.title = compact;
     }
     if (banner) {
       banner.style.display = "flex";
@@ -4582,11 +4586,11 @@ function initWebUpdateNotifier(): void {
     }
     if (topbarBadge) {
       topbarBadge.classList.add("has-update");
-      topbarBadge.title = `发现网页端新版本：${detailed}（点击查看并更新）`;
+      topbarBadge.title = `发现网页端新版本：${compact}（点击查看并更新）`;
     }
     if (pairingBadge) {
       pairingBadge.classList.add("has-update");
-      pairingBadge.title = `发现网页端新版本：${detailed}（点击查看并更新）`;
+      pairingBadge.title = `发现网页端新版本：${compact}（点击查看并更新）`;
     }
   };
 

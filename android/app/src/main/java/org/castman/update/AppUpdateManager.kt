@@ -791,7 +791,7 @@ class AppUpdateManager private constructor(context: Context) {
         val archiveVersionCode = PackageInfoCompat.getLongVersionCode(archiveInfo)
         if (archiveVersionCode < BuildConfig.VERSION_CODE.toLong()) {
             runCatching { apkFile.delete() }
-            return "安装包版本号（$archiveVersionCode）低于当前版本（${BuildConfig.VERSION_CODE}），无法降级安装"
+            return "安装包版本低于当前版本，无法降级安装"
         }
 
         val installedDigests = getInstalledSigningDigests()

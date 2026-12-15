@@ -31,4 +31,28 @@ class WireNegotiationTest {
         assertFalse(choice.acceptsAnswer("1"))
         assertNull(WireNegotiation.select(listOf(1), listOf(42), null))
     }
+
+    @Test fun validatesOptionalWebBuildMetadataWithoutBreakingNegotiation() {
+        val valid = WireNegotiation.select(
+            remote = listOf(1),
+            caps = listOf("lan_signal"),
+            web = "1.0.4",
+            webCommit = "b45d09a",
+            webBuildTime = "2026-12-15T03:25:05Z",
+        )!!
+        assertEquals("1.0.4", valid.diagnostics()["webVersion"])
+        assertEquals("b45d09a", valid.diagnostics()["webCommit"])
+        assertEquals("2026-12-15T03:25:05Z", valid.diagnostics()["webBuildTime"])
+
+        val invalid = WireNegotiation.select(
+            remote = listOf(1),
+            caps = listOf("lan_signal"),
+            web = "bad version",
+            webCommit = "dev",
+            webBuildTime = "not-a-date",
+        )!!
+        assertNull(invalid.diagnostics()["webVersion"])
+        assertNull(invalid.diagnostics()["webCommit"])
+        assertNull(invalid.diagnostics()["webBuildTime"])
+    }
 }

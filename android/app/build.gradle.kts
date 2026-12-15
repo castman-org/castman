@@ -1,4 +1,6 @@
 import java.io.File
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 import java.util.Base64
 import java.util.Properties
 
@@ -53,6 +55,17 @@ val defaultServerUrl = resolveConfig("DEFAULT_SERVER_URL", "https://go.castman.o
 val appVersionCode = resolveConfig("APP_VERSION_CODE", "1").toIntOrNull() ?: 1
 val appVersionName = resolveConfig("APP_VERSION_NAME", "1.0.0").ifBlank { "1.0.0" }
 
+// Use the checked-out revision for local builds and the workflow revision in CI.
+val revision = providers.environmentVariable("GITHUB_SHA").orNull ?: runCatching {
+    providers.exec {
+        workingDir(rootProject.projectDir)
+        commandLine("git", "rev-parse", "HEAD")
+        isIgnoreExitValue = true
+    }.standardOutput.asText.get().trim()
+}.getOrNull()
+val buildCommit = revision?.takeIf { it.matches(Regex("[0-9a-f]{40}")) } ?: "unknown"
+val buildTime = Instant.now().truncatedTo(ChronoUnit.SECONDS)
+
 android {
     namespace = "org.castman"
     compileSdk = 35
@@ -63,6 +76,8 @@ android {
         targetSdk = 35
         versionCode = appVersionCode
         versionName = appVersionName
+        buildConfigField("String", "GIT_COMMIT", "\"$buildCommit\"")
+        buildConfigField("String", "BUILD_TIME", "\"$buildTime\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

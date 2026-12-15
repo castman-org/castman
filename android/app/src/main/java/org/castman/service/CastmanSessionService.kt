@@ -288,7 +288,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     override fun onCreate() {
         super.onCreate()
         DiagnosticLogStore.initialize(this)
-        DiagnosticLogStore.info("APP", "service created", mapOf("version" to BuildConfig.VERSION_NAME))
+        DiagnosticLogStore.info("APP", "service created", org.castman.AndroidBuild.details)
         scope.launch { recordSystemState() }
         activeInstance = this
         privilege = PrivilegeManager(this)

@@ -11,6 +11,8 @@ description: Git workflow and UI prototype fidelity rules for this repository.
 
 # Release Decisions
 
+- **Keep version labels simple.** Show only the public version name (for example `v1.2.3`) in ordinary Web, Android, website, download, tooltip, and update UI. Keep Android versionCode, Git commit, build timestamp and other build identifiers in diagnostics and diagnostic logs. Preserve internal version checks and include each running client's actual build metadata where available. Never infer missing metadata from the latest release.
+
 - **Preserve protocol compatibility.** Prefer optional fields and capability checks. Advertise only versions with working media and control paths. Select the highest shared version for each negotiation and confirm it before starting media. Treat a missing protocol declaration from a historical client as v1. Reject malformed declarations, conflicting selections, or no common version with an actionable update message and stop automatic retries. Keep both cloud and LAN renegotiation compatible. Report the selected version and compatibility mode in diagnostics.
 - **Test mixed releases before shipping protocol changes.** Verify new Web with production Android, new Android with production Web, and both new clients together. Test rejection and recovery as well as normal casting. A breaking change needs a separate versioned path alongside the old implementation. Assess adoption, migration, and user impact explicitly before retiring an older version.
 

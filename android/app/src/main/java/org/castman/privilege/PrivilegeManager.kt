@@ -44,6 +44,7 @@ data class ActivationSnapshot(
         put("model", model)
         put("appVersionName", appVersionName)
         put("appVersionCode", appVersionCode)
+        put("appBuild", JSONObject(org.castman.AndroidBuild.details))
         put("protocol", WireNegotiation.advertisement())
         put("wirelessPaired", wirelessPaired)
         if (notificationAccessGranted != null) {

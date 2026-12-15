@@ -63,32 +63,12 @@ export function formatCommitRef(info: WebBuildInfo): string {
   return info.dirty ? `${commit}*` : commit;
 }
 
-/** Compact label for the topbar pill: e.g. `v1.0.0 · aa9ba96` */
+/** Public labels exclude build metadata even for local builds. */
 export function formatCompactBuildBadge(info: WebBuildInfo): string {
-  const ver = info.version ? `v${info.version}` : "v0.0.0";
-  return `${ver} · ${formatCommitRef(info)}`;
+  return `v${info.version || "0.0.0"}`;
 }
 
-/** Pairing-card badge showing version + commit + short build time */
-export function formatPairingBuildBadge(
-  info: WebBuildInfo,
-  utcOffsetMinutes?: number,
-): string {
-  const parts = [formatCompactBuildBadge(info)];
-  const shortTime = formatBuildTime(info.buildTime, {
-    short: true,
-    utcOffsetMinutes,
-  });
-  if (shortTime !== "--") {
-    parts.push(shortTime);
-  }
-  if (info.mode === "development") {
-    parts.push("dev");
-  }
-  return parts.join(" · ");
-}
-
-/** Full diagnostic string for tooltip and Diagnostics modal */
+/** Full version for diagnostic logs. */
 export function formatDetailedBuildInfo(
   info: WebBuildInfo,
   utcOffsetMinutes?: number,
