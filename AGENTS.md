@@ -1,27 +1,40 @@
 ---
-description: Git workflow and UI prototype fidelity rules for this repository.
+description: Repository rules for development, verification, releases, and task handover.
 ---
 
-# Git Workflow Rules
+# Git Workflow
 
 - **Auto Commit & Push After Every Change**: Whenever you complete a code or configuration change (unless the user explicitly asks not to commit/push), verify the change (typecheck/tests/build as applicable), create a concise Conventional Commit (e.g., `feat: ...`, `fix: ...`, `refactor: ...`), and `git push` to the current remote tracking branch.
 - **Run Tests & Wait for CI Green After Every Push**: Before pushing, run the relevant local tests/typecheck/build whenever the toolchain is available. After every `git push`, monitor the triggered GitHub Actions workflows (e.g., via `gh run list` / `gh run watch`) and wait until all triggered CI runs succeed. If any CI job fails, inspect the failed logs, fix the issue, push again, and confirm CI passes before finishing.
 - **Isolate Concurrent Edits**: Always check `git status` and `git diff` before staging. Stage only the files/hunks belonging to the current task—never blindly run `git add -A` if unrelated uncommitted changes exist in the working tree.
 - **Never Commit Secrets or Generated Artifacts**: Keep `.env`, `.dev.vars`, keystores, `node_modules/`, and build outputs untracked.
 
-# Release Decisions
+# Version Management
 
+- **Version Web and Android independently.** Start from each affected channel’s current production version and increment it independently, even when releasing both together. Increment Android versionCode only for Android releases. Keep the wire protocol version independent and preserve backward compatibility where possible. Show the running Web build, the connected phone’s reported Android app version and code, and the wire version in Web diagnostics and uploaded summaries. Mark missing phone data explicitly and never substitute the latest downloadable APK.
+- **Choose the smallest appropriate semantic version increment per channel.** Use PATCH for fixes, performance improvements, diagnostic enhancements and minor UX refinements. Use MINOR for backward-compatible features or substantial feature improvements. Use MAJOR for breaking changes or a major architectural transition that changes the user or integration contract. Reset lower components to zero. An app major release never automatically increments the wire version.
 - **Keep version labels simple.** Show only the public version name (for example `v1.2.3`) in ordinary Web, Android, website, download, tooltip, and update UI. Keep Android versionCode, Git commit, build timestamp and other build identifiers in diagnostics and diagnostic logs. Preserve internal version checks and include each running client's actual build metadata where available. Never infer missing metadata from the latest release.
+- **Handle missing data explicitly.** In ordinary UI, hide an absent or blank version name or show “版本未知”. Never substitute a build identifier. In diagnostics, distinguish offline (“离线”), absent reports (“未上报”) and unknown values (“未知”). Retain independently verified fields even when others are missing.
+
+# Protocol Compatibility
 
 - **Preserve protocol compatibility.** Prefer optional fields and capability checks. Advertise only versions with working media and control paths. Select the highest shared version for each negotiation and confirm it before starting media. Treat a missing protocol declaration from a historical client as v1. Reject malformed declarations, conflicting selections, or no common version with an actionable update message and stop automatic retries. Keep both cloud and LAN renegotiation compatible. Report the selected version and compatibility mode in diagnostics.
 - **Test mixed releases before shipping protocol changes.** Verify new Web with production Android, new Android with production Web, and both new clients together. Test rejection and recovery as well as normal casting. A breaking change needs a separate versioned path alongside the old implementation. Assess adoption, migration, and user impact explicitly before retiring an older version.
 
-- **Version Web and Android independently.** Start from each affected channel’s current production version and increment it independently, even when releasing both together. Increment Android versionCode only for Android releases. Keep the wire protocol version independent and preserve backward compatibility where possible. Show the running Web build, the connected phone’s reported Android app version and code, and the wire version in Web diagnostics and uploaded summaries. Mark missing phone data explicitly and never substitute the latest downloadable APK.
+# Release Policy
 
 - **Decide whether to release after each change.** Follow explicit user instructions. Otherwise, weigh the benefit of shipping now against regression risk and the cost of waiting. Favor prompt releases for meaningful improvements to user experience, performance, reliability, or troubleshooting, and prioritize serious bug fixes. These examples are not exhaustive. Documentation, tests, tooling, and internal refactors with no production impact can usually wait.
-- **Act on the decision.** When a release is warranted, publish only the affected channels once required local checks, applicable live verification, and CI on main pass. Check production versions, increment the release version and Android versionCode as applicable, and run the repository release workflows. Verify the deployed web version for web releases and the published APK metadata, checksum, and signature for Android releases. Briefly report what shipped or why the release was deferred.
+- **Publish only affected channels.** Once local checks, applicable live verification and CI on main pass, recheck production versions, apply the version rules above and run the repository release workflows for the intended commit.
+- **Verify production independently of workflow status.** Match the live Web version and deployed Git commit to the intended release. For Android, verify build provenance, download the published APK and check its versionName, versionCode, SHA-256 against published metadata and signing certificate against the trusted release identity. For communication changes, verify mixed-client compatibility against production releases.
+- **Report the actual outcome.** Investigate and fix failures, then repeat affected checks. Report each verified release, any incomplete verification or failed channel, and why any release was deferred.
 
-# UI Prototype Fidelity Rules
+# Diagnostics & Troubleshooting
+
+- **Separate evidence from hypotheses.** Reconstruct the timeline from available evidence, identify confirmed causes and label uncertainties. When fixing a fault, check whether existing logs could explain a recurrence and close relevant gaps.
+- **Correlate both ends of a cast.** Use a shared non-secret session identifier and timestamps. Record key state transitions, errors, interruptions, reconnect attempts and automatic recovery with enough context to explain triggers and outcomes.
+- **Protect users and casting.** Exclude secrets, pairing credentials, personal content and unnecessary identifiers. Bound log volume, retention and runtime overhead. Diagnostic failures must never interrupt casting.
+
+# UI Design & Verification
 
 - **Design & Preview Candidates Before Editing Code**: When asked to design new visual assets or UI without an already-approved prototype/mockup (e.g., app/web icons, logos, illustrations, color themes, or new screen layouts), never modify repository files, generate project assets, or commit first. Generate **3–4 distinct visual candidates** in the artifact/scratch directory with key context checks (e.g., light/dark backgrounds, small favicon/status-bar sizes, platform masks, or responsive states), present them in a user-facing preview artifact (`RequestFeedback: true`), and wait for explicit user selection or iteration before implementing in the repository.
 - **Rebuild From Prototype, Never Patch Legacy UI Shells**: When implementing a UI based on an approved prototype, mockup, or design spec (e.g., HTML prototype, Figma, screenshots), treat the prototype as the visual and structural source of truth. Preserve business logic, services, and state protocols, but rebuild the view layer cleanly from scratch rather than grafting new widgets onto legacy layouts, stock chrome, or obsolete controls.
@@ -32,3 +45,9 @@ description: Git workflow and UI prototype fidelity rules for this repository.
   - **Web UIs**: Inspect live rendering, layout proportions, responsive viewports, interactive state transitions, and console/network errors in a real browser (local dev server or deployed URL via browser automation / Chrome Remote Debugging).
   - **Android UIs & Device Sync**: Build (or download the CI APK) and install onto a connected physical device or emulator (`adb install`), exercise all modified screens, services, and cross-device flows end-to-end, inspect UI hierarchy (`uiautomator dump`) or system state (`dumpsys`) as needed, and visually inspect screenshots (`adb shell screencap -p /sdcard/<name>.png` followed by `adb pull`—never PowerShell `exec-out ... > file.png`, which corrupts binary PNGs).
   - **No Silent Fallback on Tool Failure**: Before concluding or claiming verification (and before committing/pushing when live verification is blocked), dynamically discover installed SDK/emulator/browser tools on the current machine (via `PATH`, environment variables, running processes, and system directories—never hardcode vendor/machine paths) and attempt automated setup if missing. If a live browser audit, device/emulator connection, or APK build is still blocked or fails, never silently substitute unit tests or mock-only UI checks; explicitly report the unverified channel/gap to the user and ask for device/browser access or explicit permission to skip live testing.
+
+# Task Continuity & Handover
+
+- **Reconstruct progress after interruptions or agent changes.** Confirm the latest user request. Inspect Git status, staged and unstaged changes, untracked files, recent commits and upstream state. Check relevant CI, active and completed release runs, and actual production versions before resuming release work.
+- **Verify inherited work independently.** Identify completed, pending and unverified steps. Review existing changes against acceptance criteria, preserve concurrent edits and repeat checks where evidence is missing or stale.
+- **Resume from the first unfinished step within scope.** Reuse valid results and monitor existing runs. Avoid duplicate commits, version increments and releases. For a review-only request, report findings without modifying or publishing anything.
