@@ -555,12 +555,21 @@ class VirtualDisplaySession(
 
     fun getResolution(): Pair<Int, Int> = Pair(actualWidth, actualHeight)
 
+    @Volatile var lastEncodedMs = 0L
+        private set
+    fun displayState() = runCatching { virtualDisplay?.display?.state }.getOrNull()
+
     fun getTargetMaxFps(): Int = targetMaxFps
 
     fun getCurrentBitrateBps(): Int = currentBitrateBps
 
+    // Surface input has no capture callback. Track only evidence above the codec repeat budget.
+    var lastBeyondRepeatsMs = 0L
+        private set
+
     fun consumeEncodeTelemetry(elapsedMs: Long): EncodeTelemetry {
         val frames = encodedFramesCounter.getAndSet(0L)
+        if (hasOutputBeyondRepeats(elapsedMs, frames)) lastBeyondRepeatsMs = lastEncodedMs
         val bytes = encodedBytesCounter.getAndSet(0L)
         val secs = (elapsedMs.coerceAtLeast(1L)) / 1000.0
         return EncodeTelemetry(
@@ -815,6 +824,7 @@ class VirtualDisplaySession(
 
                         if (!isConfig) {
                             if (codecFramesSinceStart.incrementAndGet() == 1L) onDiagnostic("first encoded frame")
+                            lastEncodedMs = SystemClock.elapsedRealtime()
                             encodedFramesCounter.incrementAndGet()
                         }
                         encodedBytesCounter.addAndGet(payload.size.toLong())

@@ -833,6 +833,26 @@ object HiddenApi {
         return args
     }
 
+    // Return only flags for the cast target. Never retain unrelated task names or intents.
+    internal fun castTaskStates(targets: List<VirtualDisplaySession>): Map<VirtualDisplaySession, String> {
+        val binder = Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java)
+            .invoke(null, "activity_task") as IBinder
+        val atm = Class.forName("android.app.IActivityTaskManager\$Stub")
+            .getMethod("asInterface", IBinder::class.java).invoke(null, binder) ?: return emptyMap()
+        val tasks = atm.javaClass.methods.filter { it.name == "getTasks" }.firstNotNullOfOrNull { method ->
+            val args = buildGetTasksArgs(method.parameterTypes) ?: return@firstNotNullOfOrNull null
+            runCatching { method.invoke(atm, *args) as? List<*> }.getOrNull()
+        }?.filterIsInstance<android.app.ActivityManager.RunningTaskInfo>() ?: return emptyMap()
+        return targets.associateWith { target ->
+            val item = tasks.firstOrNull {
+                (it.topActivity?.packageName == target.packageName || it.baseActivity?.packageName == target.packageName) &&
+                    it.javaClass.getField("displayId").getInt(it) == target.displayId
+            } ?: return@associateWith "not observed"
+            fun flag(name: String) = runCatching { item.javaClass.getField(name).getBoolean(item).toString() }.getOrDefault("?")
+            "running=${flag("isRunning")} visible=${flag("isVisible")} focused=${flag("isFocused")}"
+        }
+    }
+
     private fun moveExistingTaskToDisplay(packageName: String, displayId: Int): Boolean {
         if (displayId <= 0 || packageName.isBlank()) return false
         return try {

@@ -348,7 +348,10 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 for (exit in activity.getHistoricalProcessExitReasons(packageName, 0, 5)) {
                     if (now - exit.timestamp !in 0L until 86_400_000L) continue
                     DiagnosticLogStore.info("SYSTEM", "previous process exit",
-                        mapOf("timestamp" to exit.timestamp, "reason" to exit.reason, "status" to exit.status))
+                        mapOf("timestamp" to exit.timestamp, "reason" to exit.reason, "status" to exit.status,
+                            "process" to exit.processName, "importance" to exit.importance,
+                            "pssKb" to exit.pss, "rssKb" to exit.rss,
+                            "description" to exit.description?.take(240)?.replace(Regex("""https?://\S+|/\S+|[\w.-]+@[\w.-]+"""), "[redacted]")))
                 }
             }
         }.onFailure { DiagnosticLogStore.warn("SYSTEM", "runtime info unavailable") }
@@ -1978,6 +1981,8 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         }
     }
 
+    private val videoHealth = Array(3) { VideoHealth() }
+
     private fun emitMergedTelemetry(daemonPayload: ByteArray) {
         try {
             val daemonJson = JSONObject(String(daemonPayload, Charsets.UTF_8))
@@ -1999,6 +2004,22 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                     activeSlots++
                     if (encFps > peakFps) peakFps = encFps
                     totalBps += encBps
+                }
+                val now = SystemClock.elapsedRealtime()
+                val display = s.optInt("displayId", -1).takeIf { s.optBoolean("active") }
+                videoHealth[slotIdx].sample(now, display, webrtc.sentCount(slotIdx),
+                    webrtc.lastSentMs(slotIdx), s.optString("task", "unknown"),
+                    s.optLong("lastBeyondRepeatsMs"))?.let { health ->
+                    val encodedAt = s.optLong("lastEncodedMs")
+                    DiagnosticLogStore.info("VIDEO", "slot health", health + mapOf(
+                        "slot" to slotIdx, "negId" to webrtc.diagnosticNegotiation,
+                        "displayState" to s.optInt("displayState", 0),
+                        "encodeFps" to encFps, "encodeBps" to encBps,
+                        "encodeAgeMs" to if (encodedAt > 0) now - encodedAt else null,
+                        "daemonDrops" to s.optLong("daemonDrops"), "sendDrops" to dcStats.videoSendDrops[slotIdx],
+                        "bufferBytes" to dcStats.videoBufferedBytes[slotIdx], "rssi" to wifi.wifiRssiDbm,
+                        "rtc" to webrtc.currentDisplayState(),
+                    ))
                 }
                 outSlots.put(
                     JSONObject().apply {

@@ -95,6 +95,7 @@ import {
 } from "./core/themeAndEnv.ts";
 import { WebRtcManager, type TransportDiagnostics } from "./core/webrtc.ts";
 import { formatMetricsBadgeText } from "./core/videoDecoder.ts";
+import { VideoHealth } from "./core/videoHealth.ts";
 import { webDiagLog } from "./core/diagLog.ts";
 
 const $ = <T extends HTMLElement>(id: string): T =>
@@ -793,17 +794,32 @@ function setImmersiveMode(
   }
 }
 
+const videoHealth = new Map<number, VideoHealth>();
+function logHealth(index: number, sample: object | undefined): void {
+  if (sample) webDiagLog.info("VIDEO", "slot health", {
+    slot: index, negId: webrtc.diagnosticNegotiation, ...sample,
+  });
+}
+window.setInterval(() => {
+  for (const [index, health] of videoHealth) logHealth(index, health.sample(performance.now()));
+}, 1000);
+
 const sentVisibility = new Map<DisplaySlot, string>();
 function syncSlotVisibility(): void {
   if (document.hidden || carView !== "stage") webrtc.cancelFirstFrameWatchdog();
   const full = slots.find((s) => s.isPlaying && s.isFullscreen);
-  for (const slot of slots) {
+  for (const [index, slot] of slots.entries()) {
     if (!slot.isPlaying) {
+      videoHealth.delete(index);
       sentVisibility.delete(slot);
       continue;
     }
     const visible = !document.hidden && carView === "stage" && (!full || full === slot);
     const key = slot.packageName + ":" + visible;
+    if (!visible) videoHealth.delete(index);
+    else if (!videoHealth.has(index) || (sentVisibility.has(slot) && sentVisibility.get(slot) !== key)) {
+      videoHealth.set(index, new VideoHealth(performance.now()));
+    }
     if (sentVisibility.get(slot) === key) continue;
     if (webrtc.sendControl({
       cmd: NC_CMD.SLOT_VISIBILITY,
@@ -817,6 +833,7 @@ function syncSlotVisibility(): void {
 document.addEventListener("visibilitychange", syncSlotVisibility);
 
 function setCarView(next: "launcher" | "stage"): void {
+  if (carView !== next) webDiagLog.info("VIEW", "switch", { from: carView, to: next, negId: webrtc.diagnosticNegotiation });
   carView = next;
   syncSlotVisibility();
   if (carView === "launcher" && immersiveMode) {
@@ -1047,6 +1064,7 @@ function showSupersededPrompt(): void {
 
 const webrtc = new WebRtcManager(signaling, {
   onVideoPacket: (slotIdx, data, ptsUs, gap, flags) => {
+    videoHealth.get(slotIdx)?.receive(performance.now(), gap);
     slots[slotIdx]?.feedH264(data, ptsUs, gap, flags);
   },
   onControlMessage: (msg) => handleControlMessage(msg),
@@ -1087,7 +1105,10 @@ const webrtc = new WebRtcManager(signaling, {
   },
   canRenegotiateViaSignaling: () => signaling.isConnected() && phoneOnline,
   onChannelsReady: () => {
-    webDiagLog.info("APP", "cast ready");
+    webDiagLog.info("APP", "cast ready", {
+      negId: webrtc.diagnosticNegotiation, retainedSlots: slots.filter(s => s.isPlaying).length,
+      recovery: slots.some(s => s.isPlaying) ? "request keyframes" : "launcher",
+    });
     touchTelemetryAt = -Infinity;
     const wasAlreadyInCastView = castView.style.display !== "none";
     clearConnectionUiState();
@@ -1100,6 +1121,7 @@ const webrtc = new WebRtcManager(signaling, {
     const active = slots.filter((s) => s.isPlaying);
     if (active.length > 0) {
       setCarView("stage");
+      for (const health of videoHealth.values()) health.recovering("channels ready", performance.now());
       for (const slot of active) webrtc.requestKeyFrame(slot.stageId);
     } else {
       setCarView("launcher");
@@ -1308,6 +1330,7 @@ function initDisplaySlots(): void {
           return sent;
         },
         onFrameRendered: () => {
+          logHealth(idx, videoHealth.get(idx)?.draw(performance.now()));
           webrtc.onVideoFrameRendered();
           if (hasPresentedWindow || !slots[idx]?.isPlaying || !isInActiveCast()) return;
           hasPresentedWindow = true;
@@ -1443,6 +1466,7 @@ function initDisplaySlots(): void {
           }
         },
         onDecoderError: (slot, err) => {
+          videoHealth.get(idx)?.recovering("decoder recovery", performance.now());
           webDiagLog.warn("VIDEO", "decoder recovery", { stageId: slot.stageId, error: String(err).slice(0, 300) });
           const now = Date.now();
           if (now - lastDecoderErrorToastAt > 5_000) {
@@ -1800,6 +1824,8 @@ function enterCastView(): void {
 }
 
 function exitCastView(): void {
+  webDiagLog.info("VIEW", "exit cast", { negId: webrtc.diagnosticNegotiation });
+  videoHealth.clear();
   touchTelemetryAt = -Infinity;
   touchAccepted = undefined;
   setImmersiveMode(false);

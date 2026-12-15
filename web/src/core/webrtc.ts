@@ -683,6 +683,10 @@ export class WebRtcManager {
     return this.audioPlayer.isMuted();
   }
 
+  get diagnosticNegotiation(): string {
+    return this.negotiation?.id.slice(0, 8) ?? "-";
+  }
+
   getTransportPath(): TransportPath {
     return this.activeTransportPath;
   }

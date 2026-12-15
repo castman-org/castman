@@ -205,8 +205,16 @@ class WebRtcCastManager(
 
     fun hasNegotiation(id: String): Boolean = negotiation?.id == id
 
+    private val sentFrames = AtomicLongArray(3)
+    private val sentAt = AtomicLongArray(3)
+    fun sentCount(slot: Int) = sentFrames.get(slot)
+    fun lastSentMs(slot: Int) = sentAt.get(slot)
+    @Volatile var diagnosticNegotiation = "-"
+        private set
+
     fun startOffer(iceRestart: Boolean = false, negotiationId: String? = null, local: Boolean = false) {
         ensureFactory()
+        diagnosticNegotiation = negotiationId?.take(8) ?: "-"
         val attempt = OfferAttempt(negotiationId)
         val current = peerConnection
         val wifiSnap = networkGuard.refresh()
@@ -567,6 +575,17 @@ class WebRtcCastManager(
                         if (paceIdr && ((idx + 1) % IDR_PACING_BURST_CHUNKS == 0) && (idx + 1 < chunks.size)) {
                             LockSupport.parkNanos(IDR_PACING_PAUSE_NANOS)
                         }
+                    }
+                    if (!isConfig || isKey) {
+                        val now = SystemClock.elapsedRealtime()
+                        val previous = sentAt.getAndSet(slotIndex, now)
+                        if (previousSeq != null && previous > 0 && now - previous >= 4000) {
+                            DiagnosticLogStore.info("VIDEO", "first send after gap", mapOf(
+                                "slot" to slotIndex, "negId" to diagnosticNegotiation,
+                                "gapMs" to now - previous, "keyframe" to isKey,
+                            ))
+                        }
+                        sentFrames.incrementAndGet(slotIndex)
                     }
                     queue.lastSentSeq = frameSeq
                     if (isKey) {

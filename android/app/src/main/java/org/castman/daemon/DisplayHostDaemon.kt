@@ -617,11 +617,29 @@ object DisplayHostDaemon {
         }
     }
 
+    private val taskProbe = Executors.newSingleThreadExecutor { r -> Thread(r, "cast-task-diagnostics").apply { isDaemon = true } }
+    private val probing = AtomicBoolean(false)
+    private var nextProbeMs = 0L
+    @Volatile private var taskStates = emptyMap<VirtualDisplaySession, String>()
+
     private fun buildDaemonTelemetryJson(
         elapsedMs: Long,
         scheduler: DaemonOutboundScheduler,
         audioCapture: AudioCaptureSession,
     ): JSONObject {
+        val now = SystemClock.elapsedRealtime()
+        if (now >= nextProbeMs && probing.compareAndSet(false, true)) {
+            nextProbeMs = now + 5000
+            val targets = sessions.values.filter { !it.hidden && it.displayId > 0 }
+            taskProbe.execute {
+                try {
+                    taskStates = if (targets.isEmpty()) emptyMap() else
+                        runCatching { HiddenApi.castTaskStates(targets) }.getOrDefault(emptyMap())
+                } finally {
+                    probing.set(false)
+                }
+            }
+        }
         val slotsArr = JSONArray()
         for (slotIdx in 0 until 3) {
             val stageId = CastmanProtocol.slotIndexToStageId(slotIdx)
@@ -631,6 +649,13 @@ object DisplayHostDaemon {
                 JSONObject().apply {
                     put("slot", slotIdx)
                     put("active", session != null && !session.hidden)
+                    if (session != null) {
+                        put("displayId", session.displayId)
+                        put("displayState", session.displayState())
+                        put("task", taskStates[session] ?: "unknown")
+                        put("lastEncodedMs", session.lastEncodedMs)
+                        put("lastBeyondRepeatsMs", session.lastBeyondRepeatsMs)
+                    }
                     put("encodeFps", ((enc?.encodeFps ?: 0.0) * 10.0).roundToInt() / 10.0)
                     put("encodeBitrateBps", enc?.encodeBitrateBps ?: 0L)
                     put("daemonDrops", scheduler.snapshotVideoDrops(slotIdx))
