@@ -464,6 +464,7 @@ export class SignalingClient {
       role: "web",
       name: this.deviceName,
       clientId: this.clientId,
+      probe: "1",
     });
     if (this.browserId) params.set("browserId", this.browserId);
     if (this.browserLabel) params.set("browserLabel", this.browserLabel);
@@ -508,6 +509,13 @@ export class SignalingClient {
       this.clearPongTimeout();
       try {
         const msg = JSON.parse(String(ev.data)) as SignalingMessage;
+        if (
+          msg.type === "command" &&
+          msg.cmdType === "device.probe" &&
+          msg.role === "phone"
+        ) {
+          this.send({ type: "command", cmdType: "web.ready" });
+        }
         if (this.phone.observe(msg, performance.now())) this.pollPhone();
         this.events.onMessage(msg);
       } catch {

@@ -9,12 +9,16 @@ import {
 import type { Env } from "./env.ts";
 import { sanitizeLabel } from "./pairing-policy.ts";
 import {
+  computeNextIdleAlarmAt,
   computePendingCastWindow,
   evaluatePhonePairingAccess,
+  getSocketLastSeenAt,
   isPendingCastActive,
   isRelayableSignalingMessage,
   isSameClientReconnect,
+  isSocketIdleExpired,
   parsePairEpochParam,
+  parseProbeCapableParam,
   shouldNotifyPeerOffline,
 } from "./signaling-policy.ts";
 
@@ -26,7 +30,9 @@ interface SocketAttachment {
   clientId?: string;
   phoneId?: string;
   pairEpoch?: number;
+  probeCapable?: boolean;
   connectedAt: number;
+  lastSeenAt?: number;
 }
 
 type RoomMetaRow = {
@@ -53,6 +59,8 @@ type RoomMetaRow = {
  * pairing epoch revocations, and session/device readiness commands.
  */
 export class SignalingRoom extends DurableObject<Env> {
+  private alarmChecked = false;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
@@ -279,6 +287,9 @@ export class SignalingRoom extends DurableObject<Env> {
     const clientPairEpoch = parsePairEpochParam(
       url.searchParams.get("pairEpoch"),
     );
+    const probeCapable = parseProbeCapableParam(
+      url.searchParams.get("probe"),
+    );
     const forceTakeover = url.searchParams.get("takeover") === "1";
 
     try {
@@ -332,7 +343,11 @@ export class SignalingRoom extends DurableObject<Env> {
       }
     }
 
-    const existingSameRole = this.ctx.getWebSockets(role);
+    const now = Date.now();
+    const aliveSockets = this.reapStaleSockets(now);
+    const existingSameRole = aliveSockets.filter(
+      (ws) => this.getAttachment(ws)?.role === role,
+    );
     const existingMetas = existingSameRole.map((ws) => this.getAttachment(ws));
     const sameClientReconnect = isSameClientReconnect(
       role,
@@ -347,6 +362,7 @@ export class SignalingRoom extends DurableObject<Env> {
       !forceTakeover &&
       !sameClientReconnect
     ) {
+      await this.syncIdleAlarm(now, aliveSockets);
       const activeAttachment = existingMetas[0];
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
@@ -359,8 +375,10 @@ export class SignalingRoom extends DurableObject<Env> {
       return new Response(null, { status: 101, webSocket: client });
     }
 
+    const closedSameTurn = new Set<WebSocket>();
     // Supersede existing peers of the same role (e.g. phone reconnect, same-tab reconnect, or web takeover)
     for (const oldWs of existingSameRole) {
+      closedSameTurn.add(oldWs);
       if (role === "web" && !sameClientReconnect) {
         this.sendJson(oldWs, { type: "host.superseded", reason: "switched" });
       }
@@ -386,7 +404,9 @@ export class SignalingRoom extends DurableObject<Env> {
       clientId: clientId || undefined,
       phoneId,
       pairEpoch: clientPairEpoch ?? undefined,
-      connectedAt: Date.now(),
+      probeCapable: probeCapable || undefined,
+      connectedAt: now,
+      lastSeenAt: now,
     };
 
     this.ctx.acceptWebSocket(server, [role, peerId]);
@@ -396,18 +416,25 @@ export class SignalingRoom extends DurableObject<Env> {
     // epoch, wake request and room intact. The phone treats 4006 as retryable.
     if (role === "web" && url.searchParams.get("repair") === "1" &&
         pairingState.paired && browserId && browserId === pairingState.browserId) {
-      for (const phone of this.ctx.getWebSockets("phone")) {
-        if (phone.readyState === WebSocket.OPEN) {
+      for (const phone of aliveSockets) {
+        if (this.getAttachment(phone)?.role === "phone" && phone.readyState === WebSocket.OPEN) {
+          closedSameTurn.add(phone);
           phone.close(WS_CLOSE_CODE.SIGNALING_REPAIR, "signaling_repair");
         }
       }
     }
 
-    const allSockets = this.ctx.getWebSockets().filter((s) => s.readyState === WebSocket.OPEN);
+    const allSockets = aliveSockets
+      .filter((s) => !closedSameTurn.has(s) && s.readyState === WebSocket.OPEN)
+      .concat([server]);
     const peers = allSockets
       .map((ws) => this.getAttachment(ws))
       .filter((a): a is SocketAttachment => a !== null)
-      .map((a) => ({ role: a.role, name: a.name }));
+      .map((a) => ({
+        role: a.role,
+        name: a.name,
+        ...(a.probeCapable ? { probeCapable: true } : {}),
+      }));
 
     this.sendJson(server, {
       type: "session.joined",
@@ -420,18 +447,22 @@ export class SignalingRoom extends DurableObject<Env> {
 
     // Notify opposite-role peer(s)
     const oppositeRole: PeerRole = role === "web" ? "phone" : "web";
-    for (const peerWs of this.ctx.getWebSockets(oppositeRole)) {
-      if (peerWs.readyState !== WebSocket.OPEN) continue;
+    for (const peerWs of allSockets) {
+      if (peerWs === server || peerWs.readyState !== WebSocket.OPEN) continue;
+      if (this.getAttachment(peerWs)?.role !== oppositeRole) continue;
       this.sendJson(peerWs, {
         type: "peer.online",
         role,
         name,
         roomSize: allSockets.length,
+        ...(probeCapable ? { probeCapable: true } : {}),
       });
       if (role === "phone") {
         this.sendJson(peerWs, { type: "pairing.state", pairing: pairingState });
       }
     }
+
+    await this.syncIdleAlarm(now, allSockets);
 
     console.log(
       JSON.stringify({
@@ -439,6 +470,7 @@ export class SignalingRoom extends DurableObject<Env> {
         roomId,
         role,
         peerId,
+        probeCapable,
         roomSize: allSockets.length,
       }),
     );
@@ -452,6 +484,16 @@ export class SignalingRoom extends DurableObject<Env> {
   ): Promise<void> {
     const sender = this.getAttachment(ws);
     if (!sender) return;
+
+    const now = Date.now();
+    try {
+      ws.serializeAttachment({ ...sender, lastSeenAt: now });
+    } catch {
+      // ignore closed socket attachment failure
+    }
+    if (!this.alarmChecked) {
+      await this.syncIdleAlarm(now);
+    }
 
     const text =
       typeof raw === "string" ? raw : new TextDecoder().decode(raw);
@@ -595,12 +637,64 @@ export class SignalingRoom extends DurableObject<Env> {
     }
   }
 
-  override async webSocketClose(ws: WebSocket): Promise<void> {
-    this.notifyPeerOffline(ws);
+  override async webSocketClose(
+    ws: WebSocket,
+    code: number,
+    reason: string,
+    wasClean: boolean,
+  ): Promise<void> {
+    const att = this.getAttachment(ws);
+    const now = Date.now();
+    if (att) {
+      const lastSeenAt = getSocketLastSeenAt(att, now);
+      console.log(
+        JSON.stringify({
+          event: "ws_closed",
+          roomId: att.roomId,
+          role: att.role,
+          peerId: att.peerId,
+          code,
+          reason,
+          wasClean,
+          idleMs: lastSeenAt !== null ? Math.max(0, now - lastSeenAt) : undefined,
+        }),
+      );
+    }
+    const remaining = this.ctx
+      .getWebSockets()
+      .filter((s) => s !== ws && s.readyState === WebSocket.OPEN);
+    this.notifyPeerOffline(ws, remaining);
+    await this.syncIdleAlarm(now, remaining);
   }
 
-  override async webSocketError(ws: WebSocket): Promise<void> {
-    this.notifyPeerOffline(ws);
+  override async webSocketError(ws: WebSocket, error: unknown): Promise<void> {
+    const att = this.getAttachment(ws);
+    const now = Date.now();
+    if (att) {
+      const lastSeenAt = getSocketLastSeenAt(att, now);
+      console.warn(
+        JSON.stringify({
+          event: "ws_error",
+          roomId: att.roomId,
+          role: att.role,
+          peerId: att.peerId,
+          error: error instanceof Error ? error.message : String(error),
+          idleMs: lastSeenAt !== null ? Math.max(0, now - lastSeenAt) : undefined,
+        }),
+      );
+    }
+    const remaining = this.ctx
+      .getWebSockets()
+      .filter((s) => s !== ws && s.readyState === WebSocket.OPEN);
+    this.notifyPeerOffline(ws, remaining);
+    await this.syncIdleAlarm(now, remaining);
+  }
+
+  override async alarm(): Promise<void> {
+    const now = Date.now();
+    const alive = this.reapStaleSockets(now);
+    this.alarmChecked = false;
+    await this.syncIdleAlarm(now, alive);
   }
 
   private ensureRoomMetaRow(
@@ -661,10 +755,75 @@ export class SignalingRoom extends DurableObject<Env> {
     }
   }
 
-  private notifyPeerOffline(ws: WebSocket): void {
-    const att = this.getAttachment(ws);
+  private reapStaleSockets(now = Date.now()): WebSocket[] {
+    const all = this.ctx.getWebSockets();
+    const alive: WebSocket[] = [];
+    const stale: Array<{ ws: WebSocket; att: SocketAttachment }> = [];
+    for (const ws of all) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      const att = this.getAttachment(ws);
+      if (att && isSocketIdleExpired(att, now)) {
+        stale.push({ ws, att });
+      } else {
+        alive.push(ws);
+      }
+    }
+    for (const { ws, att } of stale) {
+      const lastSeenAt = getSocketLastSeenAt(att, now);
+      console.log(
+        JSON.stringify({
+          event: "ws_reaped",
+          roomId: att.roomId,
+          role: att.role,
+          peerId: att.peerId,
+          idleMs: lastSeenAt !== null ? Math.max(0, now - lastSeenAt) : undefined,
+        }),
+      );
+      try {
+        ws.close(WS_CLOSE_CODE.IDLE_TIMEOUT, "idle_timeout");
+      } catch {
+        // ignore already-closed socket
+      }
+      this.notifyPeerOffline(ws, alive, att);
+    }
+    return alive;
+  }
+
+  private async syncIdleAlarm(
+    now = Date.now(),
+    sockets: WebSocket[] = this.ctx
+      .getWebSockets()
+      .filter((s) => s.readyState === WebSocket.OPEN),
+  ): Promise<void> {
+    this.alarmChecked = true;
+    const metas = sockets.map((s) => this.getAttachment(s));
+    const nextAlarmAt = computeNextIdleAlarmAt(metas, now);
+    if (nextAlarmAt === null) {
+      const existing = await this.ctx.storage.getAlarm();
+      if (existing !== null) {
+        await this.ctx.storage.deleteAlarm();
+      }
+      return;
+    }
+    const existing = await this.ctx.storage.getAlarm();
+    if (
+      existing === null ||
+      existing <= now ||
+      nextAlarmAt < existing - 1_000
+    ) {
+      await this.ctx.storage.setAlarm(nextAlarmAt);
+    }
+  }
+
+  private notifyPeerOffline(
+    ws: WebSocket,
+    remaining: WebSocket[] = this.ctx
+      .getWebSockets()
+      .filter((s) => s !== ws && s.readyState === WebSocket.OPEN),
+    attOverride?: SocketAttachment,
+  ): void {
+    const att = attOverride ?? this.getAttachment(ws);
     if (!att) return;
-    const remaining = this.ctx.getWebSockets().filter((s) => s !== ws);
     const remainingMetas = remaining.map((s) => this.getAttachment(s));
     if (!shouldNotifyPeerOffline(att.role, remainingMetas)) {
       return;

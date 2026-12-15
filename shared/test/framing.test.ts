@@ -283,6 +283,7 @@ test("protocol constants match frozen castman contract", () => {
   assert.equal(NC_CMD.NOTIFICATION_LIST_RES, "notification.list.res");
   assert.equal(NC_CMD.STREAM_TELEMETRY, "stream.telemetry");
   assert.equal(WS_CLOSE_CODE.PAIRING_REVOKED, 4005);
+  assert.equal(WS_CLOSE_CODE.IDLE_TIMEOUT, 4007);
   assert.equal(stageIdToSlotIndex("stage-2"), 2);
   assert.equal(slotIndexToStageId(1), "stage-1");
 });

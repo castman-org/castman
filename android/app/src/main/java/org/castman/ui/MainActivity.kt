@@ -224,6 +224,7 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
     }
 
     fun refreshAllState() {
+        CastmanSessionService.probeWebPresence()
         scope.launch {
             val act = withContext(Dispatchers.IO) { privilege.probeActivation() }
             val wifi = withContext(Dispatchers.IO) { networkGuard.refresh() }
@@ -990,6 +991,7 @@ private fun HomeCockpitScreen(
                             Spacer(Modifier.width(8.dp))
 
                             val online = serviceState.webOnline
+                            val checking = serviceState.webChecking
                             Row(
                                 modifier = Modifier
                                     .clip(CircleShape)
@@ -1008,6 +1010,7 @@ private fun HomeCockpitScreen(
                                 Text(
                                     text = when {
                                         online -> "车机在线"
+                                        checking -> "正在确认车机"
                                         serviceState.backgroundStandby -> "后台休眠"
                                         serviceState.running -> "车机离线"
                                         else -> "正在重连"
@@ -1244,6 +1247,7 @@ private fun HomeCockpitScreen(
 
                             val canStartCast = serviceState.webOnline && isActivatedReady && !serviceState.castRequestPending
                             val startLabel = when {
+                                serviceState.webChecking -> "正在确认车机状态…"
                                 !serviceState.webOnline -> "等待车机上线后开始"
                                 !isActivatedReady -> "请先完成上方激活"
                                 serviceState.castRequestPending -> "正在发起投屏…"
@@ -1693,7 +1697,7 @@ private fun BentoMetricCard(
 private object NoopSignalingListener : SignalingListener {
     override fun onSignalingConnected(roomId: String) {}
     override fun onSignalingDisconnected(reason: String) {}
-    override fun onPeerOnline(role: String, name: String) {}
+    override fun onPeerOnline(role: String, name: String, probeCapable: Boolean) {}
     override fun onPeerOffline(role: String, name: String) {}
     override fun onSignalMessage(signalType: String, msg: JSONObject) {}
     override fun onCommandMessage(cmdType: String, payload: JSONObject?, negotiationId: String?) {}

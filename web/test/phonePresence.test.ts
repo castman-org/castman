@@ -110,6 +110,7 @@ test("signaling reconnect requires a fresh phone response, old socket cannot ren
   assert.equal(states.at(-1), "offline");
   const url = new URL(sockets[2].url);
   assert.equal(url.pathname, "/ws/room/test");
+  assert.equal(url.searchParams.get("probe"), "1");
   assert.equal(url.searchParams.get("repair"), "1");
   assert.equal(url.searchParams.has("takeover"), false);
   assert.equal(client.repairSession("duplicate"), false);
@@ -120,4 +121,52 @@ test("signaling reconnect requires a fresh phone response, old socket cannot ren
   assert.equal(states.at(-1), "online");
   client.disconnect();
   assert.equal(states.at(-1), "offline");
+});
+
+test("web signaling client advertises probe=1 and replies web.ready to phone device.probe", (t) => {
+  const sockets: Socket[] = [];
+  class Socket {
+    static OPEN = 1;
+    readyState = Socket.OPEN;
+    sent: SignalingMessage[] = [];
+    onmessage!: (event: { data: string }) => void;
+    onclose!: (event: { code: number; reason: string }) => void;
+    url: string;
+    constructor(url: string) { this.url = url; sockets.push(this); }
+    send(data: string) { this.sent.push(JSON.parse(data)); }
+    close() {}
+  }
+  const globals = {
+    WebSocket: Socket,
+    location: { host: "test", protocol: "https:" },
+    document: new EventTarget(),
+    window: Object.assign(new EventTarget(), { setTimeout: () => 0 }),
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+    t.after(() => {
+      if (old) Object.defineProperty(globalThis, key, old);
+      else Reflect.deleteProperty(globalThis, key);
+    });
+  }
+
+  const client = new SignalingClient({ onMessage() {} });
+  client.connect("test-room", "Car");
+  const ws = sockets[0];
+  assert.equal(new URL(ws.url).searchParams.get("probe"), "1");
+
+  ws.onmessage({ data: JSON.stringify({ type: "command", role: "web", cmdType: "device.probe" }) });
+  assert.deepEqual(ws.sent, []);
+
+  ws.onmessage({
+    data: JSON.stringify({
+      type: "command",
+      role: "phone",
+      cmdType: "device.probe",
+      payload: { action: "query" },
+    }),
+  });
+  assert.deepEqual(ws.sent, [{ type: "command", cmdType: "web.ready" }]);
+  client.disconnect();
 });

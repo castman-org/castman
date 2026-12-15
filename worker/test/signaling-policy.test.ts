@@ -1,13 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  MIN_ALARM_DELAY_MS,
   PENDING_CAST_TTL_MS,
+  SOCKET_IDLE_TIMEOUT_MS,
+  computeNextIdleAlarmAt,
   computePendingCastWindow,
   evaluatePhonePairingAccess,
+  getSocketLastSeenAt,
   isPendingCastActive,
   isRelayableSignalingMessage,
   isSameClientReconnect,
+  isSocketIdleExpired,
   parsePairEpochParam,
+  parseProbeCapableParam,
   shouldNotifyPeerOffline,
 } from "../src/signaling-policy.ts";
 
@@ -167,4 +173,47 @@ test("computePendingCastWindow and isPendingCastActive enforce TTL bounds", () =
   assert.equal(isPendingCastActive(win.expiresAt, win.expiresAt), false);
   assert.equal(isPendingCastActive(null, now), false);
   assert.equal(isPendingCastActive(undefined, now), false);
+});
+
+test("socket idle expiration and alarm scheduling handle legacy attachments and active sockets", () => {
+  const now = 1_700_000_200_000;
+  assert.equal(
+    getSocketLastSeenAt({ connectedAt: now - 10_000, lastSeenAt: now - 2_000 }),
+    now - 2_000,
+  );
+  assert.equal(getSocketLastSeenAt({ connectedAt: now - 10_000 }), now - 10_000);
+  assert.equal(getSocketLastSeenAt(null, now), now);
+
+  assert.equal(isSocketIdleExpired({ lastSeenAt: now - 89_999 }, now), false);
+  assert.equal(
+    isSocketIdleExpired({ lastSeenAt: now - SOCKET_IDLE_TIMEOUT_MS }, now),
+    true,
+  );
+  assert.equal(
+    isSocketIdleExpired({ connectedAt: now - SOCKET_IDLE_TIMEOUT_MS - 1 }, now),
+    true,
+  );
+  assert.equal(isSocketIdleExpired(null, now), false);
+
+  assert.equal(computeNextIdleAlarmAt([], now), null);
+  assert.equal(computeNextIdleAlarmAt([null], now), null);
+  assert.equal(
+    computeNextIdleAlarmAt(
+      [{ lastSeenAt: now - 10_000 }, { lastSeenAt: now - 30_000 }],
+      now,
+    ),
+    now - 30_000 + SOCKET_IDLE_TIMEOUT_MS,
+  );
+  assert.equal(
+    computeNextIdleAlarmAt(
+      [{ lastSeenAt: now - SOCKET_IDLE_TIMEOUT_MS }],
+      now,
+    ),
+    now + MIN_ALARM_DELAY_MS,
+  );
+
+  assert.equal(parseProbeCapableParam("1"), true);
+  assert.equal(parseProbeCapableParam("true"), true);
+  assert.equal(parseProbeCapableParam("0"), false);
+  assert.equal(parseProbeCapableParam(null), false);
 });

@@ -403,6 +403,7 @@ export type SignalingCmdType =
   | "phone.standby"
   | "device.probe"
   | "device.readiness"
+  | "web.ready"
   | "session.unavailable"
   | "network.mismatch"
   | "pairing.unpair"
@@ -419,12 +420,12 @@ export type SignalingMessage =
       roomId: string;
       role: PeerRole;
       peerId: string;
-      peers: Array<{ role: PeerRole; name: string }>;
+      peers: Array<{ role: PeerRole; name: string; probeCapable?: boolean }>;
       pairing?: RoomPairingState;
     }
   | { type: "pairing.state"; pairing: RoomPairingState }
   | { type: "pairing.unpaired"; pairEpoch: number; reason?: string; by?: PeerRole }
-  | { type: "peer.online"; role: PeerRole; name: string; roomSize: number }
+  | { type: "peer.online"; role: PeerRole; name: string; roomSize: number; probeCapable?: boolean }
   | { type: "peer.offline"; role: PeerRole; name: string; roomSize: number }
   | { type: "host.occupied"; activeName: string }
   | { type: "host.superseded"; reason: "switched" | "expired" }
@@ -461,6 +462,7 @@ export const WS_CLOSE_CODE = {
   ROOM_UNRECOVERABLE: 4004,
   PAIRING_REVOKED: 4005,
   SIGNALING_REPAIR: 4006,
+  IDLE_TIMEOUT: 4007,
 } as const;
 
 export interface HealthResponse {

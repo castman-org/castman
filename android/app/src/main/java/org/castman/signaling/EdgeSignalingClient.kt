@@ -25,10 +25,16 @@ data class PairingApprovalResult(
 interface SignalingListener {
     fun onSignalingConnected(roomId: String)
     fun onSignalingDisconnected(reason: String)
-    fun onSessionJoined(roomId: String, peerId: String, webOnline: Boolean, pairing: JSONObject?) {}
+    fun onSessionJoined(
+        roomId: String,
+        peerId: String,
+        webOnline: Boolean,
+        pairing: JSONObject?,
+        webProbeCapable: Boolean = false,
+    ) {}
     fun onPairingState(pairing: JSONObject) {}
     fun onPairingUnpaired(pairEpoch: Int, reason: String, by: String) {}
-    fun onPeerOnline(role: String, name: String)
+    fun onPeerOnline(role: String, name: String, probeCapable: Boolean = false)
     fun onPeerOffline(role: String, name: String)
     fun onHostOccupied(activeName: String) {}
     fun onHostSuperseded(reason: String) {}
@@ -272,10 +278,13 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
                         "session.joined" -> {
                             val peers = msg.optJSONArray("peers")
                             var webOnline = false
+                            var webProbeCapable = false
                             if (peers != null) {
                                 for (i in 0 until peers.length()) {
-                                    if (peers.optJSONObject(i)?.optString("role") == "web") {
+                                    val peer = peers.optJSONObject(i) ?: continue
+                                    if (peer.optString("role") == "web") {
                                         webOnline = true
+                                        webProbeCapable = peer.optBoolean("probeCapable", false)
                                         break
                                     }
                                 }
@@ -285,6 +294,7 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
                                 msg.optString("peerId"),
                                 webOnline,
                                 msg.optJSONObject("pairing"),
+                                webProbeCapable,
                             )
                         }
                         "pairing.state" -> msg.optJSONObject("pairing")?.let {
@@ -298,6 +308,7 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
                         "peer.online" -> listener.onPeerOnline(
                             msg.optString("role"),
                             msg.optString("name"),
+                            msg.optBoolean("probeCapable", false),
                         )
                         "peer.offline" -> listener.onPeerOffline(
                             msg.optString("role"),

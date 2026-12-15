@@ -40,6 +40,8 @@ import org.castman.protocol.CastmanProtocol
 import org.castman.signaling.EdgeSignalingClient
 import org.castman.signaling.PairingStore
 import org.castman.signaling.SignalingListener
+import org.castman.signaling.WebPresenceState
+import org.castman.signaling.WebPresenceTracker
 import org.castman.webrtc.WebRtcCastListener
 import org.castman.webrtc.WebRtcCastManager
 import org.castman.webrtc.WebRtcSessionPolicy
@@ -76,6 +78,7 @@ data class CastServiceState(
     val browserLabel: String = "",
     val pairEpoch: Int = 0,
     val webOnline: Boolean = false,
+    val webChecking: Boolean = false,
     val casting: Boolean = false,
     val castPaused: Boolean = false,
     val backgroundStandby: Boolean = false,
@@ -143,6 +146,10 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
             activeInstance?.webrtc?.captureIceStatsSnapshot("manual_upload")
         }
 
+        fun probeWebPresence() {
+            activeInstance?.requestImmediateWebProbe()
+        }
+
         internal fun decideScreenReceiverAction(
             action: String,
             stopping: Boolean,
@@ -203,6 +210,12 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     private var pendingStopJob: Job? = null
     @Volatile
     private var castRequestTimeoutJob: Job? = null
+    private val webPresence = WebPresenceTracker()
+    private val webProbeLock = Any()
+    private val webProbeGen = AtomicLong(0)
+    private var webProbeJob: Job? = null
+    @Volatile
+    private var lastLoggedWebPresence: WebPresenceState = WebPresenceState.OFFLINE
     private val daemonWriteExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "daemon-ctrl-write").apply { isDaemon = true }
     }
@@ -603,11 +616,13 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
             )
         } else {
             publishReadiness()
+            requestImmediateWebProbe()
         }
     }
 
     private fun handleAppBackground() {
         appInForeground = false
+        cancelWebProbe()
         cancelCountdown()
         if (stopping || _state.value.casting || webrtc.isDataPlaneActive()) return
         val gen = standbyGen.incrementAndGet()
@@ -653,6 +668,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         if (appInForeground || standbyGen.get() != myGen || _state.value.casting ||
             webrtc.isDataPlaneActive() || _state.value.castRequestPending) return
         cancelCountdown()
+        cancelWebProbe()
+        webPresence.reset()
+        lastLoggedWebPresence = WebPresenceState.OFFLINE
         clearPendingCastRequest()
         clearForegroundNotification()
         val pairedInfo = pairingStore.loadPairing()
@@ -669,6 +687,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 browserLabel = pairedInfo.browserLabel.ifBlank { it.browserLabel },
                 pairEpoch = pairedInfo.pairEpoch,
                 webOnline = false,
+                webChecking = false,
                 backgroundStandby = true,
                 pendingRemoteCast = false,
                 signalingStatus = "后台休眠（零网络开销）",
@@ -714,6 +733,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         browserLabel: String,
     ) {
         val gen = sessionGen.incrementAndGet()
+        cancelWebProbe()
+        webPresence.reset()
+        lastLoggedWebPresence = WebPresenceState.OFFLINE
         clearPendingCastRequest()
         stopping = false
         signalingTerminatedStatus = null
@@ -738,6 +760,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 browserLabel = browserLabel,
                 pairEpoch = pairEpoch,
                 webOnline = false,
+                webChecking = false,
                 casting = false,
                 castPaused = false,
                 backgroundStandby = false,
@@ -942,6 +965,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     private fun handleLocalUnpair() {
         val gen = sessionGen.incrementAndGet()
+        cancelWebProbe()
+        webPresence.reset()
+        lastLoggedWebPresence = WebPresenceState.OFFLINE
         clearPendingCastRequest()
         val pairedInfo = pairingStore.loadPairing()
         val room = pairedInfo?.roomId?.ifBlank { activeRoomId }.orEmpty().ifBlank { activeRoomId }
@@ -953,6 +979,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         pairingStore.clearPairing()
         stopping = true
         standbyGen.incrementAndGet()
+        cancelWebProbe()
+        webPresence.reset()
+        lastLoggedWebPresence = WebPresenceState.OFFLINE
         activeRoomId = ""
         activePairEpoch = 0
         manualCastPaused = false
@@ -967,6 +996,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 browserLabel = "",
                 pairEpoch = 0,
                 webOnline = false,
+                webChecking = false,
                 casting = false,
                 castPaused = false,
                 backgroundStandby = false,
@@ -1002,6 +1032,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                     browserLabel = "",
                     pairEpoch = 0,
                     webOnline = false,
+                    webChecking = false,
                     casting = false,
                     castPaused = false,
                     backgroundStandby = false,
@@ -1075,6 +1106,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     private fun stopAllInternal(notifyRemote: Boolean = true) {
         cancelCountdown()
+        cancelWebProbe()
+        webPresence.reset()
+        lastLoggedWebPresence = WebPresenceState.OFFLINE
         clearPendingCastRequest()
         manualCastPaused = false
         slotVisibilityMap.clear()
@@ -1295,10 +1329,101 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                     notificationAccessGranted = notifGranted,
                 )
             }
-            signaling.sendCommand(
-                "device.readiness",
-                act.toDeviceReadinessJson(wifi, notifGranted),
+        signaling.sendCommand(
+            "device.readiness",
+            act.toDeviceReadinessJson(wifi, notifGranted),
+        )
+        }
+    }
+
+    private fun cancelWebProbe() {
+        webProbeGen.incrementAndGet()
+        synchronized(webProbeLock) {
+            webProbeJob?.cancel()
+            webProbeJob = null
+        }
+    }
+
+    private fun syncWebPresenceState() {
+        val current = webPresence.state
+        val online = current == WebPresenceState.ONLINE
+        val checking = current == WebPresenceState.CHECKING
+        if (lastLoggedWebPresence != current) {
+            lastLoggedWebPresence = current
+            DiagnosticLogStore.info(
+                "SIG",
+                "web presence",
+                mapOf(
+                    "state" to current.name.lowercase(),
+                    "probeCapable" to webPresence.probeCapable,
+                ),
             )
+        }
+        _state.update { state ->
+            val nextStatus = when {
+                signalingTerminatedStatus != null -> state.signalingStatus
+                !signaling.isConnected() -> state.signalingStatus
+                current == WebPresenceState.ONLINE -> "车机在线 · 已连接信令"
+                current == WebPresenceState.CHECKING -> "正在确认车机状态…"
+                current == WebPresenceState.UNRESPONSIVE || current == WebPresenceState.OFFLINE ->
+                    if (webrtc.isDataPlaneActive()) state.signalingStatus else "已配对 · 车机离线"
+                else -> state.signalingStatus
+            }
+            state.copy(
+                webOnline = online,
+                webChecking = checking,
+                signalingStatus = nextStatus,
+            )
+        }
+    }
+
+    private fun scheduleWebProbe() {
+        if (stopping || !appInForeground || !signaling.isConnected() || _state.value.backgroundStandby) {
+            cancelWebProbe()
+            return
+        }
+        val poll = webPresence.poll(
+            nowMs = SystemClock.elapsedRealtime(),
+            lanActive = signaling.lanActive,
+        )
+        if (poll.stateChanged) {
+            syncWebPresenceState()
+        }
+        if (poll.probe && !stopping && signaling.isConnected()) {
+            signaling.sendCommand(
+                "device.probe",
+                JSONObject().put("action", "query"),
+            )
+        }
+        val delayMs = poll.delayMs ?: run {
+            cancelWebProbe()
+            return
+        }
+        synchronized(webProbeLock) {
+            val gen = webProbeGen.incrementAndGet()
+            val prev = webProbeJob
+            webProbeJob = scope.launch {
+                delay(delayMs.coerceAtLeast(1L))
+                if (webProbeGen.get() == gen && !stopping) {
+                    scheduleWebProbe()
+                }
+            }
+            prev?.cancel()
+        }
+    }
+
+    private fun recordWebContact() {
+        if (webPresence.onWebActivity(SystemClock.elapsedRealtime())) {
+            syncWebPresenceState()
+        }
+        scheduleWebProbe()
+    }
+
+    private fun requestImmediateWebProbe() {
+        if (stopping || _state.value.backgroundStandby || !signaling.isConnected()) return
+        if (webPresence.requestImmediateProbe(SystemClock.elapsedRealtime())) {
+            syncWebPresenceState()
+            scheduleWebProbe()
         }
     }
 
@@ -1351,10 +1476,101 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                     notificationAccessGranted = notifGranted,
                 )
             }
-            signaling.sendCommand(
-                "device.readiness",
-                act.toDeviceReadinessJson(wifi, notifGranted),
+        signaling.sendCommand(
+            "device.readiness",
+            act.toDeviceReadinessJson(wifi, notifGranted),
+        )
+        }
+    }
+
+    private fun cancelWebProbe() {
+        webProbeGen.incrementAndGet()
+        synchronized(webProbeLock) {
+            webProbeJob?.cancel()
+            webProbeJob = null
+        }
+    }
+
+    private fun syncWebPresenceState() {
+        val current = webPresence.state
+        val online = current == WebPresenceState.ONLINE
+        val checking = current == WebPresenceState.CHECKING
+        if (lastLoggedWebPresence != current) {
+            lastLoggedWebPresence = current
+            DiagnosticLogStore.info(
+                "SIG",
+                "web presence",
+                mapOf(
+                    "state" to current.name.lowercase(),
+                    "probeCapable" to webPresence.probeCapable,
+                ),
             )
+        }
+        _state.update { state ->
+            val nextStatus = when {
+                signalingTerminatedStatus != null -> state.signalingStatus
+                !signaling.isConnected() -> state.signalingStatus
+                current == WebPresenceState.ONLINE -> "车机在线 · 已连接信令"
+                current == WebPresenceState.CHECKING -> "正在确认车机状态…"
+                current == WebPresenceState.UNRESPONSIVE || current == WebPresenceState.OFFLINE ->
+                    if (webrtc.isDataPlaneActive()) state.signalingStatus else "已配对 · 车机离线"
+                else -> state.signalingStatus
+            }
+            state.copy(
+                webOnline = online,
+                webChecking = checking,
+                signalingStatus = nextStatus,
+            )
+        }
+    }
+
+    private fun scheduleWebProbe() {
+        if (stopping || !appInForeground || !signaling.isConnected() || _state.value.backgroundStandby) {
+            cancelWebProbe()
+            return
+        }
+        val poll = webPresence.poll(
+            nowMs = SystemClock.elapsedRealtime(),
+            lanActive = signaling.lanActive,
+        )
+        if (poll.stateChanged) {
+            syncWebPresenceState()
+        }
+        if (poll.probe && !stopping && signaling.isConnected()) {
+            signaling.sendCommand(
+                "device.probe",
+                JSONObject().put("action", "query"),
+            )
+        }
+        val delayMs = poll.delayMs ?: run {
+            cancelWebProbe()
+            return
+        }
+        synchronized(webProbeLock) {
+            val gen = webProbeGen.incrementAndGet()
+            val prev = webProbeJob
+            webProbeJob = scope.launch {
+                delay(delayMs.coerceAtLeast(1L))
+                if (webProbeGen.get() == gen && !stopping) {
+                    scheduleWebProbe()
+                }
+            }
+            prev?.cancel()
+        }
+    }
+
+    private fun recordWebContact() {
+        if (webPresence.onWebActivity(SystemClock.elapsedRealtime())) {
+            syncWebPresenceState()
+        }
+        scheduleWebProbe()
+    }
+
+    private fun requestImmediateWebProbe() {
+        if (stopping || _state.value.backgroundStandby || !signaling.isConnected()) return
+        if (webPresence.requestImmediateProbe(SystemClock.elapsedRealtime())) {
+            syncWebPresenceState()
+            scheduleWebProbe()
         }
     }
 
@@ -1363,16 +1579,32 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         peerId: String,
         webOnline: Boolean,
         pairing: JSONObject?,
+        webProbeCapable: Boolean,
     ) {
         if (stopping || activeRoomId != roomId) return
+        DiagnosticLogStore.info(
+            "SIG",
+            "session joined",
+            mapOf(
+                "roomId" to roomId,
+                "webOnline" to webOnline,
+                "webProbeCapable" to webProbeCapable,
+            ),
+        )
         _state.update {
             it.copy(
                 running = true,
                 paired = true,
                 roomId = roomId,
-                webOnline = webOnline,
             )
         }
+        webPresence.onSessionJoined(
+            webPresent = webOnline,
+            probeCapable = webProbeCapable,
+            nowMs = SystemClock.elapsedRealtime(),
+        )
+        syncWebPresenceState()
+        scheduleWebProbe()
         if (pairing != null) {
             applyPairingSnapshot(pairing)
         } else {
@@ -1389,6 +1621,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         DiagnosticLogStore.warn("PAIR", "unpaired reason=$reason by=$by")
         sessionGen.incrementAndGet()
         standbyGen.incrementAndGet()
+        cancelWebProbe()
+        webPresence.reset()
+        lastLoggedWebPresence = WebPresenceState.OFFLINE
         clearPendingCastRequest()
         signalingTerminatedStatus = "车机端已解除配对"
         pairingStore.clearPairing()
@@ -1412,6 +1647,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 browserLabel = "",
                 pairEpoch = 0,
                 webOnline = false,
+                webChecking = false,
                 casting = false,
                 castPaused = false,
                 backgroundStandby = false,
@@ -1433,8 +1669,13 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
             "Signaling disconnected: $reason (dataPlaneActive=${webrtc.isDataPlaneActive()}, path=${webrtc.getTransportPath()})",
         )
         DiagnosticLogStore.warn("SIG", "disconnected: $reason")
+        cancelWebProbe()
         clearPendingCastRequest()
         val terminated = signalingTerminatedStatus
+        if (terminated != null || !webrtc.isDataPlaneActive()) {
+            webPresence.reset()
+            lastLoggedWebPresence = WebPresenceState.OFFLINE
+        }
         val statusText = when {
             terminated != null -> terminated
             reason.contains("superseded", ignoreCase = true) || reason.contains("4002") ->
@@ -1453,7 +1694,8 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         _state.update {
             it.copy(
                 signalingStatus = statusText,
-                webOnline = if (terminated != null) false else it.webOnline,
+                webOnline = if (terminated != null || !webrtc.isDataPlaneActive()) false else it.webOnline,
+                webChecking = if (terminated != null || !webrtc.isDataPlaneActive()) false else it.webChecking,
             )
         }
     }
@@ -1498,18 +1740,22 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         }
     }
 
-    override fun onPeerOnline(role: String, name: String) {
-        Log.i(TAG, "Peer online: role=$role name=$name")
-        DiagnosticLogStore.info("SIG", "peer online role=$role name=$name")
+    override fun onPeerOnline(role: String, name: String, probeCapable: Boolean) {
+        Log.i(TAG, "Peer online: role=$role name=$name probeCapable=$probeCapable")
+        DiagnosticLogStore.info("SIG", "peer online role=$role name=$name probeCapable=$probeCapable")
         if (role == "web") {
+            webPresence.onPeerOnline(
+                probeCapable = probeCapable,
+                nowMs = SystemClock.elapsedRealtime(),
+            )
+            syncWebPresenceState()
+            scheduleWebProbe()
             scope.launch {
                 val act = privilege.probeActivation()
                 val wifi = networkGuard.refresh()
                 val notifGranted = CastNotificationListenerService.isNotificationAccessGranted(this@CastmanSessionService)
                 _state.update {
                     it.copy(
-                        webOnline = true,
-                        signalingStatus = "车机在线 · 已连接信令",
                         activation = act,
                         wifi = wifi,
                         notificationAccessGranted = notifGranted,
@@ -1529,7 +1775,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         DiagnosticLogStore.warn("SIG", "peer offline role=$role name=$name")
         if (role == "web") {
             clearPendingCastRequest()
-            _state.update { it.copy(webOnline = false) }
+            cancelWebProbe()
+            webPresence.onPeerOffline()
+            syncWebPresenceState()
             if (WebRtcSessionPolicy.shouldIgnoreSignalingPeerLeft(
                     hasPeerConnection = webrtc.hasPeerConnection(),
                     effectiveWebRtcState = webrtc.currentDisplayState(),
@@ -1562,6 +1810,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     override fun onSignalMessage(signalType: String, msg: JSONObject) {
+        recordWebContact()
         val negotiationId = msg.optString("negotiationId").ifEmpty { null }
         when (signalType) {
             "answer" -> webrtc.handleRemoteAnswer(msg.optString("sdp"), negotiationId, msg.opt("wireVersion"))
@@ -1575,6 +1824,8 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     override fun onCommandMessage(cmdType: String, payload: JSONObject?, negotiationId: String?) {
+        recordWebContact()
+        if (cmdType == "web.ready") return
         if (cmdType == "session.start_ack" && negotiationId != null && negotiationId == pendingStartId) {
             pendingStartId = null
             DiagnosticLogStore.info("SIG", "browser acknowledged start request")
@@ -1697,7 +1948,12 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     // --- WebRtcCastListener ---
 
     override fun onConnectionState(state: String) {
-        signaling.lanActive = state == "CONNECTED"
+        val lanNow = state == "CONNECTED"
+        val lanChanged = signaling.lanActive != lanNow
+        signaling.lanActive = lanNow
+        if (lanChanged) {
+            scheduleWebProbe()
+        }
         clearPendingCastRequest()
         val isCastingNow = webrtc.isDataPlaneActive() || state == "CONNECTED" || state == "CONNECTING"
         _state.update {

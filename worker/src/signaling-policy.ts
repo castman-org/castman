@@ -106,6 +106,63 @@ export function evaluatePhonePairingAccess(params: {
 }
 
 export const PENDING_CAST_TTL_MS = 120_000;
+export const SOCKET_IDLE_TIMEOUT_MS = 90_000;
+export const MIN_ALARM_DELAY_MS = 5_000;
+
+export interface SocketActivityMeta {
+  lastSeenAt?: number;
+  connectedAt?: number;
+}
+
+export function getSocketLastSeenAt(
+  att: SocketActivityMeta | null | undefined,
+  fallbackNow?: number,
+): number | null {
+  if (typeof att?.lastSeenAt === "number" && Number.isFinite(att.lastSeenAt)) {
+    return att.lastSeenAt;
+  }
+  if (
+    typeof att?.connectedAt === "number" &&
+    Number.isFinite(att.connectedAt)
+  ) {
+    return att.connectedAt;
+  }
+  return typeof fallbackNow === "number" && Number.isFinite(fallbackNow)
+    ? fallbackNow
+    : null;
+}
+
+export function isSocketIdleExpired(
+  att: SocketActivityMeta | null | undefined,
+  nowMs = Date.now(),
+  idleTimeoutMs = SOCKET_IDLE_TIMEOUT_MS,
+): boolean {
+  const lastSeenAt = getSocketLastSeenAt(att);
+  if (lastSeenAt === null) return false;
+  return nowMs - lastSeenAt >= idleTimeoutMs;
+}
+
+export function computeNextIdleAlarmAt(
+  metas: ReadonlyArray<SocketActivityMeta | null | undefined>,
+  nowMs = Date.now(),
+  idleTimeoutMs = SOCKET_IDLE_TIMEOUT_MS,
+  minDelayMs = MIN_ALARM_DELAY_MS,
+): number | null {
+  let earliestLastSeenAt: number | null = null;
+  for (const att of metas) {
+    const lastSeen = getSocketLastSeenAt(att);
+    if (lastSeen === null) continue;
+    if (earliestLastSeenAt === null || lastSeen < earliestLastSeenAt) {
+      earliestLastSeenAt = lastSeen;
+    }
+  }
+  if (earliestLastSeenAt === null) return null;
+  return Math.max(nowMs + minDelayMs, earliestLastSeenAt + idleTimeoutMs);
+}
+
+export function parseProbeCapableParam(raw: string | null): boolean {
+  return raw === "1" || raw === "true";
+}
 
 export function isPendingCastActive(
   expiresAt: number | null | undefined,
