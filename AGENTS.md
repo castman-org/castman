@@ -18,9 +18,10 @@ description: Repository rules for development, verification, releases, and task 
 
 # Version & Release Policy
 - **Independent Channels**: Web next release lives in `web/package.json` (synced with `package-lock.json`); Android lives in `android/version.properties` (`versionName`, `versionCode`) and `android/release-notes.txt`.
-- **Semver & Labels**: Use smallest semver bump (`PATCH`/`MINOR`/`MAJOR`); set `MINOR`/`MAJOR` on `main` via `node scripts/release-version.mjs set ...` before tagging. Show only `vX.Y.Z` in ordinary UI (hide or show `版本未知` if missing); keep build metadata in diagnostics only (distinguish `离线`/`未上报`/`未知`, never substitute latest APK).
-- **Tag-Driven Releases**: Pushes to `main` run CI only. Release only affected user-impacting changes (docs/tests/tooling wait) once CI passes by pushing `web-v<X.Y.Z>` (Web) or `castman-v<X.Y.Z>` (Android) from target `main` commit, then `git pull --rebase` for the auto-bump commit.
-- **Independent Verification**: Verify live Web commit/version and downloaded Android APK `versionName`, `versionCode`, SHA-256, and signing cert; report actual outcome and any unverified gaps.
+- **Semver & Labels**: Use smallest semver bump (`PATCH`/`MINOR`/`MAJOR`); set `MINOR`/`MAJOR` on `main` via `node scripts/release-version.mjs set ...` before tagging (an app `MAJOR` release never auto-bumps wire version). Show only `vX.Y.Z` in ordinary UI (hide or show `版本未知` if missing); keep build metadata in diagnostics only (distinguish `离线`/`未上报`/`未知`, never substitute latest APK).
+- **Release Decision**: Follow explicit user instructions; otherwise weigh benefit vs. regression risk and favor prompt releases for meaningful UX/performance/reliability/diagnostic improvements and serious bug fixes (docs/tests/tooling/internal refactors with no production impact wait).
+- **Tag-Driven Releases**: Pushes to `main` run CI only. Once CI passes, recheck live production versions and repo version files, then publish only affected channels by pushing `web-v<X.Y.Z>` (Web) or `castman-v<X.Y.Z>` (Android) from target `main` commit, then `git pull --rebase` for the auto-bump commit.
+- **Independent Verification**: Verify live Web commit/version and downloaded Android APK `versionName`, `versionCode`, SHA-256, and signing cert; report each verified release, any unverified gaps/failures, and why any release was deferred.
 
 # Protocol Compatibility & Diagnostics
 - Use optional fields + capability checks; advertise only working paths. Select and confirm highest shared version before media; default missing declaration to v1; reject invalid/conflicting/no-common negotiation and stop retries.
