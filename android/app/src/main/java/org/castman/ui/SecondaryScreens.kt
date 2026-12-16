@@ -1238,7 +1238,7 @@ internal fun SettingsHubScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "高级信令配置（已从首页收纳）",
+                        text = "高级信令配置",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
