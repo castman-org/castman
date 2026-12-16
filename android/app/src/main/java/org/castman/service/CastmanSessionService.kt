@@ -208,6 +208,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     private val slotVisibilityMap = ConcurrentHashMap<String, Boolean>()
 
     private var pendingStopJob: Job? = null
+    private var connectRoomJob: Job? = null
     @Volatile
     private var castRequestTimeoutJob: Job? = null
     private val webPresence = WebPresenceTracker()
@@ -487,17 +488,24 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                             lastError = null,
                         )
                     }
-                    if (!signaling.isConnected()) {
+                    val phoneId = pairingStore.getOrCreatePhoneId()
+                    if (connectRoomJob?.isActive == true ||
+                        signaling.isConnectingOrConnectedTo(serverUrl, roomId, passcode, phoneId, pairEpoch)
+                    ) {
+                        if (signaling.isConnected()) {
+                            publishReadiness()
+                            requestImmediateWebProbe()
+                        }
+                    } else {
+                        sessionGen.incrementAndGet()
                         clearPendingCastRequest()
                         signaling.connect(
                             baseUrl = serverUrl,
                             roomId = roomId,
                             passcode = passcode,
-                            phoneId = pairingStore.getOrCreatePhoneId(),
+                            phoneId = phoneId,
                             pairEpoch = pairEpoch,
                         )
-                    } else {
-                        publishReadiness()
                     }
                     return START_NOT_STICKY
                 }
@@ -606,18 +614,35 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         clearForegroundNotification()
         val pairedInfo = pairingStore.loadPairing() ?: return
         if (pairedInfo.roomId.isBlank() || pairedInfo.serverUrl.isBlank()) return
-        if (!signaling.isConnected() || activeRoomId != pairedInfo.roomId || activePairEpoch != pairedInfo.pairEpoch) {
-            connectStandbyRoom(
-                serverUrl = pairedInfo.serverUrl,
-                roomId = pairedInfo.roomId,
-                passcode = pairedInfo.passcode,
-                pairEpoch = pairedInfo.pairEpoch,
-                browserLabel = pairedInfo.browserLabel.ifBlank { "车机浏览器" },
-            )
-        } else {
-            publishReadiness()
-            requestImmediateWebProbe()
+        val sameRoom = _state.value.running &&
+            activeServerUrl == pairedInfo.serverUrl &&
+            activeRoomId == pairedInfo.roomId &&
+            activePasscode == pairedInfo.passcode &&
+            activePairEpoch == pairedInfo.pairEpoch
+        val phoneId = pairingStore.getOrCreatePhoneId()
+        if (sameRoom &&
+            (connectRoomJob?.isActive == true ||
+                signaling.isConnectingOrConnectedTo(
+                    pairedInfo.serverUrl,
+                    pairedInfo.roomId,
+                    pairedInfo.passcode,
+                    phoneId,
+                    pairedInfo.pairEpoch,
+                ))
+        ) {
+            if (signaling.isConnected()) {
+                publishReadiness()
+                requestImmediateWebProbe()
+            }
+            return
         }
+        connectStandbyRoom(
+            serverUrl = pairedInfo.serverUrl,
+            roomId = pairedInfo.roomId,
+            passcode = pairedInfo.passcode,
+            pairEpoch = pairedInfo.pairEpoch,
+            browserLabel = pairedInfo.browserLabel.ifBlank { "车机浏览器" },
+        )
     }
 
     private fun handleAppBackground() {
@@ -668,6 +693,8 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         if (appInForeground || standbyGen.get() != myGen || _state.value.casting ||
             webrtc.isDataPlaneActive() || _state.value.castRequestPending) return
         cancelCountdown()
+        connectRoomJob?.cancel()
+        connectRoomJob = null
         cancelWebProbe()
         webPresence.reset()
         lastLoggedWebPresence = WebPresenceState.OFFLINE
@@ -733,6 +760,8 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         browserLabel: String,
     ) {
         val gen = sessionGen.incrementAndGet()
+        connectRoomJob?.cancel()
+        connectRoomJob = null
         cancelWebProbe()
         webPresence.reset()
         lastLoggedWebPresence = WebPresenceState.OFFLINE
@@ -779,7 +808,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         requestTileRefresh()
 
         val phoneId = pairingStore.getOrCreatePhoneId()
-        scope.launch {
+        connectRoomJob = scope.launch {
             val act = privilege.probeActivation()
             val wifi = networkGuard.refresh()
             val notifGranted = CastNotificationListenerService.isNotificationAccessGranted(this@CastmanSessionService)
@@ -965,6 +994,8 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     private fun handleLocalUnpair() {
         val gen = sessionGen.incrementAndGet()
+        connectRoomJob?.cancel()
+        connectRoomJob = null
         cancelWebProbe()
         webPresence.reset()
         lastLoggedWebPresence = WebPresenceState.OFFLINE
@@ -1103,6 +1134,8 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     private fun stopAllInternal(notifyRemote: Boolean = true) {
         cancelCountdown()
+        connectRoomJob?.cancel()
+        connectRoomJob = null
         cancelWebProbe()
         webPresence.reset()
         lastLoggedWebPresence = WebPresenceState.OFFLINE
@@ -1527,6 +1560,8 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         DiagnosticLogStore.warn("PAIR", "unpaired reason=$reason by=$by")
         sessionGen.incrementAndGet()
         standbyGen.incrementAndGet()
+        connectRoomJob?.cancel()
+        connectRoomJob = null
         cancelWebProbe()
         webPresence.reset()
         lastLoggedWebPresence = WebPresenceState.OFFLINE

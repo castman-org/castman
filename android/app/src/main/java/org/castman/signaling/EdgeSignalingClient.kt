@@ -134,6 +134,23 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
     fun isConnected(): Boolean = connected
 
     @Synchronized
+    fun isConnectingOrConnectedTo(
+        baseUrl: String,
+        roomId: String,
+        passcode: String,
+        phoneId: String,
+        pairEpoch: Int,
+    ): Boolean {
+        return shouldReconnect &&
+            webSocket != null &&
+            serverBaseUrl == baseUrl.trimEnd('/') &&
+            currentRoomId == roomId.trim() &&
+            this.passcode == passcode.trim() &&
+            currentPhoneId == phoneId.trim() &&
+            currentPairEpoch == pairEpoch.coerceAtLeast(0)
+    }
+
+    @Synchronized
     fun refreshStandbySocket(): Boolean {
         if (!shouldReconnect || offline || lanActive || !connected) return false
         val old = webSocket
@@ -225,6 +242,9 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         phoneId: String = "",
         pairEpoch: Int = 0,
     ) {
+        if (isConnectingOrConnectedTo(baseUrl, roomId, passcode, phoneId, pairEpoch)) {
+            return
+        }
         disconnect()
         this.serverBaseUrl = baseUrl.trimEnd('/')
         this.currentRoomId = roomId.trim()
@@ -446,6 +466,7 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
     fun disconnect() {
         heartbeat?.cancel(false)
         pendingPing = null
+        val wasConnected = connected
         shouldReconnect = false
         connected = false
         reconnectAttempt = 0
@@ -455,7 +476,11 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         val oldWs = webSocket
         webSocket = null
         try {
-            oldWs?.close(1000, "phone_disconnect")
+            if (wasConnected) {
+                oldWs?.close(1000, "phone_disconnect")
+            } else {
+                oldWs?.cancel()
+            }
         } catch (_: Throwable) {
         }
     }
