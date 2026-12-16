@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   AUDIO_FLAG_SILENCE_RESUME,
@@ -286,4 +287,60 @@ test("protocol constants match frozen castman contract", () => {
   assert.equal(WS_CLOSE_CODE.IDLE_TIMEOUT, 4007);
   assert.equal(stageIdToSlotIndex("stage-2"), 2);
   assert.equal(slotIndexToStageId(1), "stage-1");
+});
+
+test("shared protocol matches cross-language protocol-contract.json", () => {
+  const contract = JSON.parse(
+    readFileSync(new URL("../protocol-contract.json", import.meta.url), "utf8"),
+  );
+  const fromHex = (hex: string) =>
+    Uint8Array.from({ length: hex.length / 2 }, (_, i) =>
+      parseInt(hex.slice(i * 2, i * 2 + 2), 16),
+    );
+  const toHex = (bytes: Uint8Array) =>
+    Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+
+  assert.equal(WIRE_VERSION, contract.wireVersion);
+  assert.deepEqual(STAGE_IDS, contract.stageIds);
+  assert.equal(HOME_SCREEN_TARGET, contract.homeScreenTarget);
+  assert.equal(DEFAULT_VIDEO_CHUNK_BYTES, contract.defaultVideoChunkBytes);
+  assert.equal(DATA_CHANNELS.CONTROL, contract.dataChannels.control);
+  assert.deepEqual(DATA_CHANNELS.VIDEO, contract.dataChannels.video);
+  assert.equal(DATA_CHANNELS.AUDIO, contract.dataChannels.audio);
+  assert.deepEqual(NC_CMD, contract.commands);
+
+  const nv = contract.frames.nv;
+  const nvPayload = fromHex(nv.payloadHex);
+  const nvChunks = encodeVideoChunks(nvPayload, {
+    slotIndex: nv.slotIndex,
+    frameSeq: nv.frameSeq,
+    ptsUs: nv.ptsUs,
+    flags: nv.flags,
+  });
+  assert.equal(nvChunks.length, 1);
+  assert.equal(toHex(nvChunks[0]), nv.expectedHex);
+  const parsedNv = parseVideoChunk(nvChunks[0]);
+  assert.ok(parsedNv);
+  assert.equal(parsedNv.version, contract.wireVersion);
+  assert.equal(parsedNv.slotIndex, nv.slotIndex);
+  assert.equal(parsedNv.frameSeq, nv.frameSeq);
+  assert.equal(parsedNv.ptsUs, nv.ptsUs);
+  assert.equal(parsedNv.flags, nv.flags);
+  assert.deepEqual(parsedNv.payload, nvPayload);
+
+  const na = contract.frames.na;
+  const naPayload = fromHex(na.payloadHex);
+  const naPacket = encodeAudioPacket(naPayload, {
+    audioSeq: na.audioSeq,
+    ptsUs: na.ptsUs,
+    flags: na.flags,
+  });
+  assert.equal(toHex(naPacket), na.expectedHex);
+  const parsedNa = parseAudioPacket(naPacket);
+  assert.ok(parsedNa);
+  assert.equal(parsedNa.version, contract.wireVersion);
+  assert.equal(parsedNa.audioSeq, na.audioSeq);
+  assert.equal(parsedNa.ptsUs, na.ptsUs);
+  assert.equal(parsedNa.flags, na.flags);
+  assert.deepEqual(parsedNa.payload, naPayload);
 });

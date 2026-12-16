@@ -1,0 +1,76 @@
+{
+  "wireVersion": 1,
+  "stageIds": ["stage-0", "stage-1", "stage-2"],
+  "homeScreenTarget": "@castman/home",
+  "dataChannels": {
+    "control": "nc.control",
+    "video": ["nc.video.0", "nc.video.1", "nc.video.2"],
+    "audio": "nc.audio"
+  },
+  "defaultVideoChunkBytes": 4096,
+  "capabilities": [
+    "lan_signal",
+    "notification_sync",
+    "video_h264",
+    "audio_opus",
+    "multi_display",
+    "touch_injection",
+    "diagnostic_health"
+  ],
+  "commands": {
+    "INPUT_POINTER": "input.pointer",
+    "INPUT_KEY": "input.key",
+    "INPUT_TEXT": "input.text",
+    "APPS_LIST_REQ": "apps.list.req",
+    "APPS_LIST_RES": "apps.list.res",
+    "APPS_ICON_REQ": "apps.icon.req",
+    "APPS_ICON_RES": "apps.icon.res",
+    "SLOT_VISIBILITY": "slot.visibility",
+    "LAN_SIGNAL": "session.lanSignal",
+    "SURFACE_OPEN": "surface.open",
+    "SURFACE_CLOSE": "surface.close",
+    "SURFACE_RELAUNCH": "surface.relaunch",
+    "SURFACE_LAYOUT": "surface.layout",
+    "SURFACE_FULLSCREEN": "surface.fullscreen",
+    "SURFACE_ORIENTATION": "surface.orientation",
+    "SURFACE_ORIENTATION_CHANGED": "surface.orientationChanged",
+    "NOTIFICATION_POST": "notification.post",
+    "NOTIFICATION_REMOVE": "notification.remove",
+    "NOTIFICATION_DISMISS": "notification.dismiss",
+    "NOTIFICATION_LIST_REQ": "notification.list.req",
+    "NOTIFICATION_LIST_RES": "notification.list.res",
+    "DEVICE_SCREEN_POWER": "device.screenPower",
+    "DEVICE_SCREEN_POWER_ACK": "device.screenPowerAck",
+    "STREAM_QUALITY": "stream.quality",
+    "STREAM_TELEMETRY": "stream.telemetry",
+    "AUDIO_OUTPUT": "audio.output",
+    "SESSION_TERMINATE": "session.terminate"
+  },
+  "frames": {
+    "nv": {
+      "slotIndex": 1,
+      "frameSeq": 51966,
+      "ptsUs": 20015998343868,
+      "flags": 3,
+      "payloadHex": "000000016588",
+      "expectedHex": "4e561301cafe00000001123456789abc000000016588"
+    },
+    "na": {
+      "audioSeq": 4660,
+      "ptsUs": 733295205870,
+      "flags": 1,
+      "payloadHex": "fc112233",
+      "expectedHex": "4e411101123400aabbccddeefc112233"
+    }
+  },
+  "negotiation": {
+    "highestCommonCases": [
+      { "local": [1], "remote": [1], "expected": 1 },
+      { "local": [3, 1, 2], "remote": [2, 1, 4], "expected": 2 },
+      { "local": [1], "remote": [], "expected": null },
+      { "local": [1], "remote": [0, 1], "expected": null },
+      { "local": [1], "remote": [1, 16], "expected": null },
+      { "local": [1], "remote": [2], "expected": null }
+    ]
+  }
+}
