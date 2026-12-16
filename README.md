@@ -72,7 +72,7 @@ castman/
 ├── legacy/     # 从旧版固定提交生成迁移版本
 ├── worker/     # Cloudflare Worker（Durable Objects 房间信令/配对 + Workers KV APK 托管 + SPA 静态资源托管）
 ├── web/        # 车机/PC 网页客户端（Vite + TypeScript + WebCodecs + AudioWorklet + WebRTC + WebUSB ADB + 下载与手册）
-├── scripts/    # CI/本地脚本（如 APK 分片原子上传至 Cloudflare Workers KV）
+├── scripts/    # CI/本地脚本（版本号校验与递增、Android KV 元数据发布与 APK 签名校验）
 └── android/    # Android 手机端工程（Jetpack Compose + 内置无线调试/ADB 提权 + DisplayHostDaemon 多虚拟屏 + CastmanSessionService + 热点守护）
 ```
 
@@ -161,12 +161,17 @@ cd android
 
 ## 三、GitHub Actions 自动部署与 APK 托管（CI/CD）
 
-[castman-org/castman](https://github.com/castman-org/castman) 的 main 推送与 PR 运行 `ci.yml`。为避免迁移期间误发旧渠道，生产工作流按以下顺序从 main 手动触发，每步通过后再继续。
+[castman-org/castman](https://github.com/castman-org/castman) 的 `main` 推送与 PR 仅运行 `ci.yml`，不会每次提交都发版。两端待发布版本号分别保存在仓库中，由推送对应的 Git Tag 自动触发发布：
 
-1. `deploy-web.yml` 部署投屏、配对和下载。确认 go.castman.org/api/health 返回 castman-app。
-2. `release-android.yml` 发布 org.castman，初始版本 1.0.0（1）。以后每次递增版本号与 versionCode。签名、包名和版本校验通过后才上传 KV，GitHub 标签使用 castman-v 前缀。
-3. `deploy-website.yml` 部署 www.castman.org 和 castman.org 跳转。先验证 APK 和信令都正常。
-4. `release-legacy.yml` 单独构建旧包名 com.niocast.cloud，基于 2b49eca 加入迁移提示，仅写入原 KV 和 niocast-edge。首次过渡包 1.0.55（155）。旧版用户可以稍后迁移。确认新版已激活并扫码投屏成功后再卸载旧版。原数据、授权和配对不会迁移。保留旧站和更新入口，停止服务需另行决定。
+- **Web / Worker 版本**：存放在 [`web/package.json`](web/package.json)（与 `package-lock.json` 同步），始终记录下一个待发布版本。
+- **Android 版本与更新说明**：存放在 `android/version.properties`（`versionName` 与 `versionCode`）和 `android/release-notes.txt`（可选填写；留空时自动汇总自上次发版以来的提交说明）。
+
+当某端改动经确认需要发版且 `main` 上的 `ci.yml` 通过后，按需触发对应发布流程（必要时先用 `node scripts/release-version.mjs set ...` 调整为 MINOR/MAJOR 版本）：
+
+1. **Web 发布（`deploy-web.yml`）**：在目标 `main` 提交上推送 `web-v<X.Y.Z>` 标签（如 `git tag web-v1.1.2 && git push origin web-v1.1.2`）。工作流会校验标签与 `web/package.json` 一致、构建并部署到 Cloudflare Workers（不生成 GitHub Release），发布成功后自动向 `main` 提交下一个补丁版本。
+2. **Android 发布（`release-android.yml`）**：在目标 `main` 提交上推送 `castman-v<X.Y.Z>` 标签（如 `git tag castman-v1.0.6 && git push origin castman-v1.0.6`）。工作流校验标签、构建并验证签名 APK、创建 GitHub Release 上传安装包，并将轻量元数据写入 Cloudflare KV（由 Worker 代理流式回源 GitHub Release 并通过 Cloudflare Edge Cache 提供断点续传与加速下载，不再把 20 MB APK 分片写入 KV），随后自动向 `main` 提交下一个补丁版本、`versionCode + 1` 并重置 `android/release-notes.txt`。
+3. `deploy-website.yml` 部署 `www.castman.org` 和 `castman.org` 跳转，按需手动触发；部署前会校验 APK 与信令健康状态。
+4. `release-legacy.yml` 单独构建旧包名 `com.niocast.cloud`，基于 `2b49eca` 加入迁移提示，仅写入原 KV 和 `niocast-edge`。首次过渡包 `1.0.55`（155）。旧版用户可以稍后迁移。确认新版已激活并扫码投屏成功后再卸载旧版。原数据、授权和配对不会迁移。保留旧站和更新入口，停止服务需另行决定。
 
 新旧 KV 的额度按账号共享。日志保留 7 天，APK 和日志不使用 R2。回滚网页用对应 Worker 的历史部署；Android 修复必须使用更高 versionCode，不能混用两个渠道的安装包。
 

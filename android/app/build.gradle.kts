@@ -52,8 +52,27 @@ val hasReleaseSigning = releaseStoreFile.exists() &&
 println("[Castman] Release signing config: ${if (hasReleaseSigning) "RELEASE (${releaseStoreFile.name})" else "DEBUG FALLBACK"}")
 
 val defaultServerUrl = resolveConfig("DEFAULT_SERVER_URL", "https://go.castman.org").trim().trimEnd('/')
-val appVersionCode = resolveConfig("APP_VERSION_CODE", "1").toIntOrNull() ?: 1
-val appVersionName = resolveConfig("APP_VERSION_NAME", "1.0.0").ifBlank { "1.0.0" }
+val versionPropsFile = rootProject.file("version.properties")
+val versionProps = Properties().apply {
+    if (versionPropsFile.exists()) {
+        versionPropsFile.inputStream().use { load(it) }
+    }
+}
+val repoVersionName = versionProps.getProperty("versionName")?.trim().orEmpty()
+val repoVersionCode = versionProps.getProperty("versionCode")?.trim().orEmpty()
+if (versionPropsFile.exists()) {
+    require(repoVersionName.matches(Regex("^[0-9]+\\.[0-9]+\\.[0-9]+$"))) {
+        "Invalid versionName '$repoVersionName' in android/version.properties"
+    }
+    require((repoVersionCode.toIntOrNull() ?: 0) > 0) {
+        "Invalid versionCode '$repoVersionCode' in android/version.properties"
+    }
+}
+val appVersionCode = resolveConfig("APP_VERSION_CODE", repoVersionCode.ifBlank { "1" }).toIntOrNull()
+    ?.takeIf { it > 0 }
+    ?: error("Invalid APP_VERSION_CODE")
+val appVersionName = resolveConfig("APP_VERSION_NAME", repoVersionName.ifBlank { "1.0.0" }).trim()
+    .ifBlank { error("Invalid APP_VERSION_NAME") }
 
 // Use the checked-out revision for local builds and the workflow revision in CI.
 val revision = providers.environmentVariable("GITHUB_SHA").orNull ?: runCatching {

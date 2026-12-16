@@ -1,6 +1,9 @@
 name: Deploy castman projection and download
 
 on:
+  push:
+    tags:
+      - "web-v*"
   workflow_dispatch:
     inputs:
       version_name:
@@ -9,7 +12,7 @@ on:
         default: ""
 
 permissions:
-  contents: read
+  contents: write
   deployments: write
 
 concurrency:
@@ -23,6 +26,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Verify Cloudflare credentials configured
         env:
@@ -35,6 +40,14 @@ jobs:
             exit 1
           fi
 
+      - name: Verify release commit is on origin/main
+        run: |
+          git fetch origin main --tags
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Commit $GITHUB_SHA is not an ancestor of origin/main."
+            exit 1
+          fi
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -44,24 +57,45 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Resolve and validate web version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version_name }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            META_JSON="$(node scripts/release-version.mjs verify-tag --channel web --tag "$REF_NAME" --json)"
+            WEB_VERSION="$(node -e 'console.log(JSON.parse(process.argv[1]).versionName)' "$META_JSON")"
+          else
+            node scripts/release-version.mjs check
+            if [ -n "$INPUT_VERSION" ]; then
+              WEB_VERSION="${INPUT_VERSION#v}"
+              node -e 'const { parseSemver } = await import("./scripts/release-version.mjs"); parseSemver(process.argv[1]);' "$WEB_VERSION"
+            else
+              WEB_VERSION="$(node scripts/release-version.mjs get --channel web)"
+            fi
+          fi
+
+          LIVE_VER="$(curl -fsS https://go.castman.org/version.json 2>/dev/null | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{const v=JSON.parse(d).version;if(typeof v==="string")console.log(v.trim())}catch{}})' || true)"
+          if [ -n "$LIVE_VER" ]; then
+            node scripts/release-version.mjs check-not-downgrade --current "$LIVE_VER" --target "$WEB_VERSION" --allow-equal
+          fi
+
+          echo "web_version=${WEB_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Resolved web version: v${WEB_VERSION}"
+
+      - name: Check website and legacy client
+        run: |
+          node --check website/index.js
+          node --check legacy/migration.js
+          node --test website/test.mjs
+
       - name: Typecheck
         run: npm run typecheck
 
       - name: Run unit tests
         run: npm test
-
-      - name: Resolve web version
-        id: meta
-        env:
-          INPUT_VERSION: ${{ inputs.version_name }}
-        run: |
-          if [ -n "$INPUT_VERSION" ]; then
-            WEB_VERSION="${INPUT_VERSION#v}"
-          else
-            WEB_VERSION="$(node -p "require('./web/package.json').version")"
-          fi
-          echo "web_version=${WEB_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "Resolved web version: v${WEB_VERSION}"
 
       - name: Build web frontend & Worker
         env:
@@ -73,3 +107,60 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx --workspace=worker wrangler deploy
+
+      - name: Ensure release tag exists on origin
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          WEB_VERSION: ${{ steps.meta.outputs.web_version }}
+        run: |
+          TAG="web-v${WEB_VERSION}"
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag "$TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/${TAG}"
+          fi
+
+      - name: Write deployment summary
+        env:
+          WEB_VERSION: ${{ steps.meta.outputs.web_version }}
+        run: |
+          {
+            echo "## Web & Worker Deployed"
+            echo ""
+            echo "- Version: \`v${WEB_VERSION}\`"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- Tag: \`web-v${WEB_VERSION}\`"
+            echo "- URL: https://go.castman.org/"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Bump web version to next patch on main
+        env:
+          WEB_VERSION: ${{ steps.meta.outputs.web_version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          for attempt in 1 2 3 4; do
+            git fetch origin main
+            git checkout -B release-bump origin/main
+            node scripts/release-version.mjs bump-next --channel web --released-version "$WEB_VERSION"
+
+            if [ -z "$(git status --porcelain -- web/package.json package-lock.json)" ]; then
+              echo "Web version on main already >= next patch; no bump commit needed."
+              exit 0
+            fi
+
+            NEXT_VER="$(node scripts/release-version.mjs get --channel web)"
+            git add web/package.json package-lock.json
+            git commit -m "chore(release): bump web to v${NEXT_VER}"
+            if git push origin HEAD:main; then
+              echo "Bumped web version on main to v${NEXT_VER}."
+              exit 0
+            fi
+            echo "Push conflict on attempt ${attempt}, retrying..."
+            sleep 2
+          done
+
+          echo "::error::Failed to push web version bump to main after 4 attempts."
+          exit 1

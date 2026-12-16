@@ -24,8 +24,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Check website and legacy client
+      - name: Check repo versions, website, and legacy client
         run: |
+          node scripts/release-version.mjs check
           node --check website/index.js
           node --check legacy/migration.js
           node --test website/test.mjs

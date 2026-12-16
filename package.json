@@ -12,7 +12,7 @@
     "build:web": "npm --workspace=web run build",
     "build:worker": "npm --workspace=worker run build",
     "build": "npm run build:web && npm run build:worker",
-    "test": "npm --workspace=shared test && npm --workspace=worker test && npm --workspace=web test",
+    "test": "node --test scripts/*.test.mjs && npm --workspace=shared test && npm --workspace=worker test && npm --workspace=web test",
     "typecheck": "npm --workspace=shared run typecheck && npm --workspace=worker run typecheck && npm --workspace=web run typecheck",
     "deploy": "npm run build:web && npm --workspace=worker run deploy"
   }

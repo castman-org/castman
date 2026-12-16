@@ -1,19 +1,23 @@
 name: Publish castman Android
+
 on:
+  push:
+    tags:
+      - "castman-v*"
   workflow_dispatch:
     inputs:
       version_name:
-        description: SemVer
-        default: "1.0.0"
-        required: true
+        description: "SemVer（留空则使用 android/version.properties）"
+        required: false
+        default: ""
       version_code:
-        description: Increasing Android versionCode
-        required: true
-        default: "1"
+        description: "递增的 Android versionCode（留空则使用 android/version.properties）"
+        required: false
+        default: ""
       release_notes:
-        description: 更新说明
-        default: "castman 首个独立版本。请重新激活并在 go.castman.org 扫码配对。"
-        required: true
+        description: "更新说明（留空则读取 android/release-notes.txt 或自动汇总提交记录）"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -24,28 +28,100 @@ concurrency:
 
 jobs:
   build-and-publish:
-    name: Build Signed APK & Upload to Cloudflare KV
+    name: Build Signed APK, Publish GitHub Release & Update KV
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Resolve version metadata
+      - name: Verify release commit is on origin/main
+        run: |
+          git fetch origin main --tags
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Commit $GITHUB_SHA is not an ancestor of origin/main."
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Resolve version metadata and release notes
         id: meta
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
           INPUT_VERSION: ${{ inputs.version_name }}
           INPUT_CODE: ${{ inputs.version_code }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
         run: |
-          [[ "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          [[ "$INPUT_CODE" =~ ^[1-9][0-9]*$ ]]
-          echo "version_name=$INPUT_VERSION" >> "$GITHUB_OUTPUT"
-          echo "version_code=$INPUT_CODE" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = "push" ]; then
+            META_JSON="$(node scripts/release-version.mjs verify-tag --channel android --tag "$REF_NAME" --json)"
+            VERSION_NAME="$(node -e 'console.log(JSON.parse(process.argv[1]).versionName)' "$META_JSON")"
+            VERSION_CODE="$(node -e 'console.log(JSON.parse(process.argv[1]).versionCode)' "$META_JSON")"
+            NOTES_HASH="$(node -e 'console.log(JSON.parse(process.argv[1]).releaseNotesHash)' "$META_JSON")"
+            NOTES="$(node scripts/release-version.mjs resolve-android-notes --current-tag "$REF_NAME")"
+          else
+            node scripts/release-version.mjs check
+            REPO_JSON="$(node scripts/release-version.mjs get --channel android --json)"
+            REPO_VER="$(node -e 'console.log(JSON.parse(process.argv[1]).versionName)' "$REPO_JSON")"
+            REPO_CODE="$(node -e 'console.log(JSON.parse(process.argv[1]).versionCode)' "$REPO_JSON")"
+            NOTES_HASH="$(node -e 'console.log(JSON.parse(process.argv[1]).releaseNotesHash)' "$REPO_JSON")"
+
+            VERSION_NAME="${INPUT_VERSION#v}"
+            [ -z "$VERSION_NAME" ] && VERSION_NAME="$REPO_VER"
+            VERSION_CODE="${INPUT_CODE:-$REPO_CODE}"
+
+            [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
+
+            if [ -n "$INPUT_NOTES" ]; then
+              NOTES="$INPUT_NOTES"
+            else
+              NOTES="$(node scripts/release-version.mjs resolve-android-notes --current-tag "castman-v${VERSION_NAME}")"
+            fi
+          fi
+
+          LIVE_META="$(curl -fsS 'https://download.castman.org/api/app/latest?fresh=1' 2>/dev/null || true)"
+          if [ -n "$LIVE_META" ]; then
+            LIVE_CODE="$(node -e 'const m=JSON.parse(process.argv[1]); if(m.available && Number.isInteger(m.versionCode)) console.log(m.versionCode)' "$LIVE_META" 2>/dev/null || true)"
+            LIVE_NAME="$(node -e 'const m=JSON.parse(process.argv[1]); if(m.available && typeof m.versionName==="string") console.log(m.versionName)' "$LIVE_META" 2>/dev/null || true)"
+            if [ -n "$LIVE_CODE" ]; then
+              if [ "$VERSION_CODE" -lt "$LIVE_CODE" ]; then
+                echo "::error::versionCode ${VERSION_CODE} is lower than live production ${LIVE_CODE} (${LIVE_NAME})."
+                exit 1
+              fi
+              if [ "$VERSION_CODE" -eq "$LIVE_CODE" ] && [ -n "$LIVE_NAME" ] && [ "$VERSION_NAME" != "$LIVE_NAME" ]; then
+                echo "::error::versionCode ${VERSION_CODE} already exists in production as v${LIVE_NAME} (cannot reuse for v${VERSION_NAME})."
+                exit 1
+              fi
+            fi
+          fi
+
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "release_notes_hash=${NOTES_HASH}" >> "$GITHUB_OUTPUT"
+          EOF_MARKER="__CASTMAN_NOTES_${GITHUB_RUN_ID}__"
+          {
+            echo "release_notes<<${EOF_MARKER}"
+            printf '%s\n' "$NOTES"
+            echo "${EOF_MARKER}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Resolved Android version: v${VERSION_NAME} (${VERSION_CODE})"
 
       - name: Setup JDK 21
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
+
       - name: Ensure matching APK verification tools
         run: |
           if [[ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
@@ -95,10 +171,12 @@ jobs:
           cp android/app/build/outputs/apk/release/app-release.apk "dist-apk/${APK_NAME}"
           bash scripts/check-release.sh "dist-apk/${APK_NAME}" org.castman "${{ steps.meta.outputs.version_code }}" "$VERSION_NAME"
           SHA256="$(sha256sum "dist-apk/${APK_NAME}" | awk '{print $1}')"
+          SIZE="$(stat -c%s "dist-apk/${APK_NAME}")"
           echo "${SHA256}  ${APK_NAME}" > "dist-apk/${APK_NAME}.sha256"
           echo "apk_path=dist-apk/${APK_NAME}" >> "$GITHUB_OUTPUT"
           echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
           echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+          echo "size=${SIZE}" >> "$GITHUB_OUTPUT"
           ls -lh "dist-apk/${APK_NAME}"
 
       - name: Upload APK workflow artifact
@@ -110,24 +188,55 @@ jobs:
             ${{ steps.pkg.outputs.apk_path }}.sha256
           retention-days: 30
 
-      - name: Setup Node.js for Cloudflare KV upload
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          RELEASE_NOTES: ${{ steps.meta.outputs.release_notes }}
+          APK_PATH: ${{ steps.pkg.outputs.apk_path }}
+          SHA256: ${{ steps.pkg.outputs.sha256 }}
+        run: |
+          TAG="castman-v${VERSION_NAME}"
+          BODY="$(printf '%s\n\n- SHA-256: `%s`\n- Cloudflare 加速下载：https://download.castman.org/download/castman-latest.apk\n' "$RELEASE_NOTES" "$SHA256")"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_PATH" "${APK_PATH}.sha256" --clobber
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" "$APK_PATH" "${APK_PATH}.sha256" --title "castman v${VERSION_NAME}" --notes "$BODY"
+          fi
 
-      - name: Install workspace dependencies
-        run: npm ci
+      - name: Verify GitHub Release asset URL
+        id: asset
+        env:
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          APK_NAME: ${{ steps.pkg.outputs.apk_name }}
+          EXPECTED_SIZE: ${{ steps.pkg.outputs.size }}
+        run: |
+          TAG="castman-v${VERSION_NAME}"
+          UPSTREAM_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}/${APK_NAME}"
+          for attempt in 1 2 3 4 5 6; do
+            HEADERS="$(curl -fsSI -L "$UPSTREAM_URL" 2>/dev/null || true)"
+            ACTUAL_LEN="$(printf '%s\n' "$HEADERS" | tr -d '\r' | awk 'tolower($1)=="content-length:"{v=$2} END{print v}')"
+            if [ "$ACTUAL_LEN" = "$EXPECTED_SIZE" ]; then
+              echo "Verified GitHub Release asset: ${UPSTREAM_URL} (${ACTUAL_LEN} bytes)"
+              echo "upstream_url=${UPSTREAM_URL}" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Waiting for GitHub Release asset propagation (attempt ${attempt}/6, got length='${ACTUAL_LEN}')..."
+            sleep 2
+          done
+          echo "::error::Failed to verify GitHub Release asset URL ${UPSTREAM_URL} with size ${EXPECTED_SIZE}"
+          exit 1
 
-      - name: Publish APK to Cloudflare Workers KV
+      - name: Publish APK metadata to Cloudflare Workers KV
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           VERSION_NAME: ${{ steps.meta.outputs.version_name }}
           VERSION_CODE: ${{ steps.meta.outputs.version_code }}
-          RELEASE_NOTES: ${{ inputs.release_notes }}
+          RELEASE_NOTES: ${{ steps.meta.outputs.release_notes }}
           APK_PATH: ${{ steps.pkg.outputs.apk_path }}
           APK_NAME: ${{ steps.pkg.outputs.apk_name }}
+          UPSTREAM_URL: ${{ steps.asset.outputs.upstream_url }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
             echo "::error::Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID in GitHub Repository Secrets."
@@ -138,24 +247,48 @@ jobs:
             --file-name "$APK_NAME" \
             --version-name "$VERSION_NAME" \
             --version-code "$VERSION_CODE" \
+            --upstream-url "$UPSTREAM_URL" \
             --abi "arm64-v8a / armeabi-v7a" \
             --notes "$RELEASE_NOTES"
 
-      - name: Create or update GitHub Release
+      - name: Bump android version to next patch on main
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION_NAME: ${{ steps.meta.outputs.version_name }}
-          RELEASE_NOTES: ${{ inputs.release_notes }}
-          APK_PATH: ${{ steps.pkg.outputs.apk_path }}
-          SHA256: ${{ steps.pkg.outputs.sha256 }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          NOTES_HASH: ${{ steps.meta.outputs.release_notes_hash }}
         run: |
-          TAG="castman-v${VERSION_NAME}"
-          BODY="$(printf '%s\n\n- SHA-256: `%s`\n- Cloudflare 直链下载：访问部署后的网页端点击「下载 Android App」\n' "$RELEASE_NOTES" "$SHA256")"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_PATH" "${APK_PATH}.sha256" --clobber
-          else
-            gh release create "$TAG" --target "$GITHUB_SHA" "$APK_PATH" "${APK_PATH}.sha256" --title "castman v${VERSION_NAME}" --notes "$BODY"
-          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          for attempt in 1 2 3 4; do
+            git fetch origin main
+            git checkout -B release-bump origin/main
+            node scripts/release-version.mjs bump-next \
+              --channel android \
+              --released-version "$VERSION_NAME" \
+              --released-code "$VERSION_CODE" \
+              --released-notes-hash "$NOTES_HASH"
+
+            if [ -z "$(git status --porcelain -- android/version.properties android/release-notes.txt)" ]; then
+              echo "Android version on main already bumped; no commit needed."
+              exit 0
+            fi
+
+            NEXT_JSON="$(node scripts/release-version.mjs get --channel android --json)"
+            NEXT_VER="$(node -e 'console.log(JSON.parse(process.argv[1]).versionName)' "$NEXT_JSON")"
+            NEXT_CODE="$(node -e 'console.log(JSON.parse(process.argv[1]).versionCode)' "$NEXT_JSON")"
+            git add android/version.properties android/release-notes.txt
+            git commit -m "chore(release): bump android to v${NEXT_VER} (${NEXT_CODE})"
+            if git push origin HEAD:main; then
+              echo "Bumped android version on main to v${NEXT_VER} (${NEXT_CODE})."
+              exit 0
+            fi
+            echo "Push conflict on attempt ${attempt}, retrying..."
+            sleep 2
+          done
+
+          echo "::error::Failed to push android version bump to main after 4 attempts."
+          exit 1
 
       - name: Clean up temporary keystore
         if: always()

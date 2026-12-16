@@ -27,14 +27,7 @@ function runGit(args: string): string {
 function resolveWebVersion(): string {
   const explicit = process.env.WEB_VERSION?.trim().replace(/^v/i, "");
   if (explicit) return explicit;
-
-  const pkgVersion = readPackageVersion();
-  const runNumber = process.env.GITHUB_RUN_NUMBER?.trim();
-  if (runNumber && /^\d+$/.test(runNumber)) {
-    const [major = "1", minor = "0"] = pkgVersion.split(".");
-    return `${major}.${minor}.${runNumber}`;
-  }
-  return pkgVersion;
+  return readPackageVersion();
 }
 
 function resolveBuildInfo(mode: string) {

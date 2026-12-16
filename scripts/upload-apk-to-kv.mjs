@@ -1,15 +1,11 @@
 #!/usr/bin/env node
 /**
- * Splits a built Android APK into <= 20 MiB chunks and atomically publishes it
- * to Cloudflare Workers KV (`APK_RELEASES`) with content-addressed chunk keys.
+ * Publishes Android APK metadata (`apk:latest`) to Cloudflare Workers KV (`APK_RELEASES`).
  *
- * Usage:
- *   node scripts/upload-apk-to-kv.mjs \
- *     --apk android/app/build/outputs/apk/release/app-release.apk \
- *     --version-name 1.0.0 \
- *     --version-code 1 \
- *     --abi "arm64-v8a / armeabi-v7a" \
- *     --notes "Release notes"
+ * When `--upstream-url` is provided (default in CI), only the lightweight JSON manifest
+ * referencing the GitHub Release APK asset is stored in KV and any legacy `apk:blob:*`
+ * chunks from earlier releases are cleaned up. Without `--upstream-url`, falls back to
+ * chunked binary upload into KV.
  */
 
 import crypto from "node:crypto";
@@ -20,6 +16,8 @@ import { spawnSync } from "node:child_process";
 
 const APK_LATEST_KEY = "apk:latest";
 const DEFAULT_CHUNK_MB = 20; // 20 MiB (safely below KV 25 MiB limit; keeps <=20 MiB APKs single-chunk)
+const GITHUB_RELEASE_APK_RE =
+  /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/releases\/download\/[^?#]+\.apk$/;
 
 function parseArgs(argv) {
   const out = {};
@@ -61,17 +59,42 @@ function readPreviousManifest() {
   if (res.status !== 0 || !res.stdout) return null;
   try {
     const parsed = JSON.parse(res.stdout.trim());
-    if (
-      parsed &&
-      typeof parsed.chunkPrefix === "string" &&
-      typeof parsed.chunkCount === "number"
-    ) {
+    if (parsed && typeof parsed === "object") {
       return parsed;
     }
   } catch {
     // ignore invalid previous manifest
   }
   return null;
+}
+
+function cleanupLegacyChunks(prevManifest) {
+  if (
+    !prevManifest ||
+    typeof prevManifest.chunkPrefix !== "string" ||
+    !prevManifest.chunkPrefix ||
+    typeof prevManifest.chunkCount !== "number" ||
+    prevManifest.chunkCount < 1
+  ) {
+    return;
+  }
+  console.log(
+    `Cleaning up ${prevManifest.chunkCount} superseded chunk(s) (${prevManifest.chunkPrefix}*)...`,
+  );
+  for (let i = 0; i < prevManifest.chunkCount; i++) {
+    runWrangler(
+      [
+        "kv",
+        "key",
+        "delete",
+        `${prevManifest.chunkPrefix}${i}`,
+        "--binding",
+        "APK_RELEASES",
+        "--remote",
+      ],
+      { allowFailure: true, capture: true },
+    );
+  }
 }
 
 function main() {
@@ -92,6 +115,15 @@ function main() {
   const minVersionCode = Number.parseInt(args["min-version-code"] || "0", 10) || 0;
   const abi = (args.abi || "arm64-v8a / armeabi-v7a").trim();
   const releaseNotes = (args.notes || "").trim();
+  const upstreamUrl = (args["upstream-url"] || "").trim();
+  if (
+    upstreamUrl &&
+    (!GITHUB_RELEASE_APK_RE.test(upstreamUrl) || upstreamUrl.includes(".."))
+  ) {
+    console.error(`Error: invalid --upstream-url "${upstreamUrl}"`);
+    process.exit(1);
+  }
+
   const chunkSize =
     (Number.parseInt(args["chunk-mb"] || String(DEFAULT_CHUNK_MB), 10) ||
       DEFAULT_CHUNK_MB) *
@@ -128,64 +160,93 @@ function main() {
       pos += n;
     }
     const sha256 = hash.digest("hex");
-    const chunkCount = Math.ceil(totalSize / chunkSize);
-    const chunkPrefix = `apk:blob:${sha256.slice(0, 16)}:`;
-
-    console.log(
-      `Publishing ${fileName} (v${versionName} / code ${versionCode}, ${(totalSize / 1024 / 1024).toFixed(2)} MB, ${chunkCount} chunk(s), sha256=${sha256.slice(0, 12)}...)`,
-    );
 
     const prevManifest = readPreviousManifest();
     if (prevManifest && prevManifest.versionCode >= versionCode) {
-      if (prevManifest.versionCode === versionCode && prevManifest.sha256 === sha256) return;
-      throw new Error("Published versionCode must increase");
-    }
-
-    // 1. Write and upload all binary chunks FIRST (atomic cutover)
-    for (let idx = 0; idx < chunkCount; idx++) {
-      const offset = idx * chunkSize;
-      const len = Math.min(chunkSize, totalSize - offset);
-      const chunkFile = path.join(tmpDir, `chunk-${idx}.bin`);
-      const chunkBuf = Buffer.allocUnsafe(len);
-      let readTotal = 0;
-      while (readTotal < len) {
-        const n = fs.readSync(fd, chunkBuf, readTotal, len - readTotal, offset + readTotal);
-        if (n <= 0) throw new Error(`Unexpected EOF at offset ${offset + readTotal}`);
-        readTotal += n;
+      if (
+        prevManifest.versionCode === versionCode &&
+        prevManifest.sha256 === sha256 &&
+        (!upstreamUrl || prevManifest.upstreamUrl === upstreamUrl)
+      ) {
+        console.log("Manifest already matches published release; skipping KV update.");
+        return;
       }
-      fs.writeFileSync(chunkFile, chunkBuf);
-
-      const kvKey = `${chunkPrefix}${idx}`;
-      console.log(`Uploading chunk ${idx + 1}/${chunkCount}: ${kvKey} (${(len / 1024 / 1024).toFixed(2)} MB)`);
-      runWrangler([
-        "kv",
-        "key",
-        "put",
-        kvKey,
-        "--path",
-        chunkFile,
-        "--binding",
-        "APK_RELEASES",
-        "--remote",
-      ]);
-      fs.rmSync(chunkFile, { force: true });
+      if (prevManifest.versionCode > versionCode || prevManifest.sha256 !== sha256) {
+        throw new Error("Published versionCode must increase");
+      }
     }
 
-    // 2. Atomically switch apk:latest manifest to the newly uploaded chunks
-    const manifest = {
-      versionName,
-      versionCode,
-      ...(minVersionCode > 0 ? { minVersionCode } : {}),
-      fileName,
-      abi,
-      size: totalSize,
-      sha256,
-      chunkSize,
-      chunkCount,
-      chunkPrefix,
-      releaseNotes,
-      updatedAt: new Date().toISOString(),
-    };
+    let manifest;
+    if (upstreamUrl) {
+      console.log(
+        `Publishing ${fileName} (v${versionName} / code ${versionCode}, ${(totalSize / 1024 / 1024).toFixed(2)} MB, upstream=${upstreamUrl}, sha256=${sha256.slice(0, 12)}...)`,
+      );
+      manifest = {
+        versionName,
+        versionCode,
+        ...(minVersionCode > 0 ? { minVersionCode } : {}),
+        fileName,
+        abi,
+        size: totalSize,
+        sha256,
+        upstreamUrl,
+        releaseNotes,
+        updatedAt: new Date().toISOString(),
+      };
+    } else {
+      const chunkCount = Math.ceil(totalSize / chunkSize);
+      const chunkPrefix = `apk:blob:${sha256.slice(0, 16)}:`;
+      console.log(
+        `Publishing ${fileName} (v${versionName} / code ${versionCode}, ${(totalSize / 1024 / 1024).toFixed(2)} MB, ${chunkCount} chunk(s), sha256=${sha256.slice(0, 12)}...)`,
+      );
+
+      // 1. Write and upload all binary chunks FIRST (atomic cutover)
+      for (let idx = 0; idx < chunkCount; idx++) {
+        const offset = idx * chunkSize;
+        const len = Math.min(chunkSize, totalSize - offset);
+        const chunkFile = path.join(tmpDir, `chunk-${idx}.bin`);
+        const chunkBuf = Buffer.allocUnsafe(len);
+        let readTotal = 0;
+        while (readTotal < len) {
+          const n = fs.readSync(fd, chunkBuf, readTotal, len - readTotal, offset + readTotal);
+          if (n <= 0) throw new Error(`Unexpected EOF at offset ${offset + readTotal}`);
+          readTotal += n;
+        }
+        fs.writeFileSync(chunkFile, chunkBuf);
+
+        const kvKey = `${chunkPrefix}${idx}`;
+        console.log(`Uploading chunk ${idx + 1}/${chunkCount}: ${kvKey} (${(len / 1024 / 1024).toFixed(2)} MB)`);
+        runWrangler([
+          "kv",
+          "key",
+          "put",
+          kvKey,
+          "--path",
+          chunkFile,
+          "--binding",
+          "APK_RELEASES",
+          "--remote",
+        ]);
+        fs.rmSync(chunkFile, { force: true });
+      }
+
+      manifest = {
+        versionName,
+        versionCode,
+        ...(minVersionCode > 0 ? { minVersionCode } : {}),
+        fileName,
+        abi,
+        size: totalSize,
+        sha256,
+        chunkSize,
+        chunkCount,
+        chunkPrefix,
+        releaseNotes,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+
+    // 2. Atomically switch apk:latest manifest
     const manifestFile = path.join(tmpDir, "manifest.json");
     fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2));
     console.log(`Updating manifest key: ${APK_LATEST_KEY}`);
@@ -202,27 +263,14 @@ function main() {
     ]);
 
     // 3. Clean up superseded chunks from the previous version
-    if (prevManifest && prevManifest.chunkPrefix !== chunkPrefix) {
-      console.log(
-        `Cleaning up ${prevManifest.chunkCount} superseded chunk(s) (${prevManifest.chunkPrefix}*)...`,
-      );
-      for (let i = 0; i < prevManifest.chunkCount; i++) {
-        runWrangler(
-          [
-            "kv",
-            "key",
-            "delete",
-            `${prevManifest.chunkPrefix}${i}`,
-            "--binding",
-            "APK_RELEASES",
-            "--remote",
-          ],
-          { allowFailure: true, capture: true },
-        );
-      }
+    if (
+      prevManifest &&
+      (!manifest.chunkPrefix || prevManifest.chunkPrefix !== manifest.chunkPrefix)
+    ) {
+      cleanupLegacyChunks(prevManifest);
     }
 
-    console.log("Done! APK is live on Cloudflare Workers KV.");
+    console.log("Done! APK metadata is live on Cloudflare Workers KV.");
   } finally {
     fs.closeSync(fd);
     fs.rmSync(tmpDir, { recursive: true, force: true });
