@@ -979,9 +979,6 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         pairingStore.clearPairing()
         stopping = true
         standbyGen.incrementAndGet()
-        cancelWebProbe()
-        webPresence.reset()
-        lastLoggedWebPresence = WebPresenceState.OFFLINE
         activeRoomId = ""
         activePairEpoch = 0
         manualCastPaused = false
@@ -1329,10 +1326,10 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                     notificationAccessGranted = notifGranted,
                 )
             }
-        signaling.sendCommand(
-            "device.readiness",
-            act.toDeviceReadinessJson(wifi, notifGranted),
-        )
+            signaling.sendCommand(
+                "device.readiness",
+                act.toDeviceReadinessJson(wifi, notifGranted),
+            )
         }
     }
 
@@ -1476,101 +1473,10 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                     notificationAccessGranted = notifGranted,
                 )
             }
-        signaling.sendCommand(
-            "device.readiness",
-            act.toDeviceReadinessJson(wifi, notifGranted),
-        )
-        }
-    }
-
-    private fun cancelWebProbe() {
-        webProbeGen.incrementAndGet()
-        synchronized(webProbeLock) {
-            webProbeJob?.cancel()
-            webProbeJob = null
-        }
-    }
-
-    private fun syncWebPresenceState() {
-        val current = webPresence.state
-        val online = current == WebPresenceState.ONLINE
-        val checking = current == WebPresenceState.CHECKING
-        if (lastLoggedWebPresence != current) {
-            lastLoggedWebPresence = current
-            DiagnosticLogStore.info(
-                "SIG",
-                "web presence",
-                mapOf(
-                    "state" to current.name.lowercase(),
-                    "probeCapable" to webPresence.probeCapable,
-                ),
-            )
-        }
-        _state.update { state ->
-            val nextStatus = when {
-                signalingTerminatedStatus != null -> state.signalingStatus
-                !signaling.isConnected() -> state.signalingStatus
-                current == WebPresenceState.ONLINE -> "车机在线 · 已连接信令"
-                current == WebPresenceState.CHECKING -> "正在确认车机状态…"
-                current == WebPresenceState.UNRESPONSIVE || current == WebPresenceState.OFFLINE ->
-                    if (webrtc.isDataPlaneActive()) state.signalingStatus else "已配对 · 车机离线"
-                else -> state.signalingStatus
-            }
-            state.copy(
-                webOnline = online,
-                webChecking = checking,
-                signalingStatus = nextStatus,
-            )
-        }
-    }
-
-    private fun scheduleWebProbe() {
-        if (stopping || !appInForeground || !signaling.isConnected() || _state.value.backgroundStandby) {
-            cancelWebProbe()
-            return
-        }
-        val poll = webPresence.poll(
-            nowMs = SystemClock.elapsedRealtime(),
-            lanActive = signaling.lanActive,
-        )
-        if (poll.stateChanged) {
-            syncWebPresenceState()
-        }
-        if (poll.probe && !stopping && signaling.isConnected()) {
             signaling.sendCommand(
-                "device.probe",
-                JSONObject().put("action", "query"),
+                "device.readiness",
+                act.toDeviceReadinessJson(wifi, notifGranted),
             )
-        }
-        val delayMs = poll.delayMs ?: run {
-            cancelWebProbe()
-            return
-        }
-        synchronized(webProbeLock) {
-            val gen = webProbeGen.incrementAndGet()
-            val prev = webProbeJob
-            webProbeJob = scope.launch {
-                delay(delayMs.coerceAtLeast(1L))
-                if (webProbeGen.get() == gen && !stopping) {
-                    scheduleWebProbe()
-                }
-            }
-            prev?.cancel()
-        }
-    }
-
-    private fun recordWebContact() {
-        if (webPresence.onWebActivity(SystemClock.elapsedRealtime())) {
-            syncWebPresenceState()
-        }
-        scheduleWebProbe()
-    }
-
-    private fun requestImmediateWebProbe() {
-        if (stopping || _state.value.backgroundStandby || !signaling.isConnected()) return
-        if (webPresence.requestImmediateProbe(SystemClock.elapsedRealtime())) {
-            syncWebPresenceState()
-            scheduleWebProbe()
         }
     }
 
