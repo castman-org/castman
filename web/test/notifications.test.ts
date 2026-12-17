@@ -114,11 +114,21 @@ test("countNotificationsByPackage aggregates active notifications per trimmed pa
 });
 
 test("web main and styles wire per-item dismissal, synced clear-all, and app icon badges", () => {
+  const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   const mainTs = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
   const mainCss = readFileSync(
     new URL("../src/styles/main.css", import.meta.url),
     "utf8",
   );
+
+  assert.equal(indexHtml.includes('id="btn-notif-center"'), false);
+  assert.match(
+    indexHtml,
+    /id="btn-dock-notif"[\s\S]*?class="notif-count-badge"[\s\S]*?id="notif-unread-badge"[\s\S]*?<\/button>/,
+  );
+  assert.doesNotMatch(mainTs, /btn-notif-center|btnNotifCenter|has-badge/);
+  assert.doesNotMatch(mainCss, /\.sb-action-btn\.has-badge::after/);
+  assert.match(mainCss, /\.notif-count-badge\b/);
 
   assert.match(mainTs, /dismissPhoneNotification/);
   assert.match(mainTs, /clearAllPhoneNotifications/);

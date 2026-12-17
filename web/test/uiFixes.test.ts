@@ -359,6 +359,7 @@ test("castman branding and media controls match the web app and manifest", () =>
     'id="btn-open-rename"',
     'id="apk-status-desc"',
     'class="apk-qr-caption"',
+    'id="btn-notif-center"',
   ]) {
     assert.equal(indexHtml.includes(removedToken), false, `Removed UI token still in web/index.html: ${removedToken}`);
   }

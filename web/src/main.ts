@@ -126,7 +126,6 @@ const browserLabelText = $<HTMLElement>("browser-label-text");
 const btnImmersive = $<HTMLButtonElement>("btn-immersive");
 const btnTheme = $<HTMLButtonElement>("btn-theme");
 const immersiveExitZone = $<HTMLElement>("immersive-exit-zone");
-const btnNotifCenter = $<HTMLButtonElement>("btn-notif-center");
 const notifUnreadBadge = $<HTMLElement>("notif-unread-badge");
 const btnControlCenter = $<HTMLButtonElement>("btn-control-center");
 
@@ -1961,7 +1960,6 @@ function enterCastView(): void {
   syncScreenPowerUI();
   btnAudioRoute.style.display = "flex";
   updateAudioRouteUI();
-  btnNotifCenter.style.display = "inline-flex";
   btnControlCenter.style.display = "inline-flex";
   metricsBadge.style.display = "inline-flex";
   metricsBadge.textContent = "--";
@@ -1997,7 +1995,6 @@ function exitCastView(): void {
   hideDockScreenPopover();
   btnScreenToggle.style.display = "none";
   syncScreenPowerUI();
-  btnNotifCenter.style.display = "none";
   btnControlCenter.style.display = "none";
   btnStopCast.style.display = "none";
   btnImmersive.style.display = "none";
@@ -2228,9 +2225,13 @@ function syncAppNotificationBadges(): void {
 }
 
 function updateNotificationBadgesAndViews(): void {
-  notifUnreadBadge.style.display = unreadNotifCount > 0 ? "inline-flex" : "none";
-  notifUnreadBadge.textContent = formatNotificationBadgeCount(unreadNotifCount) || "0";
-  btnDockNotif.classList.toggle("has-badge", unreadNotifCount > 0);
+  const unreadLabel = formatNotificationBadgeCount(unreadNotifCount);
+  notifUnreadBadge.style.display = unreadLabel ? "inline-flex" : "none";
+  notifUnreadBadge.textContent = unreadLabel || "0";
+  btnDockNotif.setAttribute(
+    "aria-label",
+    unreadLabel ? `通知中心（${Math.floor(unreadNotifCount)} 条未读通知）` : "通知中心",
+  );
   updateLauncherNotifStrip();
   renderNotificationCenterList();
   syncAppNotificationBadges();
@@ -3963,7 +3964,6 @@ function bindUI(): void {
   // Topbar & Dock Control Center / Notification Center
   btnControlCenter.addEventListener("click", openControlCenter);
   btnDockControl.addEventListener("click", openControlCenter);
-  btnNotifCenter.addEventListener("click", openNotificationCenter);
   btnDockNotif.addEventListener("click", openNotificationCenter);
   btnLauncherNotifAll.addEventListener("click", (e) => {
     e.stopPropagation();
