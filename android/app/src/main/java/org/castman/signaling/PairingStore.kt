@@ -2,6 +2,8 @@ package org.castman.signaling
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.json.JSONObject
+import java.util.Locale
 import java.util.UUID
 
 data class PairedCarInfo(
@@ -25,6 +27,62 @@ class PairingStore(context: Context) {
             prefs.edit().putInt("background_minutes", value).apply()
         }
 
+    var carBluetoothKeepAlive: Boolean
+        get() = prefs.getBoolean(KEY_CAR_BT_KEEP_ALIVE, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_CAR_BT_KEEP_ALIVE, value).apply()
+        }
+
+    var carBluetoothDeviceAddresses: Set<String>
+        get() = prefs.getStringSet(KEY_CAR_BT_DEVICE_ADDRESSES, emptySet())
+            ?.map { it.trim().uppercase(Locale.US) }
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+            ?: emptySet()
+        set(value) {
+            val normalized = value.map { it.trim().uppercase(Locale.US) }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            prefs.edit().putStringSet(KEY_CAR_BT_DEVICE_ADDRESSES, normalized).apply()
+        }
+
+    fun getCarBluetoothDeviceNames(): Map<String, String> {
+        val raw = prefs.getString(KEY_CAR_BT_DEVICE_NAMES, null)?.trim().orEmpty()
+        if (raw.isEmpty()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val normalizedKey = key.trim().uppercase(Locale.US)
+                    val label = obj.optString(key).trim()
+                    if (normalizedKey.isNotEmpty() && label.isNotEmpty()) {
+                        put(normalizedKey, label)
+                    }
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    fun setCarBluetoothDevices(devices: Map<String, String>) {
+        val normalized = linkedMapOf<String, String>()
+        val json = JSONObject()
+        for ((addr, name) in devices) {
+            val key = addr.trim().uppercase(Locale.US)
+            if (key.isEmpty()) continue
+            val cleanName = name.trim()
+            normalized[key] = cleanName
+            if (cleanName.isNotEmpty()) {
+                json.put(key, cleanName)
+            }
+        }
+        prefs.edit()
+            .putStringSet(KEY_CAR_BT_DEVICE_ADDRESSES, normalized.keys.toSet())
+            .putString(KEY_CAR_BT_DEVICE_NAMES, json.toString())
+            .apply()
+    }
+
     companion object {
         val timeoutOptions = listOf(0, 1, 5, 10, 30)
         private const val PREFS_NAME = "castman_prefs"
@@ -38,6 +96,9 @@ class PairingStore(context: Context) {
         private const val KEY_BROWSER_ID = "browser_id"
         private const val KEY_BROWSER_LABEL = "browser_label"
         private const val KEY_PHONE_ID = "phone_id"
+        private const val KEY_CAR_BT_KEEP_ALIVE = "car_bt_keep_alive"
+        private const val KEY_CAR_BT_DEVICE_ADDRESSES = "car_bt_device_addresses"
+        private const val KEY_CAR_BT_DEVICE_NAMES = "car_bt_device_names"
 
         fun openPrefs(context: Context): SharedPreferences {
             val appCtx = context.applicationContext

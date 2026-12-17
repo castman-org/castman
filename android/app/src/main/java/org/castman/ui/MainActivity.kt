@@ -1,5 +1,6 @@
 package org.castman.ui
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -79,6 +80,7 @@ import org.castman.network.HotspotWifiSnapshot
 import org.castman.privilege.ActivationMethod
 import org.castman.privilege.ActivationSnapshot
 import org.castman.privilege.PrivilegeManager
+import org.castman.service.CarBluetoothMonitor
 import org.castman.service.CastNotificationListenerService
 import org.castman.service.CastServiceState
 import org.castman.service.CastStartRequestPolicy
@@ -180,6 +182,10 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
     var notifGranted by remember {
         mutableStateOf(CastNotificationListenerService.isNotificationAccessGranted(context))
     }
+    var btPermissionGranted by remember {
+        mutableStateOf(CarBluetoothMonitor.hasBluetoothPermission(context))
+    }
+    var carBtKeepAliveEnabled by remember { mutableStateOf(pairingStore.carBluetoothKeepAlive) }
     var statusTip by remember { mutableStateOf("") }
     var wirelessTip by remember { mutableStateOf("") }
     var wirelessBusy by remember { mutableStateOf(false) }
@@ -263,6 +269,15 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
                 statusTip = ""
             }
             refreshAllState()
+        }
+    }
+
+    val btPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        btPermissionGranted = granted || CarBluetoothMonitor.hasBluetoothPermission(context)
+        if (btPermissionGranted) {
+            startServiceAction(CastmanSessionService.ACTION_REFRESH_CAR_BLUETOOTH)
         }
     }
 
@@ -446,6 +461,8 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
                         activation = probed
                         localWifi = wifi
                         notifGranted = CastNotificationListenerService.isNotificationAccessGranted(context)
+                        btPermissionGranted = CarBluetoothMonitor.hasBluetoothPermission(context)
+                        carBtKeepAliveEnabled = pairingStore.carBluetoothKeepAlive
                         persistedPairing = pairingStore.loadPairing()
                         runSilentResumeRecoveryIfNeeded(probed)
                     }
@@ -587,6 +604,15 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
                     activation = activeActivation,
                     wifi = activeWifi,
                     notificationAccessGranted = notifGranted || serviceState.notificationAccessGranted,
+                    showCarBluetoothPermissionPrompt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        carBtKeepAliveEnabled &&
+                        !btPermissionGranted &&
+                        (serviceState.paired || persistedPairing != null),
+                    onRequestCarBluetoothPermission = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            btPermLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                        }
+                    },
                     updateState = updateState,
                     wirelessBusy = wirelessBusy || pairingState.busy,
                     wirelessTip = pairingState.message.ifBlank { wirelessTip },
@@ -657,6 +683,7 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
                     serverUrl = serverUrl,
                     passcode = passcode,
                     paired = persistedPairing != null || serviceState.paired,
+                    serviceState = serviceState,
                     updateState = updateState,
                     onOpenDiagnostics = { navigateTo(NavRoute.Diagnostics) },
                     onOpenActivationGuide = { navigateTo(NavRoute.ActivationGuide) },
@@ -813,6 +840,8 @@ private fun HomeCockpitScreen(
     activation: ActivationSnapshot?,
     wifi: HotspotWifiSnapshot,
     notificationAccessGranted: Boolean,
+    showCarBluetoothPermissionPrompt: Boolean,
+    onRequestCarBluetoothPermission: () -> Unit,
     updateState: UpdateState,
     wirelessBusy: Boolean,
     wirelessTip: String,
@@ -864,6 +893,39 @@ private fun HomeCockpitScreen(
             onOpenActivationGuide = onOpenActivationGuide,
             onOpenNotificationAccess = onOpenNotificationAccess,
         )
+
+        if (showCarBluetoothPermissionPrompt) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onRequestCarBluetoothPermission),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "授予「附近设备」权限，连接车载蓝牙时自动上线并保持在线",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "去授权 ›",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
 
         Surface(
             modifier = Modifier.fillMaxWidth(),
@@ -1184,6 +1246,50 @@ private fun HomeCockpitScreen(
                                     color = semantic.dangerText,
                                     modifier = Modifier.padding(horizontal = 4.dp),
                                 )
+                            }
+                        }
+
+                        if (serviceState.carBluetoothKeepAliveActive) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(semantic.onlineDot),
+                                        )
+                                        val btName = serviceState.carBluetoothDeviceName.ifBlank { "车载蓝牙" }
+                                        Text(
+                                            text = "车载蓝牙：已连接（$btName）",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "始终在线",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = semantic.onlineText,
+                                    )
+                                }
                             }
                         }
 

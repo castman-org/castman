@@ -6,10 +6,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import org.castman.service.BluetoothDeviceSnapshot
+import org.castman.service.CarBluetoothMonitor
+import org.castman.service.CarBluetoothPolicy
 import org.castman.signaling.PairingStore
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -1130,23 +1134,234 @@ private fun openPairingNotifications(context: android.content.Context) {
 }
 
 @Composable
-private fun BackgroundSettings() {
+private fun BackgroundSettings(serviceState: CastServiceState) {
     val context = LocalContext.current
+    val semantic = LocalCastmanPhoneColors.current
     val store = remember(context) { PairingStore(context) }
     var minutes by remember { mutableIntStateOf(store.backgroundMinutes) }
     var choosing by remember { mutableStateOf(false) }
+
+    var carBtKeepAlive by remember { mutableStateOf(store.carBluetoothKeepAlive) }
+    var selectedAddresses by remember { mutableStateOf(store.carBluetoothDeviceAddresses) }
+    var selectedNames by remember { mutableStateOf(store.getCarBluetoothDeviceNames()) }
+    var btPermGranted by remember { mutableStateOf(CarBluetoothMonitor.hasBluetoothPermission(context)) }
+    var pickingCarDevice by remember { mutableStateOf(false) }
+    var bondedDevices by remember { mutableStateOf<List<BluetoothDeviceSnapshot>>(emptyList()) }
+    val batteryExempt = remember(carBtKeepAlive, serviceState.carBluetoothKeepAliveActive) {
+        runCatching {
+            context.getSystemService(PowerManager::class.java)
+                ?.isIgnoringBatteryOptimizations(context.packageName) == true
+        }.getOrDefault(true)
+    }
+
+    val btPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        btPermGranted = granted || CarBluetoothMonitor.hasBluetoothPermission(context)
+        if (btPermGranted) {
+            runCatching {
+                context.startService(
+                    Intent(context, CastmanSessionService::class.java).apply {
+                        action = CastmanSessionService.ACTION_REFRESH_CAR_BLUETOOTH
+                    },
+                )
+            }
+        }
+    }
+
+    fun requestBtPermissionOrOpenSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            btPermLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+    }
+
     fun label(value: Int) = if (value == 0) "立即离线" else "${value} 分钟后"
+
+    val carBtSubtitle = when {
+        !carBtKeepAlive -> "已关闭（仅按后台离线倒计时休眠）"
+        !btPermGranted -> "需要「附近设备」权限以识别车载蓝牙"
+        serviceState.carBluetoothKeepAliveActive -> {
+            val name = serviceState.carBluetoothDeviceName.ifBlank { "车载蓝牙" }
+            "已连接「$name」· 保持在线"
+        }
+        serviceState.carBluetoothConnected -> {
+            val name = serviceState.carBluetoothDeviceName.ifBlank { "车载蓝牙" }
+            "已连接「$name」"
+        }
+        selectedAddresses.isNotEmpty() -> {
+            val count = selectedAddresses.size
+            val firstName = selectedAddresses.firstNotNullOfOrNull { selectedNames[it] }
+            if (count == 1 && !firstName.isNullOrBlank()) {
+                "等待「$firstName」连接后自动上线"
+            } else {
+                "已指定 $count 个蓝牙设备，连接后自动上线"
+            }
+        }
+        else -> "自动识别车载蓝牙，连接后自动上线"
+    }
+
     Surface(
-        onClick = { choosing = true },
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
-        Column(Modifier.fillMaxWidth().padding(16.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { choosing = true }
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text("后台离线", style = MaterialTheme.typography.titleMedium)
                 Text("${label(minutes)} ›", color = MaterialTheme.colorScheme.primary)
             }
-            TextButton(onClick = { openPairingNotifications(context) }) {
+
+            HorizontalDivider(color = semantic.outlineHairline)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "车载蓝牙保持在线",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = carBtSubtitle,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = if (serviceState.carBluetoothKeepAliveActive) {
+                            semantic.successText
+                        } else if (carBtKeepAlive && !btPermGranted) {
+                            semantic.dangerText
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+                Switch(
+                    checked = carBtKeepAlive,
+                    onCheckedChange = { enabled ->
+                        carBtKeepAlive = enabled
+                        store.carBluetoothKeepAlive = enabled
+                        if (enabled && !btPermGranted) {
+                            requestBtPermissionOrOpenSettings()
+                        } else {
+                            runCatching {
+                                context.startService(
+                                    Intent(context, CastmanSessionService::class.java).apply {
+                                        action = CastmanSessionService.ACTION_REFRESH_CAR_BLUETOOTH
+                                    },
+                                )
+                            }
+                        }
+                    },
+                )
+            }
+
+            if (carBtKeepAlive && !btPermGranted) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "授予权限后即可后台检测车载蓝牙连接",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { requestBtPermissionOrOpenSettings() }) {
+                        Text("去授权 ›")
+                    }
+                }
+            } else if (carBtKeepAlive) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            bondedDevices = CarBluetoothMonitor.listBondedDevices(
+                                context = context,
+                                connectedAddresses = CastmanSessionService.connectedBluetoothAddresses(),
+                            )
+                            pickingCarDevice = true
+                        }
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "车载蓝牙设备",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    val devLabel = if (selectedAddresses.isEmpty()) {
+                        "自动识别 ›"
+                    } else {
+                        "已选 ${selectedAddresses.size} 个 ›"
+                    }
+                    Text(
+                        text = devLabel,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                if (!batteryExempt) {
+                    Text(
+                        text = "开启省电策略「无限制」，支持 App 未打开时自动上线 ›",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                runCatching {
+                                    val intent = Intent(
+                                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    ).apply {
+                                        data = Uri.parse("package:${context.packageName}")
+                                    }
+                                    context.startActivity(intent)
+                                }.onFailure {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                data = Uri.parse("package:${context.packageName}")
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            .padding(vertical = 2.dp),
+                    )
+                }
+            }
+
+            HorizontalDivider(color = semantic.outlineHairline)
+
+            TextButton(
+                onClick = { openPairingNotifications(context) },
+                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+            ) {
                 Text("无线调试 · 浮动通知设置 ›")
             }
         }
@@ -1157,7 +1372,7 @@ private fun BackgroundSettings() {
             title = { Text("后台离线时间") },
             text = {
                 Column {
-                    Text("投屏期间保持在线，返回前台取消倒计时。")
+                    Text("投屏期间或已连接车载蓝牙时保持在线，返回前台取消倒计时。")
                     PairingStore.timeoutOptions.forEach { value ->
                         TextButton(modifier = Modifier.fillMaxWidth(), onClick = {
                             store.backgroundMinutes = value
@@ -1172,6 +1387,116 @@ private fun BackgroundSettings() {
             confirmButton = { TextButton(onClick = { choosing = false }) { Text("取消") } },
         )
     }
+    if (pickingCarDevice) {
+        var draftSelected by remember(selectedAddresses) {
+            mutableStateOf(selectedAddresses)
+        }
+        AlertDialog(
+            onDismissRequest = { pickingCarDevice = false },
+            title = { Text("选择车载蓝牙设备") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "默认自动识别车载蓝牙；也可手动指定 1 个或多个车机蓝牙（如车机名未含车标关键词）。",
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    TextButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { draftSelected = emptySet() },
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = if (draftSelected.isEmpty()) "✓ 自动识别车载蓝牙（默认）" else "自动识别车载蓝牙（默认）",
+                                fontWeight = if (draftSelected.isEmpty()) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        }
+                    }
+                    if (bondedDevices.isEmpty()) {
+                        Text(
+                            text = "暂无已配对蓝牙设备，请先在系统蓝牙中连接车机。",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                    } else {
+                        bondedDevices.forEach { dev ->
+                            val addr = CarBluetoothPolicy.normalizeAddress(dev.address)
+                            val checked = addr in draftSelected
+                            val isAutoCar = CarBluetoothPolicy.matchDevice(
+                                device = dev,
+                                selectedAddresses = emptySet(),
+                                uiModeCar = false,
+                            ) != null
+                            val tags = buildList {
+                                if (dev.connected) add("已连接")
+                                if (isAutoCar) add("车载音频")
+                            }.joinToString(" · ")
+                            val title = dev.name.ifBlank { addr }
+                            val display = if (tags.isNotEmpty()) "$title（$tags）" else title
+                            TextButton(
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    draftSelected = if (checked) {
+                                        draftSelected - addr
+                                    } else {
+                                        draftSelected + addr
+                                    }
+                                },
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = if (checked) "✓ $display" else display,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val nameMap = bondedDevices
+                            .filter { CarBluetoothPolicy.normalizeAddress(it.address) in draftSelected }
+                            .associate { CarBluetoothPolicy.normalizeAddress(it.address) to it.name.ifBlank { it.address } }
+                        store.setCarBluetoothDevices(nameMap)
+                        selectedAddresses = store.carBluetoothDeviceAddresses
+                        selectedNames = store.getCarBluetoothDeviceNames()
+                        pickingCarDevice = false
+                        runCatching {
+                            context.startService(
+                                Intent(context, CastmanSessionService::class.java).apply {
+                                    action = CastmanSessionService.ACTION_REFRESH_CAR_BLUETOOTH
+                                },
+                            )
+                        }
+                    },
+                ) {
+                    Text("确定")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pickingCarDevice = false }) { Text("取消") }
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1180,6 +1505,7 @@ internal fun SettingsHubScreen(
     serverUrl: String,
     passcode: String,
     paired: Boolean,
+    serviceState: CastServiceState,
     updateState: UpdateState,
     onOpenDiagnostics: () -> Unit,
     onOpenActivationGuide: () -> Unit,
@@ -1216,7 +1542,7 @@ internal fun SettingsHubScreen(
             subtitle = "无线调试配对、手动端口兜底、品牌设置",
             onClick = onOpenActivationGuide,
         )
-        BackgroundSettings()
+        BackgroundSettings(serviceState = serviceState)
         SettingsNavRow(
             title = "版本信息与更新",
             subtitle = versionSubtitle,
@@ -1480,6 +1806,19 @@ internal fun DiagnosticsScreen(
                     }
                 }
                 DiagnosticKvRow("信令连接", serviceState.signalingStatus)
+                val carBtDiagText = when {
+                    !CarBluetoothMonitor.hasBluetoothPermission(context) -> "未授权附近设备权限"
+                    serviceState.carBluetoothKeepAliveActive -> {
+                        val name = serviceState.carBluetoothDeviceName.ifBlank { "车载蓝牙" }
+                        "已连接（$name）· 保持在线"
+                    }
+                    serviceState.carBluetoothConnected -> {
+                        val name = serviceState.carBluetoothDeviceName.ifBlank { "车载蓝牙" }
+                        "已连接（$name · 未开启保活）"
+                    }
+                    else -> "未连接"
+                }
+                DiagnosticKvRow("车载蓝牙", carBtDiagText)
                 DiagnosticKvRow("WebRTC 路径", pathLabel)
                 val lastTouch = serviceState.liveMetrics.touchAccepted.takeIf {
                     serviceState.casting && serviceState.webrtcState == "CONNECTED"
@@ -1686,6 +2025,8 @@ internal fun DiagnosticsScreen(
                         "vpnActive" to wifi.vpnActive,
                         "vpnBlocksWifiBind" to wifi.vpnBlocksWifiBind,
                         "wifiLinks" to linksText,
+                        "carBluetoothConnected" to serviceState.carBluetoothConnected,
+                        "carBluetoothKeepAliveActive" to serviceState.carBluetoothKeepAliveActive,
                     )
                     val res = withContext(Dispatchers.IO) {
                         DiagnosticLogStore.uploadToCloudflare(

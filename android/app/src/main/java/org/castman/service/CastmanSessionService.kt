@@ -13,6 +13,7 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Binder
 import android.os.Build
@@ -106,6 +107,9 @@ data class CastServiceState(
     val liveMetrics: CastLiveMetrics = CastLiveMetrics(),
     val networkMismatch: NetworkMismatchDiagnosis? = null,
     val lastError: String? = null,
+    val carBluetoothConnected: Boolean = false,
+    val carBluetoothDeviceName: String = "",
+    val carBluetoothKeepAliveActive: Boolean = false,
 )
 
 /**
@@ -134,16 +138,26 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         const val ACTION_STOP = "org.castman.ACTION_STOP"
         const val ACTION_TOGGLE_AUDIO_ROUTE = "org.castman.ACTION_TOGGLE_AUDIO_ROUTE"
         const val ACTION_SET_AUDIO_ROUTE = "org.castman.ACTION_SET_AUDIO_ROUTE"
+        const val ACTION_CAR_BLUETOOTH_CONNECTED = "org.castman.ACTION_CAR_BLUETOOTH_CONNECTED"
+        const val ACTION_REFRESH_CAR_BLUETOOTH = "org.castman.ACTION_REFRESH_CAR_BLUETOOTH"
         const val EXTRA_SERVER_URL = "server_url"
         const val EXTRA_ROOM_ID = "room_id"
         const val EXTRA_PASSCODE = "passcode"
         const val EXTRA_PAIR_EPOCH = "pair_epoch"
         const val EXTRA_BROWSER_LABEL = "browser_label"
         const val EXTRA_AUDIO_TO_CAR = "audio_to_car"
+        const val EXTRA_STARTED_AS_FOREGROUND = "started_as_foreground"
+        const val EXTRA_BT_ADDRESS = "bt_address"
+        const val EXTRA_BT_NAME = "bt_name"
+        const val EXTRA_BT_DEVICE_CLASS = "bt_device_class"
+        const val EXTRA_BT_MAJOR_CLASS = "bt_major_class"
         private const val CHANNEL_ID = "castman_session"
         private const val LIVE_CHANNEL_ID = "castman_session_live"
         private const val NOTIF_ID = 1001
+        private const val WAKEUP_NOTIF_ID = 1002
         private const val CAST_REQUEST_TIMEOUT_MS = 12_000L
+        private const val STANDBY_STATUS_TEXT = "后台休眠（零网络开销）"
+        private const val CAR_BT_OFFLINE_URI_STRING = "castman://offline/car-bt"
 
         private val _state = MutableStateFlow(CastServiceState())
         val state: StateFlow<CastServiceState> = _state
@@ -163,6 +177,82 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
 
         fun reconnectOrProbeSignaling() {
             activeInstance?.requestReconnectOrProbeSignaling()
+        }
+
+        fun handleExternalBluetoothBroadcast(intent: Intent): Boolean {
+            val instance = activeInstance ?: return false
+            return instance.handleExternalBluetoothBroadcastInternal(intent)
+        }
+
+        fun connectedBluetoothAddresses(): Set<String> {
+            return activeInstance?.carBluetoothMonitor?.currentConnectedAddresses().orEmpty()
+        }
+
+        fun postCarBluetoothWakeupNotification(
+            context: Context,
+            deviceName: String,
+            onlineIntent: Intent,
+        ) {
+            runCatching {
+                val mgr = context.getSystemService(NotificationManager::class.java) ?: return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    mgr.createNotificationChannel(
+                        NotificationChannel(
+                            LIVE_CHANNEL_ID,
+                            "castman 实时投屏状态",
+                            NotificationManager.IMPORTANCE_DEFAULT,
+                        ).apply {
+                            description = "投屏中或暂停时常驻通知与灵动岛实时展示"
+                            setSound(null, null)
+                            enableVibration(false)
+                            setShowBadge(false)
+                            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                        },
+                    )
+                }
+                val openAppIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+                val contentPi = if (openAppIntent != null) {
+                    PendingIntent.getActivity(
+                        context,
+                        2010,
+                        openAppIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                } else {
+                    null
+                }
+                val onlinePi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    PendingIntent.getForegroundService(
+                        context,
+                        2011,
+                        onlineIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                } else {
+                    PendingIntent.getService(
+                        context,
+                        2011,
+                        onlineIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                }
+                val label = deviceName.trim().ifBlank { "车载蓝牙" }
+                val body = "已连接「$label」，点击立即上线（在设置中开启省电策略「无限制」可自动上线）"
+                val notif = NotificationCompat.Builder(context, LIVE_CHANNEL_ID)
+                    .setContentTitle("castman · 检测到车载蓝牙")
+                    .setContentText(body)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                    .setSmallIcon(R.drawable.ic_stat_castman)
+                    .setAutoCancel(true)
+                    .setOnlyAlertOnce(true)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .apply {
+                        if (contentPi != null) setContentIntent(contentPi)
+                    }
+                    .addAction(android.R.drawable.ic_media_play, "立即上线", onlinePi)
+                    .build()
+                mgr.notify(WAKEUP_NOTIF_ID, notif)
+            }
         }
 
         internal fun decideScreenReceiverAction(
@@ -190,6 +280,13 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     private lateinit var networkGuard: HotspotNetworkGuard
     private lateinit var signaling: EdgeSignalingClient
     private lateinit var webrtc: WebRtcCastManager
+    private lateinit var carBluetoothMonitor: CarBluetoothMonitor
+
+    @Volatile
+    private var carBluetoothState: CarBluetoothState = CarBluetoothState()
+
+    @Volatile
+    private var carBluetoothStandbySuppressed: Boolean = false
 
     @Volatile
     private var daemonSocket: Socket? = null
@@ -362,6 +459,11 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         registerThermalListener()
         registerScreenStateReceiver()
         CastNotificationListenerService.addObserver(notificationObserver)
+        carBluetoothMonitor = CarBluetoothMonitor(this, pairingStore) { btState ->
+            handleCarBluetoothStateChanged(btState)
+        }
+        carBluetoothMonitor.start()
+        carBluetoothState = carBluetoothMonitor.currentState()
 
         val pairedInfo = pairingStore.loadPairing()
         _state.update {
@@ -374,6 +476,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 activation = privilege.probeActivation(),
                 wifi = networkGuard.refresh(),
                 thermalStatus = thermalStatus,
+                carBluetoothConnected = carBluetoothState.connected,
+                carBluetoothDeviceName = carBluetoothState.deviceName,
+                carBluetoothKeepAliveActive = isCarBluetoothKeepAliveActive(),
             )
         }
 
@@ -424,7 +529,19 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         DiagnosticLogStore.info("APP", "service command", mapOf("action" to intent?.action))
-        when (intent?.action) {
+        if (intent == null) {
+            carBluetoothMonitor.refresh()
+            if (!stopping && isCarBluetoothKeepAliveActive()) {
+                ensureOnlineForCarBluetooth()
+                return START_STICKY
+            }
+            if (!_state.value.casting && !webrtc.isDataPlaneActive()) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            return START_STICKY
+        }
+        when (intent.action) {
             ACTION_STOP -> {
                 if (!stopping) {
                     stopping = true
@@ -455,9 +572,15 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 toggleManualPauseCast()
             }
             ACTION_OFFLINE_NOW -> {
-                val timer = countdown
-                if (timer != null && intent.data == offlineUri(timer) && canGoOffline(timer)) {
-                    enterBackgroundStandby(timer.generation)
+                if (intent.data?.toString() == CAR_BT_OFFLINE_URI_STRING) {
+                    carBluetoothStandbySuppressed = true
+                    _state.update { it.copy(carBluetoothKeepAliveActive = false) }
+                    enterBackgroundStandby(standbyGen.incrementAndGet())
+                } else {
+                    val timer = countdown
+                    if (timer != null && intent.data == offlineUri(timer) && canGoOffline(timer)) {
+                        enterBackgroundStandby(timer.generation)
+                    }
                 }
             }
             ACTION_REPOST_CAST_NOTIFICATION -> {
@@ -465,9 +588,46 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                     startForegroundSafe()
                 } else if (countdown != null) {
                     countdown?.let { updateCountdown(it) }
+                } else if (!stopping && !appInForeground && isCarBluetoothKeepAliveActive()) {
+                    runCatching { startForegroundSafe(carBluetoothOnline = true) }
                 } else if (!_state.value.castRequestPending) {
                     clearForegroundNotification()
                 }
+            }
+            ACTION_CAR_BLUETOOTH_CONNECTED -> {
+                cancelCarBluetoothWakeupNotification()
+                val startedAsFg = intent.getBooleanExtra(EXTRA_STARTED_AS_FOREGROUND, false)
+                if (startedAsFg) {
+                    runCatching { startForegroundSafe(carBluetoothOnline = true) }
+                }
+                val btAddress = intent.getStringExtra(EXTRA_BT_ADDRESS).orEmpty()
+                if (btAddress.isNotBlank()) {
+                    carBluetoothMonitor.seedConnectedDevice(
+                        BluetoothDeviceSnapshot(
+                            address = btAddress,
+                            name = intent.getStringExtra(EXTRA_BT_NAME).orEmpty(),
+                            deviceClass = intent.getIntExtra(EXTRA_BT_DEVICE_CLASS, 0),
+                            majorDeviceClass = intent.getIntExtra(EXTRA_BT_MAJOR_CLASS, 0),
+                            connected = true,
+                        ),
+                    )
+                }
+                if (!pairingStore.carBluetoothKeepAlive || pairingStore.loadPairing() == null) {
+                    clearForegroundNotification()
+                    if (!_state.value.casting && !webrtc.isDataPlaneActive()) {
+                        stopSelf()
+                    }
+                    return START_NOT_STICKY
+                }
+                stopping = false
+                carBluetoothStandbySuppressed = false
+                cancelCountdown()
+                standbyGen.incrementAndGet()
+                carBluetoothMonitor.refresh()
+                ensureOnlineForCarBluetooth()
+            }
+            ACTION_REFRESH_CAR_BLUETOOTH -> {
+                carBluetoothMonitor.refresh()
             }
             ACTION_APP_FOREGROUND -> {
                 handleAppForeground()
@@ -577,7 +737,16 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 connectStandbyRoom(serverUrl, roomId, passcode, pairEpoch, browserLabel)
             }
         }
-        return if (_state.value.casting || webrtc.isDataPlaneActive()) START_STICKY else START_NOT_STICKY
+        return if (!stopping && (
+                _state.value.casting ||
+                    webrtc.isDataPlaneActive() ||
+                    (!appInForeground && isCarBluetoothKeepAliveActive())
+                )
+        ) {
+            START_STICKY
+        } else {
+            START_NOT_STICKY
+        }
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
@@ -612,6 +781,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     override fun onDestroy() {
         DiagnosticLogStore.info("APP", "service destroyed")
         if (activeInstance === this) activeInstance = null
+        runCatching { carBluetoothMonitor.stop() }
         CastNotificationListenerService.removeObserver(notificationObserver)
         runCatching { connectivity?.unregisterNetworkCallback(defaultNetwork) }
         unregisterThermalListener()
@@ -642,8 +812,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         overrideText: String? = null,
         standby: StandbyCountdown? = null,
         minutes: Long = 0,
+        carBluetoothOnline: Boolean = false,
     ) {
-        val notif = buildNotification(overrideText, standby, minutes)
+        val notif = buildNotification(overrideText, standby, minutes, carBluetoothOnline)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIF_ID,
@@ -664,13 +835,207 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         backgroundJob = null
     }
 
+    private fun cancelCarBluetoothWakeupNotification() {
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.cancel(WAKEUP_NOTIF_ID)
+        }
+    }
+
+    private fun isCarBluetoothKeepAliveActive(): Boolean {
+        val pairedInfo = pairingStore.loadPairing()
+        return pairingStore.carBluetoothKeepAlive &&
+            carBluetoothState.connected &&
+            !carBluetoothStandbySuppressed &&
+            pairedInfo != null &&
+            pairedInfo.roomId.isNotBlank() &&
+            pairedInfo.serverUrl.isNotBlank()
+    }
+
+    private fun handleExternalBluetoothBroadcastInternal(intent: Intent): Boolean {
+        return carBluetoothMonitor.handleBroadcast(intent)
+    }
+
+    private fun syncIdleNotification() {
+        if (!stopping && !appInForeground && isCarBluetoothKeepAliveActive()) {
+            ensureCarBluetoothForegroundOrNotify()
+        } else {
+            clearForegroundNotification()
+        }
+    }
+
+    private fun ensureCarBluetoothForegroundOrNotify() {
+        val started = runCatching {
+            startForegroundSafe(carBluetoothOnline = true)
+            true
+        }.getOrElse { t ->
+            DiagnosticLogStore.warn("BT", "fgs start blocked: ${t.javaClass.simpleName}")
+            false
+        }
+        if (!started) {
+            val svcIntent = Intent(this, CastmanSessionService::class.java).apply {
+                action = ACTION_CAR_BLUETOOTH_CONNECTED
+                putExtra(EXTRA_STARTED_AS_FOREGROUND, true)
+            }
+            postCarBluetoothWakeupNotification(
+                context = this,
+                deviceName = carBluetoothState.deviceName,
+                onlineIntent = svcIntent,
+            )
+        }
+    }
+
+    private fun ensureOnlineForCarBluetooth() {
+        if (stopping || !isCarBluetoothKeepAliveActive()) return
+        val terminalError = signalingTerminatedStatus != null &&
+            signalingTerminatedStatus != STANDBY_STATUS_TEXT
+        if (terminalError) return
+        val pairedInfo = pairingStore.loadPairing() ?: return
+        if (pairedInfo.roomId.isBlank() || pairedInfo.serverUrl.isBlank()) return
+
+        if (!appInForeground && !_state.value.casting && !webrtc.isDataPlaneActive()) {
+            val started = runCatching {
+                startForegroundSafe(carBluetoothOnline = true)
+                true
+            }.getOrElse { t ->
+                DiagnosticLogStore.warn("BT", "fgs start blocked on auto-online: ${t.javaClass.simpleName}")
+                false
+            }
+            if (!started) {
+                val svcIntent = Intent(this, CastmanSessionService::class.java).apply {
+                    action = ACTION_CAR_BLUETOOTH_CONNECTED
+                    putExtra(EXTRA_STARTED_AS_FOREGROUND, true)
+                }
+                postCarBluetoothWakeupNotification(
+                    context = this,
+                    deviceName = carBluetoothState.deviceName,
+                    onlineIntent = svcIntent,
+                )
+                return
+            }
+        }
+
+        cancelCountdown()
+        standbyGen.incrementAndGet()
+        signalingTerminatedStatus = null
+
+        val phoneId = pairingStore.getOrCreatePhoneId()
+        val sameRoom = _state.value.running &&
+            !_state.value.backgroundStandby &&
+            activeServerUrl == pairedInfo.serverUrl &&
+            activeRoomId == pairedInfo.roomId &&
+            activePasscode == pairedInfo.passcode &&
+            activePairEpoch == pairedInfo.pairEpoch
+        if (sameRoom &&
+            (connectRoomJob?.isActive == true ||
+                signaling.isConnectingOrConnectedTo(
+                    pairedInfo.serverUrl,
+                    pairedInfo.roomId,
+                    pairedInfo.passcode,
+                    phoneId,
+                    pairedInfo.pairEpoch,
+                ))
+        ) {
+            _state.update {
+                it.copy(
+                    backgroundStandby = false,
+                    carBluetoothConnected = carBluetoothState.connected,
+                    carBluetoothDeviceName = carBluetoothState.deviceName,
+                    carBluetoothKeepAliveActive = isCarBluetoothKeepAliveActive(),
+                )
+            }
+            return
+        }
+
+        connectStandbyRoom(
+            serverUrl = pairedInfo.serverUrl,
+            roomId = pairedInfo.roomId,
+            passcode = pairedInfo.passcode,
+            pairEpoch = pairedInfo.pairEpoch,
+            browserLabel = pairedInfo.browserLabel.ifBlank { "车机浏览器" },
+        )
+    }
+
+    private fun handleCarBluetoothStateChanged(next: CarBluetoothState) {
+        val prev = carBluetoothState
+        carBluetoothState = next
+        if (prev.connected != next.connected) {
+            carBluetoothStandbySuppressed = false
+        }
+        val keepAliveActive = isCarBluetoothKeepAliveActive()
+        _state.update {
+            it.copy(
+                carBluetoothConnected = next.connected,
+                carBluetoothDeviceName = next.deviceName,
+                carBluetoothKeepAliveActive = keepAliveActive,
+            )
+        }
+        if (prev.connected != next.connected) {
+            DiagnosticLogStore.info(
+                "BT",
+                if (next.connected) "car bluetooth connected" else "car bluetooth disconnected",
+                mapOf(
+                    "reason" to (next.matchReason?.name?.lowercase() ?: "none"),
+                    "keepAlive" to keepAliveActive,
+                ),
+            )
+        }
+        if (keepAliveActive) {
+            cancelCarBluetoothWakeupNotification()
+            cancelCountdown()
+            val pairedInfo = pairingStore.loadPairing()
+            val terminalError = signalingTerminatedStatus != null &&
+                signalingTerminatedStatus != STANDBY_STATUS_TEXT
+            val shouldOnline = CarBluetoothPolicy.shouldAutoGoOnline(
+                stopping = stopping,
+                paired = pairedInfo != null && pairedInfo.roomId.isNotBlank() && pairedInfo.serverUrl.isNotBlank(),
+                carBtKeepAliveEnabled = pairingStore.carBluetoothKeepAlive,
+                carBtConnected = next.connected,
+                carBtStandbySuppressed = carBluetoothStandbySuppressed,
+                casting = _state.value.casting,
+                dataPlaneActive = webrtc.isDataPlaneActive(),
+                backgroundStandby = _state.value.backgroundStandby,
+                running = _state.value.running,
+                terminalNonStandbyError = terminalError,
+            )
+            if (shouldOnline) {
+                ensureOnlineForCarBluetooth()
+            } else if (!appInForeground &&
+                !_state.value.casting &&
+                !webrtc.isDataPlaneActive() &&
+                !_state.value.castRequestPending
+            ) {
+                ensureCarBluetoothForegroundOrNotify()
+            }
+        } else if (!stopping &&
+            !appInForeground &&
+            !_state.value.casting &&
+            !webrtc.isDataPlaneActive() &&
+            !_state.value.backgroundStandby &&
+            countdown == null
+        ) {
+            handleAppBackground()
+        } else {
+            refreshNotification()
+        }
+    }
+
     private fun handleAppForeground() {
         cancelCountdown()
+        cancelCarBluetoothWakeupNotification()
+        carBluetoothStandbySuppressed = false
+        carBluetoothMonitor.refresh()
         appInForeground = true
         standbyGen.incrementAndGet()
         stopping = false
         signalingTerminatedStatus = null
-        _state.update { it.copy(backgroundStandby = false) }
+        _state.update {
+            it.copy(
+                backgroundStandby = false,
+                carBluetoothConnected = carBluetoothState.connected,
+                carBluetoothDeviceName = carBluetoothState.deviceName,
+                carBluetoothKeepAliveActive = isCarBluetoothKeepAliveActive(),
+            )
+        }
         if (_state.value.casting || webrtc.isDataPlaneActive()) {
             refreshNotification()
             return
@@ -713,12 +1078,38 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         appInForeground = false
         cancelWebProbe()
         cancelCountdown()
-        if (stopping || _state.value.casting || webrtc.isDataPlaneActive()) return
-        val gen = standbyGen.incrementAndGet()
-        val minutes = if (pairingStore.loadPairing() == null) 0 else pairingStore.backgroundMinutes
-        val timer = StandbyCountdown(gen, SystemClock.elapsedRealtime() + minutes * StandbyCountdown.MINUTE_MS)
-        countdown = timer
-        updateCountdown(timer)
+        val pairedInfo = pairingStore.loadPairing()
+        val action = CarBluetoothPolicy.decideBackgroundAction(
+            stopping = stopping,
+            casting = _state.value.casting,
+            dataPlaneActive = webrtc.isDataPlaneActive(),
+            paired = pairedInfo != null && pairedInfo.roomId.isNotBlank() && pairedInfo.serverUrl.isNotBlank(),
+            carBtKeepAliveEnabled = pairingStore.carBluetoothKeepAlive,
+            carBtConnected = carBluetoothState.connected,
+            carBtStandbySuppressed = carBluetoothStandbySuppressed,
+        )
+        when (action) {
+            BackgroundOnlineAction.DO_NOTHING -> return
+            BackgroundOnlineAction.STAY_ONLINE_CAR_BLUETOOTH -> {
+                standbyGen.incrementAndGet()
+                _state.update {
+                    it.copy(
+                        carBluetoothConnected = carBluetoothState.connected,
+                        carBluetoothDeviceName = carBluetoothState.deviceName,
+                        carBluetoothKeepAliveActive = true,
+                    )
+                }
+                ensureOnlineForCarBluetooth()
+                return
+            }
+            BackgroundOnlineAction.START_STANDBY_COUNTDOWN -> {
+                val gen = standbyGen.incrementAndGet()
+                val minutes = if (pairedInfo == null) 0 else pairingStore.backgroundMinutes
+                val timer = StandbyCountdown(gen, SystemClock.elapsedRealtime() + minutes * StandbyCountdown.MINUTE_MS)
+                countdown = timer
+                updateCountdown(timer)
+            }
+        }
     }
 
     private fun canGoOffline(timer: StandbyCountdown) =
@@ -769,7 +1160,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
             signaling.disconnect()
             return
         }
-        signalingTerminatedStatus = "后台休眠（零网络开销）"
+        signalingTerminatedStatus = STANDBY_STATUS_TEXT
         _state.update {
             it.copy(
                 running = false,
@@ -782,8 +1173,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 backgroundStandby = true,
                 pendingRemoteCast = false,
                 signalingState = SignalingConnectionState.STANDBY,
-                signalingStatus = "后台休眠（零网络开销）",
+                signalingStatus = STANDBY_STATUS_TEXT,
                 signalingError = null,
+                carBluetoothKeepAliveActive = false,
             )
         }
         scope.launch(sessionCommands) {
@@ -872,7 +1264,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 lastError = null,
             )
         }
-        clearForegroundNotification()
+        syncIdleNotification()
         requestTileRefresh()
 
         val phoneId = pairingStore.getOrCreatePhoneId()
@@ -966,7 +1358,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
             }
             is StartCastResolution.ReconnectRequired -> {
                 clearPendingCastRequest()
-                clearForegroundNotification()
+                syncIdleNotification()
                 _state.update {
                     it.copy(
                         paired = true,
@@ -987,7 +1379,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
             }
             is StartCastResolution.CarOffline -> {
                 clearPendingCastRequest()
-                clearForegroundNotification()
+                syncIdleNotification()
                 _state.update {
                     it.copy(
                         running = true,
@@ -1154,7 +1546,11 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
             slotVisibilityMap.clear()
             castStartWallClockMs = 0L
             releaseCastResources(notifyRemote = notifyRemote)
-            clearForegroundNotification()
+            if (appInForeground || !isCarBluetoothKeepAliveActive()) {
+                clearForegroundNotification()
+            } else {
+                ensureCarBluetoothForegroundOrNotify()
+            }
             val act = privilege.probeActivation()
             val wifi = networkGuard.refresh()
             _state.update {
@@ -1236,6 +1632,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 activation = act,
                 wifi = wifi,
                 thermalStatus = thermalStatus,
+                carBluetoothConnected = carBluetoothState.connected,
+                carBluetoothDeviceName = carBluetoothState.deviceName,
+                carBluetoothKeepAliveActive = false,
             )
         }
         requestTileRefresh()
@@ -1262,7 +1661,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         val activeCasting = !stopping && (current.casting || webrtc.isDataPlaneActive())
         if (!activeCasting) {
             if (!current.castRequestPending && countdown == null) {
-                clearForegroundNotification()
+                syncIdleNotification()
             }
             return
         }
@@ -1935,7 +2334,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                     onNetworkMismatch(diagnosis)
                     networkGuard.releaseWifiHold()
                     releaseKeepAliveLocks()
-                    clearForegroundNotification()
+                    refreshNotification()
                     signaling.sendCommand("network.mismatch", JSONObject().apply {
                         put("reason", diagnosis.reason)
                         put("detail", diagnosis.detail)
@@ -1960,7 +2359,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                     _state.update { it.copy(casting = false, lastError = detail) }
                     networkGuard.releaseWifiHold()
                     releaseKeepAliveLocks()
-                    clearForegroundNotification()
+                    refreshNotification()
                     signaling.sendCommand("session.unavailable", JSONObject().put("detail", detail), negotiationId)
                     return@launch
                 }
@@ -2463,6 +2862,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         overrideText: String?,
         standby: StandbyCountdown?,
         minutes: Long,
+        carBluetoothOnline: Boolean = false,
     ): Notification {
         val current = _state.value
         val label = current.browserLabel.ifBlank { current.roomId }.ifBlank { "车机浏览器" }
@@ -2490,20 +2890,29 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         )
 
         val waiting = standby != null && !isCasting && !current.castRequestPending
+        val btOnline = carBluetoothOnline && !isCasting && !current.castRequestPending && !waiting
+        val btLabel = current.carBluetoothDeviceName.ifBlank { carBluetoothState.deviceName }
         val routeText = if (current.audioToCar) "声音：车机网页" else "声音：手机/蓝牙"
         val bodyText = overrideText ?: when {
+            btOnline -> if (btLabel.isNotBlank()) {
+                "已连接车载蓝牙（$btLabel）· 保持在线等待投屏"
+            } else {
+                "已连接车载蓝牙 · 保持在线等待投屏"
+            }
             waiting -> "待机中 · ${minutes} 分钟后离线"
             isCasting && isPaused -> "$label · 已暂停画面编码（$routeText）"
             isCasting -> "$label · $routeText"
             else -> "正在连接 $label…"
         }
         val titleText = when {
+            btOnline -> "castman · 车载在线待机"
             waiting -> "castman · 待机中"
             isCasting && isPaused -> "castman · 投屏已暂停"
             isCasting -> "castman · 正在投屏"
             else -> "castman · 正在发起投屏"
         }
         val chipText = when {
+            btOnline -> "车载在线"
             waiting -> "待机中"
             isCasting && isPaused -> "已暂停"
             isCasting -> "投屏中"
@@ -2521,7 +2930,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
             .setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
-            .setShowWhen(!waiting)
+            .setShowWhen(!waiting && !btOnline)
             .setWhen(startWhen)
             .setDeleteIntent(repostPi)
             .addExtras(
@@ -2536,15 +2945,26 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         if (contentPi != null) {
             builder.setContentIntent(contentPi)
         }
-        if (waiting && standby != null) {
+        if (waiting) {
             val offlinePi = PendingIntent.getService(
                 this,
                 2005,
                 Intent(this, CastmanSessionService::class.java).apply {
                     action = ACTION_OFFLINE_NOW
-                    data = offlineUri(standby)
+                    data = offlineUri(standby!!)
                 },
                 PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "立即离线", offlinePi)
+        } else if (btOnline) {
+            val offlinePi = PendingIntent.getService(
+                this,
+                2006,
+                Intent(this, CastmanSessionService::class.java).apply {
+                    action = ACTION_OFFLINE_NOW
+                    data = Uri.parse(CAR_BT_OFFLINE_URI_STRING)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "立即离线", offlinePi)
         }
