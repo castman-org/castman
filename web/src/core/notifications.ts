@@ -31,6 +31,48 @@ export function removeNotificationByKey(
   };
 }
 
+export function formatNotificationBadgeCount(count: number): string {
+  if (!Number.isFinite(count) || count <= 0) return "";
+  const normalized = Math.floor(count);
+  if (normalized <= 0) return "";
+  return normalized > 99 ? "99+" : String(normalized);
+}
+
+export function countNotificationsByPackage(
+  notifications: readonly PhoneNotificationItem[],
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const item of notifications) {
+    if (typeof item.packageName !== "string") continue;
+    const pkg = item.packageName.trim();
+    if (!pkg) continue;
+    counts.set(pkg, (counts.get(pkg) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export function syncElementNotificationBadge(
+  host: HTMLElement,
+  count: number,
+): HTMLSpanElement | null {
+  const existing = Array.from(host.children).find((el): el is HTMLSpanElement =>
+    el.classList.contains("app-notif-badge"),
+  );
+  const label = formatNotificationBadgeCount(count);
+  if (!label) {
+    existing?.remove();
+    return null;
+  }
+  const badge = existing ?? document.createElement("span");
+  if (!existing) {
+    badge.className = "app-notif-badge";
+    host.appendChild(badge);
+  }
+  badge.textContent = label;
+  badge.setAttribute("aria-label", `${Math.floor(count)} 条通知`);
+  return badge;
+}
+
 export function buildNotificationDismissCommand(
   keys: string | readonly string[],
 ): NotificationDismissMessage | null {

@@ -52,8 +52,11 @@ import {
 import { formatTouchDiagnostics } from "./core/touchDiagnostics.ts";
 import {
   buildNotificationDismissCommand,
+  countNotificationsByPackage,
   createNotificationItemElement,
+  formatNotificationBadgeCount,
   removeNotificationByKey,
+  syncElementNotificationBadge,
 } from "./core/notifications.ts";
 import {
   canReuseCachedPairingGrant,
@@ -1999,7 +2002,10 @@ function exitCastView(): void {
   btnStopCast.style.display = "none";
   btnImmersive.style.display = "none";
   metricsBadge.style.display = "none";
+  phoneNotifications = [];
+  unreadNotifCount = 0;
   hideNotificationBanner();
+  updateNotificationBadgesAndViews();
   updateDockBadgesAndChrome();
   renderSidebarPinned();
   updatePairingUiVisibility();
@@ -2203,12 +2209,31 @@ function hideNotificationBanner(): void {
   notifBannerWrap.style.display = "none";
 }
 
+function syncAppNotificationBadges(): void {
+  const counts = countNotificationsByPackage(phoneNotifications);
+  const gridHosts = appsGrid.querySelectorAll<HTMLElement>(
+    ".app-tile-icon-wrap[data-app-pkg]",
+  );
+  for (const host of gridHosts) {
+    const pkg = host.dataset.appPkg ?? "";
+    syncElementNotificationBadge(host, counts.get(pkg) ?? 0);
+  }
+  const dockHosts = sidebarPinned.querySelectorAll<HTMLElement>(
+    ".dock-item-wrap[data-app-pkg]",
+  );
+  for (const host of dockHosts) {
+    const pkg = host.dataset.appPkg ?? "";
+    syncElementNotificationBadge(host, counts.get(pkg) ?? 0);
+  }
+}
+
 function updateNotificationBadgesAndViews(): void {
   notifUnreadBadge.style.display = unreadNotifCount > 0 ? "inline-flex" : "none";
-  notifUnreadBadge.textContent = unreadNotifCount > 99 ? "99+" : String(unreadNotifCount);
+  notifUnreadBadge.textContent = formatNotificationBadgeCount(unreadNotifCount) || "0";
   btnDockNotif.classList.toggle("has-badge", unreadNotifCount > 0);
   updateLauncherNotifStrip();
   renderNotificationCenterList();
+  syncAppNotificationBadges();
 }
 
 function updateLauncherNotifStrip(): void {
@@ -3216,7 +3241,11 @@ function connectToRoom(roomId: string, takeover: boolean): boolean {
   return true;
 }
 
-function createDockAppButton(app: AppEntry, isPinned: boolean): HTMLElement {
+function createDockAppButton(
+  app: AppEntry,
+  isPinned: boolean,
+  notifCount = 0,
+): HTMLElement {
   const runningSlot = slots.find(
     (s) => s.isPlaying && s.packageName === app.packageName,
   );
@@ -3225,6 +3254,7 @@ function createDockAppButton(app: AppEntry, isPinned: boolean): HTMLElement {
 
   const wrap = document.createElement("div");
   wrap.className = `dock-item-wrap${isPinned ? " pinned-dock-item" : ""}${isFocused ? " focused" : ""}`;
+  wrap.dataset.appPkg = app.packageName;
 
   const btn = document.createElement("button");
   btn.className = "sb-btn dock-app-btn";
@@ -3245,6 +3275,7 @@ function createDockAppButton(app: AppEntry, isPinned: boolean): HTMLElement {
   setIconContent();
   btn.appendChild(iconBox);
   wrap.appendChild(btn);
+  syncElementNotificationBadge(wrap, notifCount);
 
   if (isRunning) {
     const bar = document.createElement("span");
@@ -3347,11 +3378,14 @@ function renderSidebarPinned(): void {
 
   const appByPkg = new Map(allApps.map((a) => [a.packageName, a]));
   const pinnedSet = new Set(pinnedPackages);
+  const notifCounts = countNotificationsByPackage(phoneNotifications);
 
   for (const pkg of pinnedPackages) {
     const app = appByPkg.get(pkg);
     if (!app) continue;
-    sidebarPinned.appendChild(createDockAppButton(app, true));
+    sidebarPinned.appendChild(
+      createDockAppButton(app, true, notifCounts.get(app.packageName) ?? 0),
+    );
   }
 
   const recentApps: AppEntry[] = [];
@@ -3368,7 +3402,9 @@ function renderSidebarPinned(): void {
     sidebarPinned.appendChild(divider);
 
     for (const app of recentApps) {
-      sidebarPinned.appendChild(createDockAppButton(app, false));
+      sidebarPinned.appendChild(
+        createDockAppButton(app, false, notifCounts.get(app.packageName) ?? 0),
+      );
     }
   }
 }
@@ -3572,6 +3608,7 @@ function renderAppsGrid(): void {
 
   const groups = groupAppsAlphabetically(filtered);
   renderAlphaIndex(new Set(groups.map((g) => g.letter)));
+  const notifCounts = countNotificationsByPackage(phoneNotifications);
 
   for (const group of groups) {
     const section = document.createElement("div");
@@ -3612,6 +3649,13 @@ function renderAppsGrid(): void {
         </div>
       `;
       tile.querySelector(".app-tile-name")!.textContent = app.name;
+
+      const iconWrapBox = tile.querySelector<HTMLElement>(".app-tile-icon-wrap")!;
+      iconWrapBox.dataset.appPkg = app.packageName;
+      syncElementNotificationBadge(
+        iconWrapBox,
+        notifCounts.get(app.packageName) ?? 0,
+      );
 
       const iconWrap = tile.querySelector<HTMLElement>(".app-tile-icon")!;
       void iconCache.get(app.packageName).then((cached) => {

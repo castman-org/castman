@@ -4,15 +4,21 @@ import test from "node:test";
 import { NC_CMD, type PhoneNotificationItem } from "@castman/shared";
 import {
   buildNotificationDismissCommand,
+  countNotificationsByPackage,
+  formatNotificationBadgeCount,
   normalizeNotificationKeys,
   removeNotificationByKey,
 } from "../src/core/notifications.ts";
 
-function sampleNotification(key: string): PhoneNotificationItem {
+function sampleNotification(
+  key: string,
+  packageName = "com.tencent.mm",
+  appName = "微信",
+): PhoneNotificationItem {
   return {
     key,
-    packageName: "com.tencent.mm",
-    appName: "微信",
+    packageName,
+    appName,
     title: "林晓雨",
     text: `消息 ${key}`,
     postTime: 1_700_000_000_000,
@@ -78,7 +84,36 @@ test("buildNotificationDismissCommand builds single, batch, or null commands", (
   );
 });
 
-test("web main and styles wire per-item dismissal and synced clear-all", () => {
+test("formatNotificationBadgeCount formats zero, integers, fractions, and 99+ cap", () => {
+  assert.equal(formatNotificationBadgeCount(0), "");
+  assert.equal(formatNotificationBadgeCount(-3), "");
+  assert.equal(formatNotificationBadgeCount(Number.NaN), "");
+  assert.equal(formatNotificationBadgeCount(0.5), "");
+  assert.equal(formatNotificationBadgeCount(1), "1");
+  assert.equal(formatNotificationBadgeCount(9.8), "9");
+  assert.equal(formatNotificationBadgeCount(42), "42");
+  assert.equal(formatNotificationBadgeCount(99), "99");
+  assert.equal(formatNotificationBadgeCount(100), "99+");
+  assert.equal(formatNotificationBadgeCount(999), "99+");
+});
+
+test("countNotificationsByPackage aggregates active notifications per trimmed packageName", () => {
+  assert.deepEqual(Array.from(countNotificationsByPackage([]).entries()), []);
+
+  const counts = countNotificationsByPackage([
+    sampleNotification("k1", "com.tencent.mm"),
+    sampleNotification("k2", " com.tencent.mm "),
+    sampleNotification("k3", "com.eg.android.AlipayGphone", "支付宝"),
+    sampleNotification("k4", "   ", "未知"),
+    sampleNotification("k5", "com.tencent.mm"),
+  ]);
+
+  assert.equal(counts.get("com.tencent.mm"), 3);
+  assert.equal(counts.get("com.eg.android.AlipayGphone"), 1);
+  assert.equal(counts.size, 2);
+});
+
+test("web main and styles wire per-item dismissal, synced clear-all, and app icon badges", () => {
   const mainTs = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
   const mainCss = readFileSync(
     new URL("../src/styles/main.css", import.meta.url),
@@ -89,5 +124,13 @@ test("web main and styles wire per-item dismissal and synced clear-all", () => {
   assert.match(mainTs, /clearAllPhoneNotifications/);
   assert.match(mainTs, /buildNotificationDismissCommand/);
   assert.match(mainTs, /createNotificationItemElement/);
+  assert.match(mainTs, /countNotificationsByPackage/);
+  assert.match(mainTs, /syncElementNotificationBadge/);
+  assert.match(mainTs, /syncAppNotificationBadges/);
   assert.match(mainCss, /\.notif-item-dismiss\b/);
+  assert.match(mainCss, /\.app-notif-badge\b/);
+  assert.match(
+    mainCss,
+    /\.sidebar\.dock-unpin-mode\s+\.dock-item-wrap\.pinned-dock-item\s*>\s*\.app-notif-badge\s*\{/,
+  );
 });
