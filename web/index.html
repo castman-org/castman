@@ -54,6 +54,10 @@
       </div>
 
       <div class="topbar-right">
+        <button class="badge badge-signaling" id="signaling-badge" type="button" title="云端信令未连接（点击查看链路诊断）">
+          <span class="status-dot error" id="signaling-dot" aria-hidden="true"></span>
+          <span id="signaling-badge-text">信令离线</span>
+        </button>
         <span class="badge badge-metrics" id="metrics-badge" style="display:none;">--</span>
         <button class="top-btn-immersive" id="btn-immersive" type="button" style="display:none;" title="进入全屏模式（隐藏全部控件，仅保留应用窗口）" aria-label="全屏模式">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/><rect x="8" y="8" width="8" height="8" rx="1.2"/></svg>

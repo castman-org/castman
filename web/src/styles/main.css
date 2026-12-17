@@ -434,6 +434,10 @@ select {
   background: #fb7185;
 }
 
+.status-dot.warn {
+  background: var(--warn);
+}
+
 .badge {
   font-size: 12px;
   padding: 4px 10px;
@@ -441,6 +445,27 @@ select {
   background: var(--skin-accent-subtle);
   color: var(--skin-accent);
   font-weight: 500;
+}
+
+.badge-signaling {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--skin-border);
+  background: var(--skin-surface-subtle);
+  color: var(--skin-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: opacity 0.15s, border-color 0.15s;
+}
+
+.badge-signaling:hover {
+  opacity: 0.88;
+  border-color: var(--skin-border-strong);
 }
 
 .badge-metrics {

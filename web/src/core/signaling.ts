@@ -299,7 +299,14 @@ export interface SignalingCloseMeta {
   consecutiveFailedOpens: number;
 }
 
+export type SignalingConnectionState =
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "reconnecting";
+
 export interface SignalingEvents {
+  onStateChange?: (state: SignalingConnectionState) => void;
   onOpen?: () => void;
   onPhonePresence?: (state: PhonePresenceState) => void;
   onClose?: (code: number, reason: string, meta: SignalingCloseMeta) => void;
@@ -328,6 +335,7 @@ export class SignalingClient {
   private browserId = "";
   private browserLabel = "";
   private shouldReconnect = false;
+  private connState: SignalingConnectionState = "disconnected";
   private readonly clientId: string;
   private readonly events: SignalingEvents;
   private readonly onBrowserOnline = (): void => {
@@ -398,6 +406,7 @@ export class SignalingClient {
     const oldWs = this.ws;
     this.ws = null;
     this.resetPhone();
+    this.setConnState("disconnected");
     if (oldWs) {
       try {
         oldWs.onopen = null;
@@ -421,6 +430,9 @@ export class SignalingClient {
       window.removeEventListener("online", this.onBrowserOnline);
       document.removeEventListener("visibilitychange", this.pollPhone);
     }
+    if (!this.isConnected()) {
+      this.setConnState("disconnected");
+    }
   }
 
   send(msg: SignalingMessage): boolean {
@@ -435,6 +447,20 @@ export class SignalingClient {
 
   isConnected(): boolean {
     return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+  }
+
+  getConnectionState(): SignalingConnectionState {
+    return this.connState;
+  }
+
+  getPhonePresenceState(): PhonePresenceState {
+    return this.phone.state;
+  }
+
+  private setConnState(next: SignalingConnectionState): void {
+    if (this.connState === next) return;
+    this.connState = next;
+    this.events.onStateChange?.(next);
   }
 
   isActive(): boolean {
@@ -479,6 +505,7 @@ export class SignalingClient {
     const ws = new WebSocket(wsUrl);
     this.ws = ws;
     this.resetPhone();
+    this.setConnState(this.reconnectAttempt > 0 ? "reconnecting" : "connecting");
     let openedBeforeClose = false;
 
     this.connectTimeoutTimer = window.setTimeout(() => {
@@ -499,6 +526,7 @@ export class SignalingClient {
       webDiagLog.info("SIG", "socket open", { repair });
       this.reconnectAttempt = 0;
       this.consecutiveFailedOpens = 0;
+      this.setConnState("connected");
       this.startHeartbeat();
       this.events.onOpen?.();
     };
@@ -541,15 +569,16 @@ export class SignalingClient {
         openedBeforeClose,
         consecutiveFailedOpens: this.consecutiveFailedOpens,
       };
-      this.events.onClose?.(ev.code, ev.reason, meta);
-      // Do not auto-reconnect when occupied (4001), superseded (4002), pairing revoked (4005), or fatally broken
-      if (
+      const willAutoReconnect =
         this.shouldReconnect &&
         ev.code !== WS_CLOSE_CODE.OCCUPIED &&
         ev.code !== WS_CLOSE_CODE.SUPERSEDED &&
         ev.code !== WS_CLOSE_CODE.PAIRING_REVOKED &&
-        !isFatalRoomCloseCode(ev.code)
-      ) {
+        !isFatalRoomCloseCode(ev.code);
+      this.setConnState(willAutoReconnect ? "reconnecting" : "disconnected");
+      this.events.onClose?.(ev.code, ev.reason, meta);
+      // Do not auto-reconnect when occupied (4001), superseded (4002), pairing revoked (4005), or fatally broken
+      if (willAutoReconnect) {
         const delays = [1000, 2500, 5000, 8000, 30000, 60000];
         const delayMs =
           delays[Math.min(this.reconnectAttempt, delays.length - 1)];

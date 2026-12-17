@@ -3,12 +3,14 @@ import test, { type TestContext } from "node:test";
 import type { NetworkMismatchPayload, SignalingMessage } from "@castman/shared";
 import {
   MAX_FAST_ICE_REROLLS,
+  NEGOTIATION_RECEIPT_TIMEOUT_MS,
   NIO_PREROLL_BATCH_SIZE,
   NIO_PREROLL_MAX_BATCHES,
   NIO_PREROLL_MAX_DURATION_MS,
   WebRtcManager,
   type WebRtcCallbacks,
 } from "../src/core/webrtc.ts";
+import type { PhonePresenceState } from "../src/core/phonePresence.ts";
 import { MAX_INITIAL_CONNECT_RETRIES } from "../src/core/connectionPolicy.ts";
 import type { SignalingClient } from "../src/core/signaling.ts";
 
@@ -26,6 +28,8 @@ function setup(t: TestContext) {
   let failAnswer = false;
   let repairs = 0;
   let online = true;
+  let signalingConnected = true;
+  let phonePresence: PhonePresenceState = "online";
   let mockStats: Map<string, Record<string, unknown>> = new Map();
   const peers: Peer[] = [];
 
@@ -74,7 +78,10 @@ function setup(t: TestContext) {
       return !(failAnswer && message.type === "answer");
     },
     isConnected() {
-      return true;
+      return signalingConnected;
+    },
+    getPhonePresenceState() {
+      return phonePresence;
     },
   } as Partial<SignalingClient> as SignalingClient, {
     onConnectionStateChange() {},
@@ -91,6 +98,11 @@ function setup(t: TestContext) {
     manager,
     repairs: () => repairs,
     setOnline: (value: boolean) => { online = value; },
+    setSignalingConnected: (value: boolean) => { signalingConnected = value; },
+    setPhonePresence: (state: PhonePresenceState) => {
+      phonePresence = state;
+      manager.notifyPhonePresence(state);
+    },
     peers,
     sent,
     timers,
@@ -274,6 +286,7 @@ test("non-retryable remote network.mismatch stops immediately with zero retries 
 });
 
 test("lost negotiation receipt waits for presence, ignores stale receipts and retries with a fresh id", (t) => {
+  assert.equal(NEGOTIATION_RECEIPT_TIMEOUT_MS, 6_000);
   const h = setup(t);
   const run = (delay: number) => {
     const timer = [...h.timers].find(([, entry]) => entry.delay === delay);
@@ -284,7 +297,7 @@ test("lost negotiation receipt waits for presence, ignores stale receipts and re
   const first = h.start();
   h.manager.acknowledgeNegotiation("other-attempt");
   h.setOnline(false);
-  run(4000);
+  run(NEGOTIATION_RECEIPT_TIMEOUT_MS);
   assert.equal(h.repairs(), 1);
   run(1200);
   assert.equal(h.sent.length, 1);
@@ -293,11 +306,48 @@ test("lost negotiation receipt waits for presence, ignores stale receipts and re
   const second = h.sent.at(-1);
   assert.ok(second?.type === "command" && second.negotiationId !== first);
   h.manager.acknowledgeNegotiation(first);
-  assert.ok([...h.timers.values()].some(e => e.delay === 4000));
+  assert.ok([...h.timers.values()].some(e => e.delay === NEGOTIATION_RECEIPT_TIMEOUT_MS));
   h.manager.acknowledgeNegotiation(second.negotiationId);
   assert.deepEqual([...h.timers.values()].map(e => e.delay), [10000]);
   h.manager.close();
   assert.equal(h.timers.size, 0);
+});
+
+test("phone dropping offline/checking skips repairSession on receipt timeout and re-negotiates immediately on peer.online", (t) => {
+  const h = setup(t);
+  const first = h.start();
+
+  // Phone restarts (drops offline, then comes back online while Web is negotiating)
+  h.setOnline(false);
+  h.setPhonePresence("offline");
+
+  // Even if receipt timer fires before phone reconnects, repairSession must NOT kick new sockets
+  const receiptTimer = [...h.timers].find(([, entry]) => entry.delay === NEGOTIATION_RECEIPT_TIMEOUT_MS);
+  assert.ok(receiptTimer);
+  h.timers.delete(receiptTimer[0]);
+  receiptTimer[1].callback();
+  assert.equal(h.repairs(), 0);
+
+  // When phone reconnects online, Web immediately emits a fresh session.negotiate
+  h.setOnline(true);
+  h.setPhonePresence("online");
+  const negotiateMsgs = h.sent.filter(
+    (m): m is Extract<SignalingMessage, { type: "command" }> =>
+      m.type === "command" && m.cmdType === "session.negotiate",
+  );
+  assert.equal(negotiateMsgs.length, 2);
+  assert.notEqual(negotiateMsgs[1].negotiationId, first);
+});
+
+test("repairSession is skipped when phone presence is checking or signaling is disconnected", (t) => {
+  const h = setup(t);
+  h.start();
+  h.setPhonePresence("checking");
+  const receiptTimer = [...h.timers].find(([, entry]) => entry.delay === NEGOTIATION_RECEIPT_TIMEOUT_MS);
+  assert.ok(receiptTimer);
+  h.timers.delete(receiptTimer[0]);
+  receiptTimer[1].callback();
+  assert.equal(h.repairs(), 0);
 });
 
 test("connect watchdog retries when no offer arrives then stops cleanly with zero timers", async (t) => {

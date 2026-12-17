@@ -232,5 +232,76 @@ class CastStartRequestPolicyTest {
         assertFalse(defaults.castPaused)
         assertFalse(defaults.backgroundStandby)
         assertFalse(defaults.pendingRemoteCast)
+        assertEquals(SignalingConnectionState.DISCONNECTED, defaults.signalingState)
+    }
+
+    @Test
+    fun resolvePhoneSignalingUiSeparatesSignalingFailureFromCarOfflineAndSurfacesVpnHint() {
+        val reconnectingWithVpn = CastStartRequestPolicy.resolvePhoneSignalingUi(
+            state = CastServiceState(
+                running = true,
+                paired = true,
+                signalingState = SignalingConnectionState.RECONNECTING,
+                webOnline = false,
+            ),
+            wifi = HotspotWifiSnapshot(
+                wifiConnected = true,
+                wifiIp = "192.168.224.58",
+                vpnActive = true,
+                vpnBlocksWifiBind = true,
+            ),
+        )
+        assertEquals("信令重连中", reconnectingWithVpn.carBadgeText)
+        assertEquals(PhoneStatusTone.WARN, reconnectingWithVpn.carBadgeTone)
+        assertTrue(reconnectingWithVpn.signalingStripText.contains("VPN"))
+        assertTrue(reconnectingWithVpn.vpnSignalingHint?.contains("禁止绕过") == true)
+
+        val connectedCarOffline = CastStartRequestPolicy.resolvePhoneSignalingUi(
+            state = CastServiceState(
+                running = true,
+                paired = true,
+                signalingState = SignalingConnectionState.CONNECTED,
+                webOnline = false,
+                webChecking = false,
+            ),
+            wifi = HotspotWifiSnapshot(wifiConnected = true),
+        )
+        assertEquals("车机离线", connectedCarOffline.carBadgeText)
+        assertEquals(PhoneStatusTone.ONLINE, connectedCarOffline.signalingTone)
+        assertEquals(null, connectedCarOffline.vpnSignalingHint)
+
+        val connectedCarOnline = CastStartRequestPolicy.resolvePhoneSignalingUi(
+            state = CastServiceState(
+                running = true,
+                paired = true,
+                signalingState = SignalingConnectionState.CONNECTED,
+                webOnline = true,
+            ),
+            wifi = HotspotWifiSnapshot(wifiConnected = true),
+        )
+        assertEquals("车机在线", connectedCarOnline.carBadgeText)
+        assertEquals(PhoneStatusTone.ONLINE, connectedCarOnline.carBadgeTone)
+
+        assertEquals(
+            "正在连接信令…",
+            CastStartRequestPolicy.resolveStartButtonLabel(
+                state = CastServiceState(
+                    paired = true,
+                    signalingState = SignalingConnectionState.CONNECTING,
+                ),
+                isActivatedReady = true,
+            ),
+        )
+        assertEquals(
+            "等待车机上线后开始",
+            CastStartRequestPolicy.resolveStartButtonLabel(
+                state = CastServiceState(
+                    paired = true,
+                    signalingState = SignalingConnectionState.CONNECTED,
+                    webOnline = false,
+                ),
+                isActivatedReady = true,
+            ),
+        )
     }
 }

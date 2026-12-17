@@ -27,6 +27,7 @@ import {
   type DataPlaneIssueSeverity,
 } from "./connectionPolicy.ts";
 import type { SignalingClient } from "./signaling.ts";
+import type { PhonePresenceState } from "./phonePresence.ts";
 import { getWebBuildInfo } from "./buildInfo.ts";
 import { selectOfferProtocol, webProtocol, type SessionProtocol } from "./wireNegotiation.ts";
 import { webDiagLog } from "./diagLog.ts";
@@ -50,6 +51,7 @@ export interface ParsedIceCandidate {
 const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const LAST_CONNECTED_LOCAL_IP_KEY = "castman.lastLocalIp";
 export const TCP_CANDIDATE_FALLBACK_DELAY_MS = 1_500;
+export const NEGOTIATION_RECEIPT_TIMEOUT_MS = 6_000;
 export const FAST_ICE_REROLL_MS = 2_800;
 export const MAX_FAST_ICE_REROLLS = 6;
 export const NIO_TARGET_UDP_PORT_MIN = 60_000;
@@ -311,6 +313,7 @@ export class WebRtcManager {
   private initialConnectRetryAttempts = 0;
   private receiptTimer: number | null = null;
   private receivedAck = false;
+  private phoneReconnectedDuringNegotiation = false;
 
   get sessionProtocol(): SessionProtocol | null {
     return this.answerSent ? this.negotiation?.protocol ?? null : null;
@@ -334,6 +337,33 @@ export class WebRtcManager {
   private clearReceiptTimer(): void {
     if (this.receiptTimer !== null) clearTimeout(this.receiptTimer);
     this.receiptTimer = null;
+  }
+
+  notifyPhonePresence(state: PhonePresenceState): void {
+    if (this.hasEverConnected || this.isClosing) return;
+    if (!this.negotiation && this.initialConnectRetryTimer === null) return;
+    if (state === "offline" || state === "checking") {
+      this.phoneReconnectedDuringNegotiation = true;
+      return;
+    }
+    if (
+      state === "online" &&
+      this.phoneReconnectedDuringNegotiation &&
+      !this.negotiation?.offerReceived
+    ) {
+      this.phoneReconnectedDuringNegotiation = false;
+      this.clearReceiptTimer();
+      if (this.initialConnectRetryTimer !== null) {
+        clearTimeout(this.initialConnectRetryTimer);
+        this.initialConnectRetryTimer = null;
+      }
+      webDiagLog.info("SIG", "phone back online during negotiation; re-sending session.negotiate", {
+        negId: this.negotiation?.id.slice(0, 8) ?? "-",
+      });
+      if (this.callbacks.canRenegotiateViaSignaling()) {
+        this.requestNegotiation(false, true);
+      }
+    }
   }
 
   isWaitingForOffer(): boolean {
@@ -453,6 +483,7 @@ export class WebRtcManager {
     if (!recovering) {
       this.fastRerollAttempts = 0;
       this.initialConnectRetryAttempts = 0;
+      this.phoneReconnectedDuringNegotiation = false;
       if (this.initialConnectRetryTimer !== null) {
         clearTimeout(this.initialConnectRetryTimer);
         this.initialConnectRetryTimer = null;
@@ -475,6 +506,7 @@ export class WebRtcManager {
     const negotiation = { id: crypto.randomUUID(), offerReceived: false, numbered: false };
     this.negotiation = negotiation;
     this.receivedAck = false;
+    this.phoneReconnectedDuringNegotiation = false;
     webDiagLog.info("RTC", "requestNegotiation", {
       negId: negotiation.id.slice(0, 8),
       iceRestart,
@@ -509,7 +541,7 @@ export class WebRtcManager {
         if (this.negotiation === negotiation && !negotiation.offerReceived && !this.receivedAck) {
           this.retryMissingOffer("未收到手机的投屏请求回执");
         }
-      }, 4000);
+      }, NEGOTIATION_RECEIPT_TIMEOUT_MS);
     }
     return true;
   }
@@ -527,7 +559,14 @@ export class WebRtcManager {
       return false;
     }
     this.scheduleInitialConnectRetry({ ...decision, reason: "signaling" });
-    if (!this.receivedAck || decision.attempt > 1) this.signaling.repairSession("missing negotiation response");
+    const phonePresence = this.signaling.getPhonePresenceState?.();
+    const skipRepair =
+      !this.signaling.isConnected?.() ||
+      this.phoneReconnectedDuringNegotiation ||
+      phonePresence === "checking";
+    if (!skipRepair && (!this.receivedAck || decision.attempt > 1)) {
+      this.signaling.repairSession("missing negotiation response");
+    }
     return true;
   }
 
@@ -866,6 +905,7 @@ export class WebRtcManager {
       this.rebuildAttempts = 0;
       this.fastRerollAttempts = 0;
       this.initialConnectRetryAttempts = 0;
+      this.phoneReconnectedDuringNegotiation = false;
       this.pendingRebuildOnSignaling = false;
       this.currentIssueSeverity = null;
       this.disconnectedSince = null;

@@ -264,4 +264,40 @@ class WebRtcSessionPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun classifyLanWatchdogTimeoutDistinguishesAnswerTimeoutFromLanBlocked() {
+        assertEquals(
+            WebRtcSessionPolicy.LanWatchdogAction.ALREADY_CONNECTED,
+            WebRtcSessionPolicy.classifyLanWatchdogTimeout(
+                channelsReady = true,
+                effectiveState = "CONNECTED",
+                remoteDescriptionSet = true,
+            ),
+        )
+        assertEquals(
+            WebRtcSessionPolicy.LanWatchdogAction.DATA_CHANNEL_TIMEOUT,
+            WebRtcSessionPolicy.classifyLanWatchdogTimeout(
+                channelsReady = false,
+                effectiveState = "CONNECTED",
+                remoteDescriptionSet = true,
+            ),
+        )
+        assertEquals(
+            WebRtcSessionPolicy.LanWatchdogAction.SIGNALING_ANSWER_TIMEOUT,
+            WebRtcSessionPolicy.classifyLanWatchdogTimeout(
+                channelsReady = false,
+                effectiveState = "CONNECTING",
+                remoteDescriptionSet = false,
+            ),
+        )
+        assertEquals(
+            WebRtcSessionPolicy.LanWatchdogAction.NETWORK_MISMATCH,
+            WebRtcSessionPolicy.classifyLanWatchdogTimeout(
+                channelsReady = false,
+                effectiveState = "CONNECTING",
+                remoteDescriptionSet = true,
+            ),
+        )
+    }
 }

@@ -805,13 +805,41 @@ class WebRtcCastManager(
             lanConnectWatchdogTask?.cancel(false)
             lanConnectWatchdogTask = try {
                 watchdogExecutor.schedule({
-                    if (sessionGen.get() != gen || negotiation !== attempt || checkChannelsReady()) return@schedule
-                    captureIceStatsSnapshot("lan_watchdog_10s")
-                    if (currentDisplayState() == "CONNECTED") {
-                        DiagnosticLogStore.error("RTC", "watchdog: ICE connected but DataChannel not open")
-                        failNegotiation(attempt, "热点已连通，但手机投屏数据通道没有打开")
-                    } else {
-                        emitNetworkMismatchOnce(gen)
+                    if (sessionGen.get() != gen || negotiation !== attempt) return@schedule
+                    when (
+                        WebRtcSessionPolicy.classifyLanWatchdogTimeout(
+                            channelsReady = checkChannelsReady(),
+                            effectiveState = currentDisplayState(),
+                            remoteDescriptionSet = remoteDescriptionSet,
+                        )
+                    ) {
+                        WebRtcSessionPolicy.LanWatchdogAction.ALREADY_CONNECTED -> return@schedule
+                        WebRtcSessionPolicy.LanWatchdogAction.DATA_CHANNEL_TIMEOUT -> {
+                            captureIceStatsSnapshot("lan_watchdog_10s")
+                            DiagnosticLogStore.error("RTC", "watchdog: ICE connected but DataChannel not open")
+                            failNegotiation(attempt, "热点已连通，但手机投屏数据通道没有打开")
+                        }
+                        WebRtcSessionPolicy.LanWatchdogAction.SIGNALING_ANSWER_TIMEOUT -> {
+                            DiagnosticLogStore.warn(
+                                "SIG",
+                                "watchdog: no remote answer within 10s",
+                                mapOf(
+                                    "negId" to (attempt.id?.take(8) ?: "-"),
+                                    "signalingConnected" to signaling.isConnected(),
+                                ),
+                            )
+                            failNegotiation(
+                                attempt,
+                                "未收到车机连接应答，信令链路可能阻塞，正在刷新信令…",
+                                notifyRemote = false,
+                            )
+                            close()
+                            signaling.refreshStandbySocket()
+                        }
+                        WebRtcSessionPolicy.LanWatchdogAction.NETWORK_MISMATCH -> {
+                            captureIceStatsSnapshot("lan_watchdog_10s")
+                            emitNetworkMismatchOnce(gen)
+                        }
                     }
                 }, WebRtcSessionPolicy.LAN_CONNECT_WATCHDOG_MS, TimeUnit.MILLISECONDS)
             } catch (_: Throwable) {
@@ -1018,7 +1046,7 @@ class WebRtcCastManager(
         signaling.sendCommand("session.unavailable", payload, id)
     }
 
-    private fun failNegotiation(attempt: OfferAttempt, detail: String) {
+    private fun failNegotiation(attempt: OfferAttempt, detail: String, notifyRemote: Boolean = true) {
         synchronized(candidateLock) {
             if (negotiation !== attempt || attempt.failed) return
             attempt.failed = true
@@ -1026,7 +1054,9 @@ class WebRtcCastManager(
         }
         cancelLanConnectWatchdog()
         Log.w(TAG, detail)
-        signaling.sendCommand("session.unavailable", JSONObject().put("detail", detail), attempt.id)
+        if (notifyRemote) {
+            signaling.sendCommand("session.unavailable", JSONObject().put("detail", detail), attempt.id)
+        }
         listener.onNegotiationFailed(detail)
     }
 

@@ -83,6 +83,7 @@ import org.castman.service.CastNotificationListenerService
 import org.castman.service.CastServiceState
 import org.castman.service.CastStartRequestPolicy
 import org.castman.service.CastmanSessionService
+import org.castman.service.PhoneStatusTone
 import org.castman.service.WirelessPairingService
 import org.castman.signaling.EdgeSignalingClient
 import org.castman.signaling.PairedCarInfo
@@ -224,7 +225,12 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
     }
 
     fun refreshAllState() {
-        CastmanSessionService.probeWebPresence()
+        val currentPairing = persistedPairing ?: pairingStore.loadPairing()
+        if (serviceState.backgroundStandby && currentPairing != null) {
+            connectStandbyForPairing(currentPairing)
+        } else {
+            CastmanSessionService.reconnectOrProbeSignaling()
+        }
         scope.launch {
             val act = withContext(Dispatchers.IO) { privilege.probeActivation() }
             val wifi = withContext(Dispatchers.IO) { networkGuard.refresh() }
@@ -990,12 +996,29 @@ private fun HomeCockpitScreen(
 
                             Spacer(Modifier.width(8.dp))
 
-                            val online = serviceState.webOnline
-                            val checking = serviceState.webChecking
+                            val uiStatus = CastStartRequestPolicy.resolvePhoneSignalingUi(serviceState, wifi)
+                            val badgeBg = when (uiStatus.carBadgeTone) {
+                                PhoneStatusTone.ONLINE -> semantic.onlineBg
+                                PhoneStatusTone.NEUTRAL -> semantic.offlineBg
+                                PhoneStatusTone.WARN -> semantic.warnContainer
+                                PhoneStatusTone.ERROR -> MaterialTheme.colorScheme.errorContainer
+                            }
+                            val badgeDot = when (uiStatus.carBadgeTone) {
+                                PhoneStatusTone.ONLINE -> semantic.onlineDot
+                                PhoneStatusTone.NEUTRAL -> semantic.offlineDot
+                                PhoneStatusTone.WARN -> semantic.onWarnContainer
+                                PhoneStatusTone.ERROR -> semantic.dangerText
+                            }
+                            val badgeTextColor = when (uiStatus.carBadgeTone) {
+                                PhoneStatusTone.ONLINE -> semantic.onlineText
+                                PhoneStatusTone.NEUTRAL -> semantic.offlineText
+                                PhoneStatusTone.WARN -> semantic.onWarnContainer
+                                PhoneStatusTone.ERROR -> MaterialTheme.colorScheme.onErrorContainer
+                            }
                             Row(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(if (online) semantic.onlineBg else semantic.offlineBg)
+                                    .background(badgeBg)
                                     .clickable(onClick = onRefreshState)
                                     .padding(horizontal = 10.dp, vertical = 5.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1005,19 +1028,13 @@ private fun HomeCockpitScreen(
                                     modifier = Modifier
                                         .size(6.dp)
                                         .clip(CircleShape)
-                                        .background(if (online) semantic.onlineDot else semantic.offlineDot),
+                                        .background(badgeDot),
                                 )
                                 Text(
-                                    text = when {
-                                        online -> "车机在线"
-                                        checking -> "正在确认车机"
-                                        serviceState.backgroundStandby -> "后台休眠"
-                                        serviceState.running -> "车机离线"
-                                        else -> "正在重连"
-                                    },
+                                    text = uiStatus.carBadgeText,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
-                                    color = if (online) semantic.onlineText else semantic.offlineText,
+                                    color = badgeTextColor,
                                 )
                             }
                         }
@@ -1091,6 +1108,81 @@ private fun HomeCockpitScreen(
                                     } else {
                                         MaterialTheme.colorScheme.primary
                                     },
+                                )
+                            }
+                        }
+
+                        // Phone Signaling Channel Strip
+                        val signalingUi = CastStartRequestPolicy.resolvePhoneSignalingUi(serviceState, wifi)
+                        val sigDotColor = when (signalingUi.signalingTone) {
+                            PhoneStatusTone.ONLINE -> semantic.onlineDot
+                            PhoneStatusTone.NEUTRAL -> semantic.offlineDot
+                            PhoneStatusTone.WARN -> semantic.onWarnContainer
+                            PhoneStatusTone.ERROR -> semantic.dangerText
+                        }
+                        val sigActionColor = when (signalingUi.signalingTone) {
+                            PhoneStatusTone.ONLINE -> MaterialTheme.colorScheme.onSurfaceVariant
+                            PhoneStatusTone.NEUTRAL -> MaterialTheme.colorScheme.primary
+                            PhoneStatusTone.WARN -> semantic.onWarnContainer
+                            PhoneStatusTone.ERROR -> semantic.dangerText
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(onClick = onRefreshState),
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(sigDotColor),
+                                        )
+                                        val sigLabel = buildAnnotatedString {
+                                            append("信令通道：")
+                                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                                                append(signalingUi.signalingStripText)
+                                            }
+                                        }
+                                        Text(
+                                            text = sigLabel,
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = signalingUi.signalingActionText,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = sigActionColor,
+                                    )
+                                }
+                            }
+
+                            signalingUi.vpnSignalingHint?.let { vpnHint ->
+                                Text(
+                                    text = vpnHint,
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp,
+                                    color = semantic.dangerText,
+                                    modifier = Modifier.padding(horizontal = 4.dp),
                                 )
                             }
                         }
@@ -1246,13 +1338,10 @@ private fun HomeCockpitScreen(
                             }
 
                             val canStartCast = serviceState.webOnline && isActivatedReady && !serviceState.castRequestPending
-                            val startLabel = when {
-                                serviceState.webChecking -> "正在确认车机状态…"
-                                !serviceState.webOnline -> "等待车机上线后开始"
-                                !isActivatedReady -> "请先完成上方激活"
-                                serviceState.castRequestPending -> "正在发起投屏…"
-                                else -> "开始投屏"
-                            }
+                            val startLabel = CastStartRequestPolicy.resolveStartButtonLabel(
+                                state = serviceState,
+                                isActivatedReady = isActivatedReady,
+                            )
 
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Button(

@@ -153,6 +153,44 @@ export function evaluateDataPlaneRecovery(params: {
   };
 }
 
+export interface SignalingBadgeDescriptor {
+  dotClass: "online" | "connecting" | "warn" | "error";
+  label: string;
+  title: string;
+}
+
+export function formatSignalingBadgeState(
+  state: "disconnected" | "connecting" | "connected" | "reconnecting",
+): SignalingBadgeDescriptor {
+  switch (state) {
+    case "connected":
+      return {
+        dotClass: "online",
+        label: "信令在线",
+        title: "云端信令已连接（点击查看链路诊断）",
+      };
+    case "connecting":
+      return {
+        dotClass: "connecting",
+        label: "信令连接中",
+        title: "正在连接云端信令服务器（点击查看链路诊断）",
+      };
+    case "reconnecting":
+      return {
+        dotClass: "warn",
+        label: "信令重连中",
+        title: "云端信令断开，正在后台自动重连（点击查看链路诊断）",
+      };
+    case "disconnected":
+    default:
+      return {
+        dotClass: "error",
+        label: "信令离线",
+        title: "云端信令未连接（点击查看链路诊断）",
+      };
+  }
+}
+
 export function formatCastStatusText(params: {
   connectionState: RTCPeerConnectionState | "idle";
   transportPath: TransportPath;

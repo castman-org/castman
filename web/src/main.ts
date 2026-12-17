@@ -39,6 +39,7 @@ import {
 import {
   formatCastStatusText,
   formatNetworkMismatchGuidance,
+  formatSignalingBadgeState,
   shouldIgnoreSignalingPeerOffline,
 } from "./core/connectionPolicy.ts";
 import { DisplaySlot } from "./core/displaySlot.ts";
@@ -77,6 +78,7 @@ import {
   SignalingClient,
   type LatestApkInfo,
   type PairingStartResponse,
+  type SignalingConnectionState,
 } from "./core/signaling.ts";
 import {
   canAddSlot,
@@ -112,6 +114,9 @@ const themeCtrl = initAutoTheme(syncThemeUi);
 
 // UI elements — Topbar & Dock
 const connDot = $<HTMLElement>("conn-dot");
+const signalingBadge = $<HTMLButtonElement>("signaling-badge");
+const signalingDot = $<HTMLElement>("signaling-dot");
+const signalingBadgeText = $<HTMLElement>("signaling-badge-text");
 const metricsBadge = $<HTMLElement>("metrics-badge");
 const btnBrowserLabel = $<HTMLButtonElement>("btn-browser-label");
 const browserLabelText = $<HTMLElement>("browser-label-text");
@@ -718,6 +723,16 @@ function setConnectionIndicator(
   btnBrowserLabel.title = `${browserLabel} · ${text}（点击修改当前车机名称）`;
 }
 
+function updateSignalingBadge(
+  state: SignalingConnectionState = signaling.getConnectionState(),
+): void {
+  const desc = formatSignalingBadgeState(state);
+  signalingDot.className = `status-dot ${desc.dotClass}`;
+  signalingBadgeText.textContent = desc.label;
+  signalingBadge.title = desc.title;
+  signalingBadge.dataset.state = state;
+}
+
 const THEME_SUN_SVG = `<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>`;
 const THEME_MOON_SVG = `<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>`;
 
@@ -940,7 +955,12 @@ function closeOverlay(overlay: HTMLElement): void {
 migrationDownload.addEventListener("click", () => closeOverlay(migrationModal));
 
 const signaling = new SignalingClient({
+  onStateChange: (state) => {
+    updateSignalingBadge(state);
+    refreshLiveDiagPanel();
+  },
   onPhonePresence: (state) => {
+    webrtc.notifyPhonePresence(state);
     phoneOnline = state === "online";
     phoneCheck = state === "checking" || state === "unresponsive" ? state : null;
     if (!phoneOnline) {
@@ -4057,6 +4077,7 @@ function bindUI(): void {
   });
 
   const openDiagFromVersion = () => openDiagnostics("link");
+  signalingBadge.addEventListener("click", openDiagFromVersion);
   document.getElementById("topbar-version-badge")?.addEventListener(
     "click",
     openDiagFromVersion,
@@ -4733,6 +4754,7 @@ async function bootstrap(): Promise<void> {
     history.replaceState(null, "", cleanedUrl);
   }
   renderWebBuildInfo();
+  updateSignalingBadge();
   initDisplaySlots();
   bindUI();
   initAlphaIndexInteraction();

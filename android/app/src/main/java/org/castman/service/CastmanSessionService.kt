@@ -63,6 +63,15 @@ import java.net.Socket
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
+enum class SignalingConnectionState {
+    DISCONNECTED,
+    CONNECTING,
+    CONNECTED,
+    RECONNECTING,
+    STANDBY,
+    ERROR,
+}
+
 data class CastLiveMetrics(
     val touchAccepted: Boolean? = null,
     val activeSlots: Int = 0,
@@ -85,7 +94,9 @@ data class CastServiceState(
     val pendingRemoteCast: Boolean = false,
     val castRequestPending: Boolean = false,
     val notificationAccessGranted: Boolean = false,
+    val signalingState: SignalingConnectionState = SignalingConnectionState.DISCONNECTED,
     val signalingStatus: String = "未连接",
+    val signalingError: String? = null,
     val webrtcState: String = "IDLE",
     val transportPath: String = "unknown",
     val audioToCar: Boolean = false,
@@ -148,6 +159,10 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
 
         fun probeWebPresence() {
             activeInstance?.requestImmediateWebProbe()
+        }
+
+        fun reconnectOrProbeSignaling() {
+            activeInstance?.requestReconnectOrProbeSignaling()
         }
 
         internal fun decideScreenReceiverAction(
@@ -289,12 +304,40 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     private val defaultNetwork = object : android.net.ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: android.net.Network) {
             DiagnosticLogStore.info("NET", "default network available")
-            signaling.setOffline(false)
+            if (pairingStore.loadPairing() != null &&
+                !stopping &&
+                !_state.value.backgroundStandby &&
+                signalingTerminatedStatus == null &&
+                !signaling.isConnected()
+            ) {
+                _state.update {
+                    it.copy(
+                        signalingState = SignalingConnectionState.CONNECTING,
+                        signalingStatus = "正在连接信令…",
+                        signalingError = null,
+                    )
+                }
+            }
+            signaling.onNetworkAvailable()
             networkGuard.refresh()
         }
         override fun onLost(network: android.net.Network) {
             DiagnosticLogStore.warn("NET", "default network lost")
-            signaling.setOffline(connectivity?.activeNetwork == null)
+            val hasActive = connectivity?.activeNetwork != null
+            signaling.setOffline(!hasActive)
+            if (!hasActive &&
+                !signaling.isConnected() &&
+                signalingTerminatedStatus == null &&
+                !_state.value.backgroundStandby
+            ) {
+                _state.update {
+                    it.copy(
+                        signalingState = SignalingConnectionState.DISCONNECTED,
+                        signalingStatus = "无可用网络",
+                        signalingError = "no_network",
+                    )
+                }
+            }
             networkGuard.refresh()
         }
     }
@@ -493,12 +536,33 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                         signaling.isConnectingOrConnectedTo(serverUrl, roomId, passcode, phoneId, pairEpoch)
                     ) {
                         if (signaling.isConnected()) {
+                            _state.update {
+                                it.copy(
+                                    signalingState = SignalingConnectionState.CONNECTED,
+                                    signalingError = null,
+                                )
+                            }
                             publishReadiness()
                             requestImmediateWebProbe()
+                        } else {
+                            _state.update {
+                                it.copy(
+                                    signalingState = SignalingConnectionState.CONNECTING,
+                                    signalingStatus = "正在连接信令…",
+                                    signalingError = null,
+                                )
+                            }
                         }
                     } else {
                         sessionGen.incrementAndGet()
                         clearPendingCastRequest()
+                        _state.update {
+                            it.copy(
+                                signalingState = SignalingConnectionState.CONNECTING,
+                                signalingStatus = "正在连接信令…",
+                                signalingError = null,
+                            )
+                        }
                         signaling.connect(
                             baseUrl = serverUrl,
                             roomId = roomId,
@@ -717,7 +781,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 webChecking = false,
                 backgroundStandby = true,
                 pendingRemoteCast = false,
+                signalingState = SignalingConnectionState.STANDBY,
                 signalingStatus = "后台休眠（零网络开销）",
+                signalingError = null,
             )
         }
         scope.launch(sessionCommands) {
@@ -794,7 +860,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 castPaused = false,
                 backgroundStandby = false,
                 castRequestPending = false,
+                signalingState = SignalingConnectionState.CONNECTING,
                 signalingStatus = "正在连接信令…",
+                signalingError = null,
                 webrtcState = "IDLE",
                 transportPath = "unknown",
                 audioToCar = false,
@@ -1030,7 +1098,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 backgroundStandby = false,
                 pendingRemoteCast = false,
                 castRequestPending = false,
+                signalingState = SignalingConnectionState.DISCONNECTED,
                 signalingStatus = "未配对",
+                signalingError = null,
                 networkMismatch = null,
                 lastError = null,
             )
@@ -1066,7 +1136,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                     backgroundStandby = false,
                     pendingRemoteCast = false,
                     castRequestPending = false,
+                    signalingState = SignalingConnectionState.DISCONNECTED,
                     signalingStatus = "未配对",
+                    signalingError = null,
                     networkMismatch = null,
                     lastError = null,
                 )
@@ -1457,6 +1529,33 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         }
     }
 
+    private fun requestReconnectOrProbeSignaling() {
+        if (stopping || _state.value.backgroundStandby) return
+        if (signaling.isConnected()) {
+            requestImmediateWebProbe()
+            return
+        }
+        signalingTerminatedStatus = null
+        val paired = pairingStore.loadPairing() ?: return
+        if (paired.roomId.isBlank() || paired.serverUrl.isBlank()) return
+        _state.update {
+            it.copy(
+                signalingState = SignalingConnectionState.CONNECTING,
+                signalingStatus = "正在重连信令…",
+                signalingError = null,
+            )
+        }
+        if (!signaling.reconnectNow()) {
+            connectStandbyRoom(
+                serverUrl = paired.serverUrl,
+                roomId = paired.roomId,
+                passcode = paired.passcode,
+                pairEpoch = paired.pairEpoch,
+                browserLabel = paired.browserLabel.ifBlank { "车机浏览器" },
+            )
+        }
+    }
+
     private fun applyPairingSnapshot(pairing: JSONObject) {
         val label = pairing.optString("browserLabel").trim()
         val epoch = pairing.optInt("pairEpoch", 0)
@@ -1498,7 +1597,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                     running = true,
                     paired = true,
                     roomId = roomId,
+                    signalingState = SignalingConnectionState.CONNECTED,
                     signalingStatus = "已连接车机信令",
+                    signalingError = null,
                     webrtcState = webrtc.currentDisplayState(),
                     transportPath = webrtc.getTransportPath(),
                     activation = act,
@@ -1594,7 +1695,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 backgroundStandby = false,
                 pendingRemoteCast = false,
                 notificationAccessGranted = notifGranted,
+                signalingState = SignalingConnectionState.DISCONNECTED,
                 signalingStatus = "未配对",
+                signalingError = null,
                 activation = act,
                 wifi = wifi,
                 thermalStatus = thermalStatus,
@@ -1617,6 +1720,19 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
             webPresence.reset()
             lastLoggedWebPresence = WebPresenceState.OFFLINE
         }
+        val terminalClose = terminated != null ||
+            reason.contains("superseded", ignoreCase = true) ||
+            reason.contains("4002") ||
+            reason.contains("room_unrecoverable", ignoreCase = true) ||
+            reason.contains("4004") ||
+            reason.contains("replaced_by_self", ignoreCase = true) ||
+            reason.contains("4003")
+        val nextSignalingState = when {
+            _state.value.backgroundStandby -> SignalingConnectionState.STANDBY
+            terminalClose -> SignalingConnectionState.ERROR
+            connectivity?.activeNetwork == null -> SignalingConnectionState.DISCONNECTED
+            else -> SignalingConnectionState.RECONNECTING
+        }
         val statusText = when {
             terminated != null -> terminated
             reason.contains("superseded", ignoreCase = true) || reason.contains("4002") ->
@@ -1629,12 +1745,16 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 "信令断开（热点 LAN 直连运行中，后台重连…）"
             webrtc.isDataPlaneActive() ->
                 "信令断开（投屏运行中，后台重连…）"
+            nextSignalingState == SignalingConnectionState.DISCONNECTED ->
+                "无可用网络"
             else ->
                 "信令断开（重连中）: $reason"
         }
         _state.update {
             it.copy(
+                signalingState = nextSignalingState,
                 signalingStatus = statusText,
+                signalingError = if (nextSignalingState == SignalingConnectionState.STANDBY) null else reason.ifBlank { null },
                 webOnline = if (terminated != null || !webrtc.isDataPlaneActive()) false else it.webOnline,
                 webChecking = if (terminated != null || !webrtc.isDataPlaneActive()) false else it.webChecking,
             )
@@ -1651,7 +1771,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         }
         _state.update {
             it.copy(
+                signalingState = SignalingConnectionState.ERROR,
                 signalingStatus = status,
+                signalingError = reason.ifBlank { "superseded" },
                 casting = webrtc.isDataPlaneActive(),
                 webrtcState = if (webrtc.isDataPlaneActive()) webrtc.currentDisplayState() else "IDLE",
                 transportPath = if (webrtc.isDataPlaneActive()) webrtc.getTransportPath() else "unknown",
@@ -1671,7 +1793,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
             }
             _state.update {
                 it.copy(
+                    signalingState = SignalingConnectionState.ERROR,
                     signalingStatus = status,
+                    signalingError = code,
                     casting = webrtc.isDataPlaneActive(),
                     webrtcState = if (webrtc.isDataPlaneActive()) webrtc.currentDisplayState() else "IDLE",
                     transportPath = if (webrtc.isDataPlaneActive()) webrtc.getTransportPath() else "unknown",

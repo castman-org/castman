@@ -6,6 +6,7 @@ import {
   FAILED_REBUILD_DELAY_MS,
   formatCastStatusText,
   formatNetworkMismatchGuidance,
+  formatSignalingBadgeState,
   HOTSPOT_CONNECT_WATCHDOG_MS,
   isLanDirectPath,
   isRetryableNetworkMismatch,
@@ -222,4 +223,27 @@ test("isRetryableNetworkMismatch and evaluateInitialConnectFailure auto-retry bo
     mismatchReason: "lan_blocked",
   });
   assert.equal(offline.kind, "stop");
+});
+
+test("formatSignalingBadgeState renders distinct topbar states across all signaling states", () => {
+  assert.deepEqual(formatSignalingBadgeState("connected"), {
+    dotClass: "online",
+    label: "信令在线",
+    title: "云端信令已连接（点击查看链路诊断）",
+  });
+  assert.deepEqual(formatSignalingBadgeState("connecting"), {
+    dotClass: "connecting",
+    label: "信令连接中",
+    title: "正在连接云端信令服务器（点击查看链路诊断）",
+  });
+  assert.deepEqual(formatSignalingBadgeState("reconnecting"), {
+    dotClass: "warn",
+    label: "信令重连中",
+    title: "云端信令断开，正在后台自动重连（点击查看链路诊断）",
+  });
+  assert.deepEqual(formatSignalingBadgeState("disconnected"), {
+    dotClass: "error",
+    label: "信令离线",
+    title: "云端信令未连接（点击查看链路诊断）",
+  });
 });

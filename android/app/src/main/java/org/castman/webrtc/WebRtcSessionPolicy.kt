@@ -18,6 +18,24 @@ object WebRtcSessionPolicy {
         CHANNEL_CLOSED,
     }
 
+    enum class LanWatchdogAction {
+        ALREADY_CONNECTED,
+        DATA_CHANNEL_TIMEOUT,
+        SIGNALING_ANSWER_TIMEOUT,
+        NETWORK_MISMATCH,
+    }
+
+    fun classifyLanWatchdogTimeout(
+        channelsReady: Boolean,
+        effectiveState: String,
+        remoteDescriptionSet: Boolean,
+    ): LanWatchdogAction {
+        if (channelsReady) return LanWatchdogAction.ALREADY_CONNECTED
+        if (effectiveState == "CONNECTED") return LanWatchdogAction.DATA_CHANNEL_TIMEOUT
+        if (!remoteDescriptionSet) return LanWatchdogAction.SIGNALING_ANSWER_TIMEOUT
+        return LanWatchdogAction.NETWORK_MISMATCH
+    }
+
     data class ParsedIceCandidate(
         val foundation: String,
         val component: Int,

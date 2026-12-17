@@ -338,6 +338,12 @@ test("castman branding and media controls match the web app and manifest", () =>
   assert.match(indexHtml, /id="btn-browser-label"[\s\S]*?class="car-label-edit-icon"/);
   assert.match(mainCss, /\.topbar-brand\s*\{[\s\S]*?font-weight:\s*600;/);
   assert.match(indexHtml, /id="btn-standby-start-cast"[^>]*>开始投屏<\/button>/);
+  assert.match(
+    indexHtml,
+    /class="topbar-right"[\s\S]*?id="signaling-badge"[\s\S]*?id="metrics-badge"/,
+  );
+  assert.match(mainTs, /updateSignalingBadge/);
+  assert.match(mainTs, /onStateChange:/);
   assert.match(indexHtml, /id="standby-device-icon"/);
   assert.match(indexHtml, /id="paired-app-version"/);
   assert.match(indexHtml, /id="btn-paired-app-update"/);
