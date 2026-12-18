@@ -532,7 +532,7 @@ function showConnectionError(err: ConnectionErrorState): void {
     } else if (phoneOnline) {
       btnStandbyStartCast.textContent = "重试投屏";
     } else if (isPendingWakeActive()) {
-      btnStandbyStartCast.textContent = "取消远程唤醒投屏（等待手机打开 App…）";
+      btnStandbyStartCast.textContent = "取消远程唤醒";
     } else {
       btnStandbyStartCast.textContent = "远程唤醒并开始投屏";
     }
@@ -2098,7 +2098,7 @@ function updatePairingUiVisibility(): void {
         pairedReadinessSummary.textContent = "正在等待手机确认连接…";
       } else if (pendingWake) {
         pairedReadinessSummary.textContent =
-          "已预约开投（2 分钟有效）· 打开手机 App 自动开投";
+          "正在等待手机响应，请求 2 分钟内有效";
       } else if (standbyMode) {
         pairedReadinessSummary.textContent =
           "手机后台待机（零耗电）· 点下方远程唤醒并打开 App";
@@ -2136,7 +2136,7 @@ function updatePairingUiVisibility(): void {
           ? "重试投屏"
           : "开始投屏";
       } else if (pendingWake) {
-        btnStandbyStartCast.textContent = "取消远程唤醒投屏（等待手机打开 App…）";
+        btnStandbyStartCast.textContent = "取消远程唤醒";
       } else {
         btnStandbyStartCast.textContent = "远程唤醒并开始投屏";
       }
@@ -4333,7 +4333,7 @@ function bindUI(): void {
           cmdType: "session.wake_request",
           payload: { browserLabel },
         });
-        showToast("已发送远程唤醒请求，打开手机 castman 即可自动开始投屏", "info");
+        showToast("已请求自动投屏。若手机未响应，请打开 castman", "info");
       }
       return;
     }

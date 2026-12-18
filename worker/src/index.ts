@@ -1,6 +1,7 @@
 import {
   isValidRoomId,
   PAIR_CODE_RE,
+  WAKE_SOCKET_PREFIX,
   type HealthResponse,
 } from "@castman/shared";
 import { verifyPasscode } from "./auth.ts";
@@ -416,11 +417,13 @@ export default {
     }
 
     // 5. WebSocket Signaling Room (Durable Object per roomId)
-    if (url.pathname.startsWith("/ws/room/")) {
+    const socketPrefix = url.pathname.startsWith(WAKE_SOCKET_PREFIX)
+      ? WAKE_SOCKET_PREFIX : "/ws/room/";
+    if (url.pathname.startsWith(socketPrefix)) {
       let roomId = "";
       try {
         roomId = decodeURIComponent(
-          url.pathname.slice("/ws/room/".length),
+          url.pathname.slice(socketPrefix.length),
         ).trim();
       } catch {
         return jsonResponse(

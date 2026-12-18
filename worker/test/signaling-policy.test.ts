@@ -4,6 +4,7 @@ import {
   MIN_ALARM_DELAY_MS,
   PENDING_CAST_TTL_MS,
   SOCKET_IDLE_TIMEOUT_MS,
+  canWatchWake,
   computeNextIdleAlarmAt,
   computePendingCastWindow,
   evaluatePhonePairingAccess,
@@ -216,4 +217,16 @@ test("socket idle expiration and alarm scheduling handle legacy attachments and 
   assert.equal(parseProbeCapableParam("true"), true);
   assert.equal(parseProbeCapableParam("0"), false);
   assert.equal(parseProbeCapableParam(null), false);
+});
+
+test("only a currently paired browser and phone can subscribe to remote wake", () => {
+  const paired = { paired: true, pairEpoch: 2, pairedPhoneId: "phone", browserId: "browser" };
+  assert.equal(canWatchWake(paired, "phone", "browser", 2), true);
+  for (const epoch of [0, 1, 3, undefined, null]) {
+    assert.equal(canWatchWake(paired, "phone", "browser", epoch), false);
+  }
+  assert.equal(canWatchWake({ ...paired, paired: false }, "phone", "browser", 2), false);
+  assert.equal(canWatchWake(paired, "another", "browser", 2), false);
+  assert.equal(canWatchWake(paired, "phone", "another", 2), false);
+  assert.equal(canWatchWake({ paired: true, pairEpoch: 2 }, undefined, undefined, 2), false);
 });

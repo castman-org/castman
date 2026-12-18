@@ -101,6 +101,7 @@ class PairingStore(context: Context) {
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_PASSCODE = "passcode"
         private const val KEY_LAST_ROOM = "last_room"
+        internal const val KEY_INACTIVE_BROWSERS = "inactive_browsers"
         private const val KEY_PAIRED_ROOM_ID = "paired_room_id"
         private const val KEY_PAIR_EPOCH = "pair_epoch"
         private const val KEY_BROWSER_ID = "browser_id"
@@ -156,7 +157,7 @@ class PairingStore(context: Context) {
 
     // Keep the active entry in the legacy keys so upgrades need no data migration.
     fun savedBrowsers(): List<PairedCarInfo> {
-        val entries = runCatching { JSONArray(prefs.getString("inactive_browsers", "[]")) }
+        val entries = runCatching { JSONArray(prefs.getString(KEY_INACTIVE_BROWSERS, "[]")) }
             .getOrElse { JSONArray() }
         return buildList {
             loadPairing()?.let { add(it) }
@@ -178,7 +179,7 @@ class PairingStore(context: Context) {
                 .put("id", entry.browserId).put("label", entry.browserLabel)
                 .put("server", entry.serverUrl).put("pass", entry.passcode))
         }
-        return putString("inactive_browsers", array.toString())
+        return putString(KEY_INACTIVE_BROWSERS, array.toString())
     }
 
     private fun aliasKey(info: PairedCarInfo) =
@@ -197,6 +198,19 @@ class PairingStore(context: Context) {
         if (info !in inactive) return false
         prefs.edit().inactive(inactive - info).remove(aliasKey(info)).apply()
         return true
+    }
+
+    internal fun claimWake(info: PairedCarInfo, wake: BrowserWake): Boolean {
+        if (!wake.validFor(info, prefs.getLong("last_browser_wake", 0L), System.currentTimeMillis())) return false
+        if (loadPairing()?.sameRoom(info) == true || info !in savedBrowsers()) return false
+        prefs.edit().putLong("last_browser_wake", wake.requested).apply()
+        return true
+    }
+
+    internal fun noteActiveWake(requested: Long) {
+        if (requested > prefs.getLong("last_browser_wake", 0L)) {
+            prefs.edit().putLong("last_browser_wake", requested).apply()
+        }
     }
 
     fun select(info: PairedCarInfo) = savePairing(info.roomId, info.pairEpoch,

@@ -10,6 +10,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -38,6 +39,7 @@ import org.castman.protocol.LoopbackStreamType
 import org.castman.protocol.NcCmd
 import org.castman.protocol.WireNegotiation
 import org.castman.protocol.CastmanProtocol
+import org.castman.signaling.BrowserWakeMonitor
 import org.castman.signaling.EdgeSignalingClient
 import org.castman.signaling.PairingStore
 import org.castman.signaling.SignalingListener
@@ -280,6 +282,25 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     private val sessionCommands = Dispatchers.IO.limitedParallelism(1)
     private lateinit var privilege: PrivilegeManager
     private lateinit var pairingStore: PairingStore
+    private val wakeMonitor by lazy {
+        BrowserWakeMonitor(scope, pairingStore) { target ->
+            if (!stopping && !_state.value.backgroundStandby && isSelectedRoom()) {
+                val saved = pairingStore.select(target)
+                connectStandbyRoom(saved.serverUrl, saved.roomId, saved.passcode, saved.pairEpoch, saved.browserLabel)
+                if (!appInForeground) handleAppBackground()
+            }
+        }
+    }
+
+    private val browserListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == PairingStore.KEY_INACTIVE_BROWSERS) refreshWakeMonitor()
+    }
+
+    private fun refreshWakeMonitor() {
+        scope.launch(Dispatchers.Main) {
+            wakeMonitor.refresh(!stopping && _state.value.running && !_state.value.backgroundStandby)
+        }
+    }
     private lateinit var appCatalog: AppCatalogManager
     private lateinit var networkGuard: HotspotNetworkGuard
     private lateinit var signaling: EdgeSignalingClient
@@ -420,12 +441,14 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 }
             }
             signaling.onNetworkAvailable()
+            refreshWakeMonitor()
             networkGuard.refresh()
         }
         override fun onLost(network: android.net.Network) {
             DiagnosticLogStore.warn("NET", "default network lost")
             val hasActive = connectivity?.activeNetwork != null
             signaling.setOffline(!hasActive)
+            if (!hasActive) scope.launch(Dispatchers.Main) { wakeMonitor.refresh(false) }
             if (!hasActive &&
                 !signaling.isConnected() &&
                 signalingTerminatedStatus == null &&
@@ -451,6 +474,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         activeInstance = this
         privilege = PrivilegeManager(this)
         pairingStore = PairingStore(this)
+        PairingStore.openPrefs(this).registerOnSharedPreferenceChangeListener(browserListener)
         appCatalog = AppCatalogManager(this)
         networkGuard = HotspotNetworkGuard(this)
         networkGuard.startObserving()
@@ -794,6 +818,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     override fun onDestroy() {
         DiagnosticLogStore.info("APP", "service destroyed")
+        PairingStore.openPrefs(this).unregisterOnSharedPreferenceChangeListener(browserListener)
         if (activeInstance === this) activeInstance = null
         runCatching { carBluetoothMonitor.stop() }
         CastNotificationListenerService.removeObserver(notificationObserver)
@@ -1194,6 +1219,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 carBluetoothKeepAliveActive = false,
             )
         }
+        refreshWakeMonitor()
         scope.launch(sessionCommands) {
             if (signaling.isConnected()) {
                 signaling.sendCommand("phone.standby")
@@ -1246,7 +1272,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         pendingStopJob = null
 
         // If switching rooms/epochs, tear down any old media plane first
-        if (webrtc.isDataPlaneActive() || daemonSocket != null) {
+        if (_state.value.casting || webrtc.isDataPlaneActive() || daemonSocket != null) {
             releaseCastResources(notifyRemote = true)
         }
 
@@ -1282,6 +1308,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 lastError = null,
             )
         }
+        refreshWakeMonitor()
         syncIdleNotification()
         requestTileRefresh()
 
@@ -1508,6 +1535,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
 
         pairingStore.clearPairing()
         stopping = true
+        refreshWakeMonitor()
         standbyGen.incrementAndGet()
         activeRoomId = ""
         activePairEpoch = 0
@@ -2008,6 +2036,9 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         val label = pairing.optString("browserLabel").trim()
         val epoch = pairing.optInt("pairEpoch", 0)
         val pendingExpiresAt = pairing.optLong("pendingCastExpiresAt", 0L)
+        if (pendingExpiresAt > System.currentTimeMillis()) {
+            pairingStore.noteActiveWake(pairing.optLong("pendingCastRequestedAt"))
+        }
         val hasPendingWake = pendingExpiresAt > System.currentTimeMillis() &&
             !_state.value.casting &&
             !webrtc.isDataPlaneActive()
@@ -2119,6 +2150,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         signalingTerminatedStatus = "车机端已解除配对"
         pairingStore.clearPairing()
         stopping = true
+        refreshWakeMonitor()
         activeRoomId = ""
         activePairEpoch = 0
         manualCastPaused = false
@@ -2353,13 +2385,15 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     private fun handleSessionCommand(cmdType: String, payload: JSONObject?, negotiationId: String?, local: Boolean) {
+        val generation = sessionGen.get()
+        fun stale() = stopping || sessionGen.get() != generation
         when (cmdType) {
             "device.probe" -> publishReadiness()
             "session.unavailable" -> if (negotiationId != null && payload?.optString("reason") == "protocol_mismatch") {
                 onProtocolMismatch(negotiationId)
             }
             "session.negotiate" -> scope.launch(sessionCommands) {
-                if (stopping) return@launch
+                if (stale()) return@launch
                 if (negotiationId != null && webrtc.hasNegotiation(negotiationId)) return@launch
                 val protocol = WireNegotiation.fromRequest(payload)
                 if (protocol == null || (!protocol.legacy && negotiationId.isNullOrBlank())) {
@@ -2378,6 +2412,11 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 networkGuard.acquireWifiHold()
                 acquireKeepAliveLocks()
                 val wifi = networkGuard.refresh()
+                if (stale()) {
+                    networkGuard.releaseWifiHold()
+                    releaseKeepAliveLocks()
+                    return@launch
+                }
                 if (!wifi.wifiConnected || wifi.links.isEmpty()) {
                     val diagnosis = HotspotNetworkGuard.diagnoseNetworkMismatch(wifi, emptyList(), false)
                     _state.update { it.copy(wifi = wifi, casting = false, pendingRemoteCast = false) }
@@ -2404,7 +2443,12 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 }
                 scope.launch(Dispatchers.Main.immediate) { if (_state.value.casting) cancelCountdown() }
                 startForegroundSafe()
-                if (!ensureDaemonConnected()) {
+                val connected = ensureDaemonConnected()
+                if (stale()) {
+                    closeDaemonSocket()
+                    return@launch
+                }
+                if (!connected) {
                     val detail = "手机投屏服务未启动。请在手机 App 内重新激活无线调试或 ADB 后重试。"
                     _state.update { it.copy(casting = false, lastError = detail) }
                     networkGuard.releaseWifiHold()
@@ -2416,7 +2460,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 webrtc.startOffer(iceRestart, negotiationId, local, protocol)
             }
             "network.mismatch" -> scope.launch(sessionCommands) {
-                if (stopping || webrtc.isDataPlaneActive()) return@launch
+                if (stale() || webrtc.isDataPlaneActive()) return@launch
                 clearPendingCastRequest()
                 val reason = payload?.optString("reason").orEmpty()
                 val detail = payload?.optString("detail").orEmpty()
@@ -2424,6 +2468,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 Log.w(TAG, "Received remote network.mismatch (reason=$reason): closing PeerConnection")
                 releaseCastResources(notifyRemote = false)
                 val wifi = networkGuard.refresh()
+                if (stale()) return@launch
                 _state.update {
                     it.copy(
                         casting = false,
@@ -2442,6 +2487,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 refreshNotification()
             }
             "session.end" -> scope.launch(sessionCommands) {
+                if (stale()) return@launch
                 clearPendingCastRequest()
                 releaseCastResources(notifyRemote = false)
                 _state.update {

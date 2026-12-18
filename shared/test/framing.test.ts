@@ -19,6 +19,7 @@ import {
   VIDEO_HEADER_SIZE,
   VIDEO_MAGIC_0,
   VIDEO_MAGIC_1,
+  WAKE_SOCKET_PREFIX,
   WIRE_VERSION,
   encodeAudioPacket,
   encodeVideoChunks,
@@ -301,6 +302,7 @@ test("shared protocol matches cross-language protocol-contract.json", () => {
     Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
   assert.equal(WIRE_VERSION, contract.wireVersion);
+  assert.equal(WAKE_SOCKET_PREFIX, contract.wakeSocketPrefix);
   assert.deepEqual(STAGE_IDS, contract.stageIds);
   assert.equal(HOME_SCREEN_TARGET, contract.homeScreenTarget);
   assert.equal(DEFAULT_VIDEO_CHUNK_BYTES, contract.defaultVideoChunkBytes);

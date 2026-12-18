@@ -1,4 +1,4 @@
-import type { PeerRole, SignalingMessage } from "@castman/shared";
+import type { PeerRole, RoomPairingState, SignalingMessage } from "@castman/shared";
 
 export interface RoomPeerMeta {
   role: PeerRole;
@@ -180,4 +180,14 @@ export function computePendingCastWindow(
     requestedAt: nowMs,
     expiresAt: nowMs + safeTtl,
   };
+}
+
+export function canWatchWake(
+  state: RoomPairingState,
+  phoneId: string | undefined,
+  browserId: string | undefined,
+  epoch: number | null | undefined,
+): boolean {
+  return state.paired && !!phoneId && !!browserId && state.pairEpoch > 0 &&
+    state.pairedPhoneId === phoneId && state.browserId === browserId && state.pairEpoch === epoch;
 }

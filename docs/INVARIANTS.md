@@ -22,3 +22,7 @@ Hard constraints whose **Why** is not obvious from reading a single file. Read b
 - Cloudflare Worker carries NO media, audio, or input traffic—only SPA assets, signaling/pairing SQLite DOs (`SignalingRoom`, `PairingGrant` using additive `ALTER TABLE` migrations), APK release proxy, and 7-day TTL gzipped diagnostic logs in `APK_RELEASES` KV.
 - Diagnostics MUST exclude tokens, pairing credentials, SDP, LAN IPs, notification text, and input text, and must never interrupt casting.
 - `org.castman` is strictly isolated from the legacy NIO Cast app (`legacy/`); never mix KV manifests, signing keys, or `versionCode` across channels.
+
+## 5. Remote wake for inactive paired browsers
+- Optional `/ws/wake/<room>` sockets require the stored phone ID, browser ID and positive pairing epoch. They only receive a reduced `pairing.state` snapshot. They must never participate in peer presence, occupancy, signaling relay or media.
+- Revoke watchers on pairing changes. Android may switch only for a live, unexpired request from a still-saved pairing and must not replay a previously handled request. Unsupported servers retain manual switching through the normal room socket.

@@ -89,6 +89,7 @@ import org.castman.service.PhoneStatusTone
 import org.castman.service.WirelessPairingService
 import org.castman.signaling.EdgeSignalingClient
 import org.castman.signaling.PairedCarInfo
+import org.castman.signaling.BrowserWakeMonitor
 import org.castman.signaling.PairingStore
 import org.castman.signaling.sameRoom
 import org.castman.signaling.SignalingListener
@@ -475,9 +476,35 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
         }
     }
 
-    LaunchedEffect(serviceState.paired) {
-        if (!serviceState.paired) {
-            persistedPairing = pairingStore.loadPairing()
+    LaunchedEffect(serviceState.paired, serviceState.roomId, serviceState.pairEpoch) {
+        val saved = pairingStore.loadPairing()
+        if (saved != null && persistedPairing?.sameRoom(saved) != true) {
+            statusTip = ""
+            serverUrl = saved.serverUrl
+            passcode = saved.passcode
+            showUnpairDialog = false
+            showBrowsers = false
+        }
+        persistedPairing = saved
+    }
+
+    // After removing the active browser there may still be inactive pairings.
+    // With no session service, watch those only while the activity is visible.
+    if (persistedPairing == null && !serviceState.paired) {
+        DisposableEffect(lifecycleOwner, showBrowsers) {
+            val monitor = BrowserWakeMonitor(scope, pairingStore) { target ->
+                val saved = pairingStore.select(target)
+                connectStandbyForPairing(saved)
+            }
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_START) monitor.refresh(true)
+                if (event == Lifecycle.Event.ON_STOP) monitor.refresh(false)
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                monitor.refresh(false)
+            }
         }
     }
 

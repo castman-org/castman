@@ -109,6 +109,7 @@ object CastmanProtocol {
     const val HOME_SCREEN_TARGET = "@castman/home"
 
     const val PROTOCOL_VERSION = 1
+    const val WAKE_SOCKET_PREFIX = "/ws/wake/"
 
     const val LOOPBACK_MAGIC_0: Byte = 0x4E // 'N'
     const val LOOPBACK_MAGIC_1: Byte = 0x43 // 'C'

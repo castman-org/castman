@@ -5,6 +5,8 @@
  * Transport architecture: car-hotspot direct LAN WebRTC (zero TURN / zero STUN).
  */
 
+export const WAKE_SOCKET_PREFIX = "/ws/wake/";
+
 export const DATA_CHANNELS = {
   CONTROL: "nc.control",
   VIDEO: ["nc.video.0", "nc.video.1", "nc.video.2"] as const,
