@@ -90,6 +90,7 @@ import org.castman.service.WirelessPairingService
 import org.castman.signaling.EdgeSignalingClient
 import org.castman.signaling.PairedCarInfo
 import org.castman.signaling.PairingStore
+import org.castman.signaling.sameRoom
 import org.castman.signaling.SignalingListener
 import org.castman.update.AppReleaseInfo
 import org.castman.update.AppUpdateManager
@@ -189,6 +190,7 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
     var statusTip by remember { mutableStateOf("") }
     var wirelessTip by remember { mutableStateOf("") }
     var wirelessBusy by remember { mutableStateOf(false) }
+    var showBrowsers by remember { mutableStateOf(false) }
     var showUnpairDialog by remember { mutableStateOf(false) }
     var showManualPairDialog by remember { mutableStateOf(false) }
     var lastSilentResumeMs by remember { mutableLongStateOf(0L) }
@@ -334,7 +336,6 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
 
     suspend fun approveAndPair(targetServer: String, code: String?, explicitRoom: String?) {
         val cleanServer = targetServer.trim().trimEnd('/').ifBlank { serverUrl }
-        val previous = pairingStore.loadPairing()
         val phoneId = pairingStore.getOrCreatePhoneId()
         val helper = EdgeSignalingClient(NoopSignalingListener)
 
@@ -346,17 +347,6 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
                 statusTip = "配对码无效或已过期，请刷新车机二维码重试"
                 return
             }
-            if (previous != null && previous.roomId != res.roomId && previous.serverUrl.isNotBlank()) {
-                withContext(Dispatchers.IO) {
-                    helper.unpairRoom(
-                        previous.serverUrl,
-                        previous.roomId,
-                        previous.pairEpoch,
-                        previous.passcode,
-                        "repaired_new_car",
-                    )
-                }
-            }
             val saved = pairingStore.savePairing(
                 roomId = res.roomId,
                 pairEpoch = res.pairEpoch,
@@ -366,22 +356,15 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
                 passcode = passcode,
             )
             serverUrl = saved.serverUrl
+            passcode = saved.passcode
             persistedPairing = saved
             connectStandbyForPairing(saved)
             statusTip = "✓ 已成功配对「${saved.browserLabel}」"
         } else if (!explicitRoom.isNullOrBlank()) {
-            if (previous != null && previous.roomId != explicitRoom && previous.serverUrl.isNotBlank()) {
-                withContext(Dispatchers.IO) {
-                    helper.unpairRoom(
-                        previous.serverUrl,
-                        previous.roomId,
-                        previous.pairEpoch,
-                        previous.passcode,
-                        "repaired_new_car",
-                    )
-                }
+            val known = pairingStore.savedBrowsers().firstOrNull {
+                it.roomId == explicitRoom.trim() && it.serverUrl == cleanServer
             }
-            val saved = pairingStore.savePairing(
+            val saved = if (known != null) pairingStore.select(known) else pairingStore.savePairing(
                 roomId = explicitRoom,
                 pairEpoch = 0,
                 browserId = "",
@@ -390,6 +373,7 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
                 passcode = passcode,
             )
             serverUrl = saved.serverUrl
+            passcode = saved.passcode
             persistedPairing = saved
             connectStandbyForPairing(saved)
             statusTip = "✓ 已连接房间 $explicitRoom"
@@ -647,6 +631,9 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
                             refreshAllState()
                         }
                     },
+                    browserAlias = persistedPairing?.let(pairingStore::alias).orEmpty(),
+                    hasSaved = persistedPairing != null || pairingStore.savedBrowsers().isNotEmpty(),
+                    onBrowsers = { showBrowsers = true },
                     onScanQr = { openPortraitQrScanner() },
                     onStartCast = {
                         statusTip = ""
@@ -699,7 +686,9 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
                     onOpenDiagnostics = { navigateTo(NavRoute.Diagnostics) },
                     onOpenActivationGuide = { navigateTo(NavRoute.ActivationGuide) },
                     onOpenVersion = { navigateTo(NavRoute.Version) },
-                    onOpenManualPair = { showManualPairDialog = true },
+                    onOpenManualPair = {
+                        if (serviceState.casting) showBrowsers = true else showManualPairDialog = true
+                    },
                     onSaveServerConfig = { newUrl, newPass ->
                         val cleanUrl = newUrl.trim().trimEnd('/')
                         val cleanPass = newPass.trim()
@@ -753,8 +742,50 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
         }
     }
 
+    if (showBrowsers) {
+        BrowserSheet(
+            store = pairingStore,
+            current = persistedPairing,
+            casting = serviceState.casting,
+            onDismiss = { showBrowsers = false },
+            onSelect = { target ->
+                showBrowsers = false
+                val saved = pairingStore.select(target)
+                serverUrl = saved.serverUrl
+                passcode = saved.passcode
+                persistedPairing = saved
+                statusTip = ""
+                connectStandbyForPairing(saved)
+            },
+            onRename = { info, name ->
+                pairingStore.rename(info, name)
+                showBrowsers = false
+            },
+            onRemove = { info ->
+                showBrowsers = false
+                if (pairingStore.loadPairing()?.sameRoom(info) == true) {
+                    startServiceAction(CastmanSessionService.ACTION_UNPAIR)
+                    persistedPairing = null
+                } else if (pairingStore.forgetInactive(info)) {
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            EdgeSignalingClient(NoopSignalingListener).unpairRoom(
+                                info.serverUrl, info.roomId, info.pairEpoch, info.passcode,
+                            )
+                        }
+                        if (!ok) statusTip = "已从本机移除，未能确认浏览器端解除配对"
+                    }
+                }
+            },
+            onScan = { showBrowsers = false; openPortraitQrScanner() },
+            onManual = { showBrowsers = false; showManualPairDialog = true },
+        )
+    }
+
     if (showUnpairDialog) {
-        val label = serviceState.browserLabel.ifBlank { persistedPairing?.browserLabel ?: "当前车机" }
+        val label = persistedPairing?.let(pairingStore::alias).orEmpty().ifBlank {
+            serviceState.browserLabel.ifBlank { persistedPairing?.browserLabel ?: "当前车机" }
+        }
         AlertDialog(
             onDismissRequest = { showUnpairDialog = false },
             title = { Text("确认解除配对？") },
@@ -862,6 +893,9 @@ private fun HomeCockpitScreen(
     onStartUpdateDownload: (AppReleaseInfo) -> Unit,
     onInstallNow: () -> Unit,
     onOneTapActivate: () -> Unit,
+    browserAlias: String,
+    hasSaved: Boolean,
+    onBrowsers: () -> Unit,
     onScanQr: () -> Unit,
     onStartCast: () -> Unit,
     onStopCast: () -> Unit,
@@ -1007,6 +1041,9 @@ private fun HomeCockpitScreen(
                             )
                         }
 
+                        if (hasSaved) {
+                            TextButton(onClick = onBrowsers) { Text("切换浏览器") }
+                        }
                         Button(
                             onClick = onScanQr,
                             modifier = Modifier
@@ -1034,7 +1071,7 @@ private fun HomeCockpitScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Row(
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).clickable(onClick = onBrowsers),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -1052,12 +1089,12 @@ private fun HomeCockpitScreen(
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "已配对车机浏览器",
+                                        text = "已配对车机浏览器  ⌄",
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     Text(
-                                        text = carLabel,
+                                        text = browserAlias.ifBlank { carLabel },
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface,
@@ -1495,7 +1532,7 @@ private fun HomeCockpitScreen(
                                         modifier = Modifier
                                             .weight(1f)
                                             .clip(CircleShape)
-                                            .clickable(onClick = onScanQr),
+                                            .clickable(onClick = onBrowsers),
                                         shape = CircleShape,
                                         color = MaterialTheme.colorScheme.surface,
                                     ) {
@@ -1504,7 +1541,7 @@ private fun HomeCockpitScreen(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
-                                                text = "重新配对其他车机",
+                                                text = "切换浏览器",
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 color = MaterialTheme.colorScheme.onSurface,

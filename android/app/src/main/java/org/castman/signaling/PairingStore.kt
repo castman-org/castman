@@ -2,6 +2,7 @@ package org.castman.signaling
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
@@ -14,6 +15,15 @@ data class PairedCarInfo(
     val serverUrl: String,
     val passcode: String,
 )
+
+internal fun PairedCarInfo.sameRoom(other: PairedCarInfo) =
+    serverUrl == other.serverUrl && roomId == other.roomId
+
+internal fun PairedCarInfo.sameBrowser(other: PairedCarInfo) =
+    sameRoom(other) || (serverUrl == other.serverUrl && browserId.isNotBlank() && browserId == other.browserId)
+
+internal fun inactiveAfterSelection(saved: List<PairedCarInfo>, selected: PairedCarInfo) =
+    saved.filterNot { it.sameBrowser(selected) }
 
 /**
  * Persistent pairing & server configuration store backed by `SharedPreferences("castman_prefs")`.
@@ -144,6 +154,54 @@ class PairingStore(context: Context) {
             .apply()
     }
 
+    // Keep the active entry in the legacy keys so upgrades need no data migration.
+    fun savedBrowsers(): List<PairedCarInfo> {
+        val entries = runCatching { JSONArray(prefs.getString("inactive_browsers", "[]")) }
+            .getOrElse { JSONArray() }
+        return buildList {
+            loadPairing()?.let { add(it) }
+            for (index in 0 until entries.length()) {
+                val item = entries.optJSONObject(index) ?: continue
+                val room = item.optString("room")
+                val server = item.optString("server")
+                if (room.isBlank() || server.isBlank()) continue
+                add(PairedCarInfo(room, item.optInt("epoch"), item.optString("id"),
+                    item.optString("label"), server, item.optString("pass")))
+            }
+        }
+    }
+
+    private fun SharedPreferences.Editor.inactive(entries: List<PairedCarInfo>): SharedPreferences.Editor {
+        val array = JSONArray()
+        for (entry in entries) {
+            array.put(JSONObject().put("room", entry.roomId).put("epoch", entry.pairEpoch)
+                .put("id", entry.browserId).put("label", entry.browserLabel)
+                .put("server", entry.serverUrl).put("pass", entry.passcode))
+        }
+        return putString("inactive_browsers", array.toString())
+    }
+
+    private fun aliasKey(info: PairedCarInfo) =
+        "alias:${info.serverUrl.length}:${info.serverUrl}:${info.roomId}"
+
+    fun alias(info: PairedCarInfo) = prefs.getString(aliasKey(info), "").orEmpty()
+
+    fun rename(info: PairedCarInfo, name: String) {
+        prefs.edit().putString(aliasKey(info), name.trim()).apply()
+    }
+
+    fun forgetInactive(info: PairedCarInfo): Boolean {
+        val current = loadPairing()
+        if (current?.sameRoom(info) == true) return false
+        val inactive = savedBrowsers().filterNot { current?.sameRoom(it) == true }
+        if (info !in inactive) return false
+        prefs.edit().inactive(inactive - info).remove(aliasKey(info)).apply()
+        return true
+    }
+
+    fun select(info: PairedCarInfo) = savePairing(info.roomId, info.pairEpoch,
+        info.browserId, info.browserLabel, info.serverUrl, info.passcode)
+
     fun savePairing(
         roomId: String,
         pairEpoch: Int,
@@ -159,7 +217,24 @@ class PairingStore(context: Context) {
         val cleanLabel = browserLabel.trim().ifBlank { "车机浏览器" }
         val cleanEpoch = pairEpoch.coerceAtLeast(0)
 
+        val selected = PairedCarInfo(
+            roomId = cleanRoom,
+            pairEpoch = cleanEpoch,
+            browserId = cleanBrowserId,
+            browserLabel = cleanLabel,
+            serverUrl = cleanUrl,
+            passcode = cleanPass,
+        )
+        val saved = savedBrowsers()
+        val previous = saved.firstOrNull { it.sameBrowser(selected) }
         prefs.edit()
+            .inactive(inactiveAfterSelection(saved, selected))
+            .apply {
+                if (previous != null && !previous.sameRoom(selected)) {
+                    putString(aliasKey(selected), alias(previous))
+                    remove(aliasKey(previous))
+                }
+            }
             .putString(KEY_SERVER_URL, cleanUrl)
             .putString(KEY_PASSCODE, cleanPass)
             .putString(KEY_LAST_ROOM, cleanRoom)
@@ -169,14 +244,7 @@ class PairingStore(context: Context) {
             .putString(KEY_BROWSER_LABEL, cleanLabel)
             .apply()
 
-        return PairedCarInfo(
-            roomId = cleanRoom,
-            pairEpoch = cleanEpoch,
-            browserId = cleanBrowserId,
-            browserLabel = cleanLabel,
-            serverUrl = cleanUrl,
-            passcode = cleanPass,
-        )
+        return selected
     }
 
     fun updateBrowserLabel(label: String) {
@@ -210,7 +278,9 @@ class PairingStore(context: Context) {
     }
 
     fun clearPairing() {
+        val current = loadPairing() ?: return
         prefs.edit()
+            .remove(aliasKey(current))
             .remove(KEY_PAIRED_ROOM_ID)
             .remove(KEY_LAST_ROOM)
             .remove(KEY_PAIR_EPOCH)

@@ -1250,6 +1250,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
             releaseCastResources(notifyRemote = true)
         }
 
+        signaling.disconnect()
         activeServerUrl = serverUrl
         activePasscode = passcode
         activeRoomId = roomId
@@ -1267,6 +1268,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                 casting = false,
                 castPaused = false,
                 backgroundStandby = false,
+                pendingRemoteCast = false,
                 castRequestPending = false,
                 signalingState = SignalingConnectionState.CONNECTING,
                 signalingStatus = "正在连接信令…",
@@ -1999,7 +2001,13 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         }
     }
 
+    private fun isSelectedRoom(): Boolean {
+        val selected = pairingStore.loadPairing() ?: return false
+        return selected.roomId == activeRoomId && selected.serverUrl == activeServerUrl
+    }
+
     private fun applyPairingSnapshot(pairing: JSONObject) {
+        if (!isSelectedRoom()) return
         val label = pairing.optString("browserLabel").trim()
         val epoch = pairing.optInt("pairEpoch", 0)
         val pendingExpiresAt = pairing.optLong("pendingCastExpiresAt", 0L)
@@ -2100,6 +2108,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     override fun onPairingUnpaired(pairEpoch: Int, reason: String, by: String) {
+        if (!isSelectedRoom()) return
         Log.w(TAG, "Pairing revoked/unpaired: epoch=$pairEpoch reason=$reason by=$by")
         DiagnosticLogStore.warn("PAIR", "unpaired reason=$reason by=$by")
         sessionGen.incrementAndGet()
