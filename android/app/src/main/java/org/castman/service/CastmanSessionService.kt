@@ -179,6 +179,10 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
             activeInstance?.requestReconnectOrProbeSignaling()
         }
 
+        fun refreshWifi() {
+            activeInstance?.requestWifiRefresh()
+        }
+
         fun handleExternalBluetoothBroadcast(intent: Intent): Boolean {
             val instance = activeInstance ?: return false
             return instance.handleExternalBluetoothBroadcastInternal(intent)
@@ -449,6 +453,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         pairingStore = PairingStore(this)
         appCatalog = AppCatalogManager(this)
         networkGuard = HotspotNetworkGuard(this)
+        networkGuard.startObserving()
         signaling = EdgeSignalingClient(this)
         runCatching {
             connectivity?.registerDefaultNetworkCallback(defaultNetwork)
@@ -492,7 +497,16 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                     DiagnosticLogStore.info("NET", "wifi changed", link + ("rssi" to wifiSnap.wifiRssiDbm))
                     previous = link
                 }
-                _state.update { it.copy(wifi = wifiSnap) }
+                _state.update { cur ->
+                    val clearNoWifiError = wifiSnap.wifiConnected &&
+                        wifiSnap.links.isNotEmpty() &&
+                        cur.networkMismatch?.reason == "no_wifi"
+                    cur.copy(
+                        wifi = wifiSnap,
+                        networkMismatch = if (clearNoWifiError) null else cur.networkMismatch,
+                        lastError = if (clearNoWifiError && cur.lastError == cur.networkMismatch?.detail) null else cur.lastError,
+                    )
+                }
             }
         }
     }
@@ -784,6 +798,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         runCatching { carBluetoothMonitor.stop() }
         CastNotificationListenerService.removeObserver(notificationObserver)
         runCatching { connectivity?.unregisterNetworkCallback(defaultNetwork) }
+        runCatching { networkGuard.stopObserving() }
         unregisterThermalListener()
         unregisterScreenStateReceiver()
         stopAllInternal(notifyRemote = !stopping)
@@ -1028,6 +1043,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         standbyGen.incrementAndGet()
         stopping = false
         signalingTerminatedStatus = null
+        requestWifiRefresh()
         _state.update {
             it.copy(
                 backgroundStandby = false,
@@ -1397,39 +1413,34 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                     clearPendingCastRequest()
                     return
                 }
+                if (_state.value.castRequestPending) {
+                    return
+                }
                 castRequestTimeoutJob?.cancel()
                 castRequestTimeoutJob = null
                 val reqGen = castRequestGen.incrementAndGet()
-                startForegroundSafe("正在发起投屏 · ${resolution.browserLabel.ifBlank { resolution.roomId }}")
-                _state.update {
-                    it.copy(
-                        running = true,
-                        paired = true,
-                        roomId = resolution.roomId,
-                        browserLabel = resolution.browserLabel,
-                        pairEpoch = resolution.pairEpoch,
-                        castRequestPending = true,
-                        lastError = null,
-                    )
-                }
                 scope.launch(sessionCommands) {
                     if (castRequestGen.get() != reqGen || stopping || _state.value.casting) return@launch
                     val wifi = networkGuard.refresh()
                     if (castRequestGen.get() != reqGen || stopping || _state.value.casting) return@launch
                     if (!wifi.wifiConnected || wifi.links.isEmpty()) {
                         val diagnosis = HotspotNetworkGuard.diagnoseNetworkMismatch(wifi, emptyList(), false)
-                        clearPendingCastRequest()
-                        _state.update { it.copy(wifi = wifi) }
-                        onNetworkMismatch(diagnosis)
+                        DiagnosticLogStore.warn("NET", "network mismatch", mapOf("detail" to diagnosis.detail))
+                        _state.update {
+                            it.copy(
+                                running = true,
+                                paired = true,
+                                roomId = resolution.roomId,
+                                browserLabel = resolution.browserLabel,
+                                pairEpoch = resolution.pairEpoch,
+                                wifi = wifi,
+                                castRequestPending = false,
+                                networkMismatch = diagnosis,
+                                lastError = diagnosis.detail,
+                            )
+                        }
                         refreshNotification()
                         return@launch
-                    }
-                    _state.update {
-                        it.copy(
-                            wifi = wifi,
-                            networkMismatch = null,
-                            lastError = null,
-                        )
                     }
                     val requestId = java.util.UUID.randomUUID().toString()
                     pendingStartId = requestId
@@ -1439,10 +1450,36 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                         requestId,
                     )
                     if (!sent) {
-                        clearPendingCastRequest()
-                        _state.update { it.copy(lastError = "信令未就绪，请稍后重试") }
+                        pendingStartId = null
+                        _state.update {
+                            it.copy(
+                                running = true,
+                                paired = true,
+                                roomId = resolution.roomId,
+                                browserLabel = resolution.browserLabel,
+                                pairEpoch = resolution.pairEpoch,
+                                wifi = wifi,
+                                castRequestPending = false,
+                                networkMismatch = null,
+                                lastError = "信令未就绪，请稍后重试",
+                            )
+                        }
                         refreshNotification()
                         return@launch
+                    }
+                    startForegroundSafe("正在发起投屏 · ${resolution.browserLabel.ifBlank { resolution.roomId }}")
+                    _state.update {
+                        it.copy(
+                            running = true,
+                            paired = true,
+                            roomId = resolution.roomId,
+                            browserLabel = resolution.browserLabel,
+                            pairEpoch = resolution.pairEpoch,
+                            wifi = wifi,
+                            castRequestPending = true,
+                            networkMismatch = null,
+                            lastError = null,
+                        )
                     }
                     if (castRequestGen.get() == reqGen && !stopping && !_state.value.casting) {
                         scheduleCastRequestTimeout(reqGen, requestId)
@@ -1925,6 +1962,13 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         if (webPresence.requestImmediateProbe(SystemClock.elapsedRealtime())) {
             syncWebPresenceState()
             scheduleWebProbe()
+        }
+    }
+
+    private fun requestWifiRefresh() {
+        if (stopping) return
+        scope.launch(Dispatchers.IO) {
+            if (!stopping) networkGuard.refresh()
         }
     }
 

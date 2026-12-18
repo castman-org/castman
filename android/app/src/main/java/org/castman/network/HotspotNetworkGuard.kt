@@ -178,11 +178,65 @@ class HotspotNetworkGuard(context: Context) {
     private val wifiManager =
         appContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
 
+    private val observeLock = Any()
+    private var passiveCallback: ConnectivityManager.NetworkCallback? = null
+
     private val holdLock = Any()
     private var activeCallback: ConnectivityManager.NetworkCallback? = null
 
     private val _snapshot = MutableStateFlow(probeWifiStatus())
     val snapshot: StateFlow<HotspotWifiSnapshot> = _snapshot
+
+    fun startObserving() {
+        synchronized(observeLock) {
+            if (passiveCallback != null) {
+                refresh()
+                return
+            }
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    refresh()
+                }
+
+                override fun onCapabilitiesChanged(
+                    network: Network,
+                    networkCapabilities: NetworkCapabilities,
+                ) {
+                    refresh()
+                }
+
+                override fun onLinkPropertiesChanged(
+                    network: Network,
+                    linkProperties: LinkProperties,
+                ) {
+                    refresh()
+                }
+
+                override fun onLost(network: Network) {
+                    refresh()
+                }
+            }
+            runCatching {
+                connectivityManager.registerNetworkCallback(hotspotWifiRequest(), callback)
+                passiveCallback = callback
+            }.onFailure { t ->
+                Log.w(TAG, "registerNetworkCallback(TRANSPORT_WIFI) failed: ${t.message}")
+            }
+        }
+        refresh()
+    }
+
+    fun stopObserving() {
+        synchronized(observeLock) {
+            val cb = passiveCallback ?: return
+            passiveCallback = null
+            runCatching {
+                connectivityManager.unregisterNetworkCallback(cb)
+            }.onFailure { t ->
+                Log.w(TAG, "unregisterNetworkCallback(passive) failed: ${t.message}")
+            }
+        }
+    }
 
     fun refresh(): HotspotWifiSnapshot {
         val current = probeWifiStatus()

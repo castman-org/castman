@@ -304,4 +304,64 @@ class CastStartRequestPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun disablesStartCastAndShowsHotspotPromptWhenWifiDisconnected() {
+        val readyState = CastServiceState(
+            running = true,
+            paired = true,
+            signalingState = SignalingConnectionState.CONNECTED,
+            webOnline = true,
+            webChecking = false,
+            castRequestPending = false,
+        )
+
+        assertFalse(
+            CastStartRequestPolicy.canStartCast(
+                state = readyState,
+                isActivatedReady = true,
+                wifiConnected = false,
+            ),
+        )
+        assertEquals(
+            "请先连接车机热点",
+            CastStartRequestPolicy.resolveStartButtonLabel(
+                state = readyState,
+                isActivatedReady = true,
+                wifiConnected = false,
+            ),
+        )
+
+        assertTrue(
+            CastStartRequestPolicy.canStartCast(
+                state = readyState,
+                isActivatedReady = true,
+                wifiConnected = true,
+            ),
+        )
+        assertEquals(
+            "开始投屏",
+            CastStartRequestPolicy.resolveStartButtonLabel(
+                state = readyState,
+                isActivatedReady = true,
+                wifiConnected = true,
+            ),
+        )
+
+        assertEquals(
+            "请先完成上方激活",
+            CastStartRequestPolicy.resolveStartButtonLabel(
+                state = readyState,
+                isActivatedReady = false,
+                wifiConnected = false,
+            ),
+        )
+
+        assertFalse(CastStartRequestPolicy.canStartCast(readyState.copy(backgroundStandby = true), true, true))
+        assertFalse(CastStartRequestPolicy.canStartCast(readyState.copy(signalingState = SignalingConnectionState.RECONNECTING), true, true))
+        assertFalse(CastStartRequestPolicy.canStartCast(readyState.copy(webChecking = true), true, true))
+        assertFalse(CastStartRequestPolicy.canStartCast(readyState.copy(webOnline = false), true, true))
+        assertFalse(CastStartRequestPolicy.canStartCast(readyState, isActivatedReady = false, wifiConnected = true))
+        assertFalse(CastStartRequestPolicy.canStartCast(readyState.copy(castRequestPending = true), true, true))
+    }
 }

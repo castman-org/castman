@@ -207,7 +207,25 @@ object CastStartRequestPolicy {
         )
     }
 
-    fun resolveStartButtonLabel(state: CastServiceState, isActivatedReady: Boolean): String {
+    fun canStartCast(
+        state: CastServiceState,
+        isActivatedReady: Boolean,
+        wifiConnected: Boolean,
+    ): Boolean {
+        return !state.backgroundStandby &&
+            state.signalingState == SignalingConnectionState.CONNECTED &&
+            !state.webChecking &&
+            state.webOnline &&
+            isActivatedReady &&
+            wifiConnected &&
+            !state.castRequestPending
+    }
+
+    fun resolveStartButtonLabel(
+        state: CastServiceState,
+        isActivatedReady: Boolean,
+        wifiConnected: Boolean = true,
+    ): String {
         return when {
             state.backgroundStandby || state.signalingState == SignalingConnectionState.STANDBY ->
                 "请先点击唤醒信令"
@@ -224,6 +242,8 @@ object CastStartRequestPolicy {
                 "等待车机上线后开始"
             !isActivatedReady ->
                 "请先完成上方激活"
+            !wifiConnected ->
+                "请先连接车机热点"
             state.castRequestPending ->
                 "正在发起投屏…"
             else -> "开始投屏"

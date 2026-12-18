@@ -237,6 +237,7 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
         } else {
             CastmanSessionService.reconnectOrProbeSignaling()
         }
+        CastmanSessionService.refreshWifi()
         scope.launch {
             val act = withContext(Dispatchers.IO) { privilege.probeActivation() }
             val wifi = withContext(Dispatchers.IO) { networkGuard.refresh() }
@@ -456,6 +457,7 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
                         isColdLaunch = false,
                     )
                     scope.launch {
+                        CastmanSessionService.refreshWifi()
                         val probed = withContext(Dispatchers.IO) { privilege.probeActivation() }
                         val wifi = withContext(Dispatchers.IO) { networkGuard.refresh() }
                         activation = probed
@@ -472,6 +474,15 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    DisposableEffect(networkGuard) {
+        networkGuard.startObserving()
+        onDispose { networkGuard.stopObserving() }
+    }
+
+    LaunchedEffect(networkGuard) {
+        networkGuard.snapshot.collect { localWifi = it }
     }
 
     LaunchedEffect(pairingState.succeeded) {
@@ -1443,10 +1454,15 @@ private fun HomeCockpitScreen(
                                 )
                             }
 
-                            val canStartCast = serviceState.webOnline && isActivatedReady && !serviceState.castRequestPending
+                            val canStartCast = CastStartRequestPolicy.canStartCast(
+                                state = serviceState,
+                                isActivatedReady = isActivatedReady,
+                                wifiConnected = wifi.wifiConnected,
+                            )
                             val startLabel = CastStartRequestPolicy.resolveStartButtonLabel(
                                 state = serviceState,
                                 isActivatedReady = isActivatedReady,
+                                wifiConnected = wifi.wifiConnected,
                             )
 
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
