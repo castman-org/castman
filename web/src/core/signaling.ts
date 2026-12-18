@@ -57,8 +57,8 @@ export interface LatestApkInfo {
 
 const DEFAULT_API_TIMEOUT_MS = 7_000;
 const WS_CONNECT_TIMEOUT_MS = 10_000;
-const WS_HEARTBEAT_INTERVAL_MS = 15_000;
-const WS_PONG_TIMEOUT_MS = 12_000;
+const WS_HEARTBEAT_INTERVAL_MS = 10_000;
+const WS_PONG_TIMEOUT_MS = 6_000;
 
 function isRetryableStatus(status: number): boolean {
   return status === 502 || status === 503 || status === 504;
@@ -322,6 +322,9 @@ export class SignalingClient {
   private readonly phone = new PhonePresence();
   private reportedPresence: PhonePresenceState = "offline";
   private phoneTimer: number | null = null;
+  private lastReceivedAt = 0;
+  private pendingPing: { ts: number; start: number; foreground: boolean } | null = null;
+  private lastRttLog = -Infinity;
   private heartbeatTimer: number | null = null;
   private pongTimeoutTimer: number | null = null;
   private connectTimeoutTimer: number | null = null;
@@ -385,7 +388,7 @@ export class SignalingClient {
     this.consecutiveFailedOpens = 0;
     if (typeof window !== "undefined") {
       window.addEventListener("online", this.onBrowserOnline);
-      document.addEventListener("visibilitychange", this.pollPhone);
+      document.addEventListener("visibilitychange", this.onVisibility);
     }
     this.openSocket(takeover);
   }
@@ -401,7 +404,7 @@ export class SignalingClient {
     this.stopTimers();
     if (typeof window !== "undefined") {
       window.removeEventListener("online", this.onBrowserOnline);
-      document.removeEventListener("visibilitychange", this.pollPhone);
+      document.removeEventListener("visibilitychange", this.onVisibility);
     }
     const oldWs = this.ws;
     this.ws = null;
@@ -428,7 +431,7 @@ export class SignalingClient {
     this.stopTimers();
     if (typeof window !== "undefined") {
       window.removeEventListener("online", this.onBrowserOnline);
-      document.removeEventListener("visibilitychange", this.pollPhone);
+      document.removeEventListener("visibilitychange", this.onVisibility);
     }
     if (!this.isConnected()) {
       this.setConnState("disconnected");
@@ -523,6 +526,8 @@ export class SignalingClient {
       if (this.ws !== ws) return;
       this.clearConnectTimeout();
       openedBeforeClose = true;
+      this.lastReceivedAt = performance.now();
+      this.lastRttLog = -Infinity;
       webDiagLog.info("SIG", "socket open", { repair });
       this.reconnectAttempt = 0;
       this.consecutiveFailedOpens = 0;
@@ -533,10 +538,18 @@ export class SignalingClient {
 
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
-      // Any server message (including pong) proves the WebSocket is alive
-      this.clearPongTimeout();
+      this.lastReceivedAt = performance.now();
       try {
         const msg = JSON.parse(String(ev.data)) as SignalingMessage;
+        const ping = this.pendingPing;
+        if (msg.type === "pong" && ping && msg.ts === ping.ts) {
+          this.clearPongTimeout();
+          const rttMs = Math.round(this.lastReceivedAt - ping.start);
+          if (ping.foreground || rttMs >= 2000 || this.lastReceivedAt - this.lastRttLog >= 60_000) {
+            webDiagLog.info("SIG", "heartbeat pong", { rttMs, foreground: ping.foreground });
+            this.lastRttLog = this.lastReceivedAt;
+          }
+        }
         if (
           msg.type === "command" &&
           msg.cmdType === "device.probe" &&
@@ -551,43 +564,45 @@ export class SignalingClient {
       }
     };
 
-    ws.onclose = (ev) => {
-      if (this.ws !== ws) return;
-      webDiagLog.warn("SIG", "socket closed", { code: ev.code });
-      this.ws = null;
-      this.stopTimers();
-      this.resetPhone();
-      if (ev.code === WS_CLOSE_CODE.REPLACED_BY_SELF) {
-        return;
-      }
-      if (!openedBeforeClose || ev.code === 1011) {
-        this.consecutiveFailedOpens++;
-      } else {
-        this.consecutiveFailedOpens = 0;
-      }
-      const meta: SignalingCloseMeta = {
-        openedBeforeClose,
-        consecutiveFailedOpens: this.consecutiveFailedOpens,
-      };
-      const willAutoReconnect =
-        this.shouldReconnect &&
-        ev.code !== WS_CLOSE_CODE.OCCUPIED &&
-        ev.code !== WS_CLOSE_CODE.SUPERSEDED &&
-        ev.code !== WS_CLOSE_CODE.PAIRING_REVOKED &&
-        !isFatalRoomCloseCode(ev.code);
-      this.setConnState(willAutoReconnect ? "reconnecting" : "disconnected");
-      this.events.onClose?.(ev.code, ev.reason, meta);
-      // Do not auto-reconnect when occupied (4001), superseded (4002), pairing revoked (4005), or fatally broken
-      if (willAutoReconnect) {
-        const delays = [1000, 2500, 5000, 8000, 30000, 60000];
-        const delayMs =
-          delays[Math.min(this.reconnectAttempt, delays.length - 1)];
-        this.reconnectAttempt++;
-        this.reconnectTimer = window.setTimeout(() => {
-          if (this.shouldReconnect) this.openSocket(false);
-        }, delayMs);
-      }
+    ws.onclose = (ev) => this.handleClose(ws, ev, openedBeforeClose);
+  }
+
+  private handleClose(ws: WebSocket, ev: Pick<CloseEvent, "code" | "reason">, openedBeforeClose: boolean): void {
+    if (this.ws !== ws) return;
+    webDiagLog.warn("SIG", "socket closed", { code: ev.code });
+    this.ws = null;
+    this.stopTimers();
+    this.resetPhone();
+    if (ev.code === WS_CLOSE_CODE.REPLACED_BY_SELF) {
+      return;
+    }
+    if (!openedBeforeClose || ev.code === 1011) {
+      this.consecutiveFailedOpens++;
+    } else {
+      this.consecutiveFailedOpens = 0;
+    }
+    const meta: SignalingCloseMeta = {
+      openedBeforeClose,
+      consecutiveFailedOpens: this.consecutiveFailedOpens,
     };
+    const willAutoReconnect =
+      this.shouldReconnect &&
+      ev.code !== WS_CLOSE_CODE.OCCUPIED &&
+      ev.code !== WS_CLOSE_CODE.SUPERSEDED &&
+      ev.code !== WS_CLOSE_CODE.PAIRING_REVOKED &&
+      !isFatalRoomCloseCode(ev.code);
+    this.setConnState(willAutoReconnect ? "reconnecting" : "disconnected");
+    this.events.onClose?.(ev.code, ev.reason, meta);
+    // Do not auto-reconnect when occupied (4001), superseded (4002), pairing revoked (4005), or fatally broken
+    if (willAutoReconnect && this.shouldReconnect && !this.ws) {
+      const delays = [1000, 2500, 5000, 8000, 30000, 60000];
+      const delayMs =
+        delays[Math.min(this.reconnectAttempt, delays.length - 1)];
+      this.reconnectAttempt++;
+      this.reconnectTimer = window.setTimeout(() => {
+        if (this.shouldReconnect) this.openSocket(false);
+      }, delayMs);
+    }
   }
 
   private lanActive = false;
@@ -627,24 +642,54 @@ export class SignalingClient {
   }
 
   private startHeartbeat(): void {
-    this.stopTimers();
-    this.heartbeatTimer = window.setInterval(() => {
-      const activeWs = this.ws;
-      if (!activeWs || activeWs.readyState !== WebSocket.OPEN) return;
-      if (this.send({ type: "ping", ts: Date.now() })) {
-        this.clearPongTimeout();
-        this.pongTimeoutTimer = window.setTimeout(() => {
-          this.pongTimeoutTimer = null;
-          if (this.ws === activeWs && activeWs.readyState === WebSocket.OPEN) {
-            try {
-              activeWs.close(4000, "heartbeat_timeout");
-            } catch {
-              // ignore
-            }
-          }
-        }, WS_PONG_TIMEOUT_MS);
+    if (this.heartbeatTimer !== null) clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = window.setInterval(
+      () => this.checkHeartbeat(false),
+      this.lanActive ? 45_000 : WS_HEARTBEAT_INTERVAL_MS,
+    );
+  }
+
+  private readonly onVisibility = (): void => {
+    if (!document.hidden) this.checkHeartbeat(true);
+    this.pollPhone();
+  };
+
+  private checkHeartbeat(foreground: boolean): void {
+    const ws = this.ws;
+    if (!ws || this.connState !== "connected") return;
+    // A visibility change must never extend an outstanding deadline.
+    if (this.pendingPing) {
+      if (performance.now() - this.pendingPing.start >= WS_PONG_TIMEOUT_MS) {
+        this.failHeartbeat(ws, "heartbeat_timeout");
       }
-    }, this.lanActive ? 45_000 : WS_HEARTBEAT_INTERVAL_MS);
+      return;
+    }
+    const ping = { ts: Date.now(), start: performance.now(), foreground };
+    if (!this.send({ type: "ping", ts: ping.ts })) {
+      this.failHeartbeat(ws, "heartbeat_send_failed");
+      return;
+    }
+    this.pendingPing = ping;
+    this.pongTimeoutTimer = window.setTimeout(() => {
+      if (this.pendingPing === ping) this.failHeartbeat(ws, "heartbeat_timeout");
+    }, WS_PONG_TIMEOUT_MS);
+  }
+
+  private failHeartbeat(ws: WebSocket, reason: string): void {
+    if (this.ws !== ws) return;
+    const now = performance.now();
+    webDiagLog.warn("SIG", "heartbeat failed", {
+      reason, lastReceivedMsAgo: Math.round(now - this.lastReceivedAt),
+      waitedMs: this.pendingPing ? Math.round(now - this.pendingPing.start) : 0,
+      foreground: this.pendingPing?.foreground, lanActive: this.lanActive,
+    });
+    // Retire first. A half-open socket may never dispatch close.
+    this.handleClose(ws, { code: 4000, reason }, true);
+    try {
+      ws.close(4000, reason);
+    } catch {
+      // Already retired.
+    }
   }
 
   private clearConnectTimeout(): void {
@@ -655,6 +700,7 @@ export class SignalingClient {
   }
 
   private clearPongTimeout(): void {
+    this.pendingPing = null;
     if (this.pongTimeoutTimer !== null) {
       clearTimeout(this.pongTimeoutTimer);
       this.pongTimeoutTimer = null;

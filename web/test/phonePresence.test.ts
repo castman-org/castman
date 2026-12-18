@@ -170,3 +170,55 @@ test("web signaling client advertises probe=1 and replies web.ready to phone dev
   assert.deepEqual(ws.sent, [{ type: "command", cmdType: "web.ready" }]);
   client.disconnect();
 });
+
+test("foreground heartbeat retires a stalled socket without waiting for close", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const sockets: Socket[] = [];
+  class Socket {
+    static OPEN = 1;
+    readyState = Socket.OPEN;
+    sent: SignalingMessage[] = [];
+    onopen!: () => void;
+    onmessage!: (event: { data: string }) => void;
+    onclose!: (event: { code: number; reason: string }) => void;
+    constructor() { sockets.push(this); }
+    send(data: string) { this.sent.push(JSON.parse(data)); }
+    close() {} // Browser never fires onclose.
+  }
+  const page = new EventTarget();
+  for (const [key, value] of Object.entries({
+    WebSocket: Socket,
+    location: { host: "test", protocol: "https:" },
+    document: page,
+    window: Object.assign(new EventTarget(), { setTimeout, setInterval }),
+  })) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+    t.after(() => {
+      if (old) Object.defineProperty(globalThis, key, old);
+      else Reflect.deleteProperty(globalThis, key);
+    });
+  }
+  const client = new SignalingClient({ onMessage() {} });
+  client.connect("test", "Car");
+  const first = sockets[0];
+  first.onopen();
+  page.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(first.sent[0].type, "ping");
+  t.mock.timers.tick(5000);
+  first.onmessage({ data: JSON.stringify({ type: "pong", ts: 1 }) });
+  page.dispatchEvent(new Event("visibilitychange"));
+  t.mock.timers.tick(1000);
+  assert.equal(client.getConnectionState(), "reconnecting");
+  assert.equal(client.isConnected(), false);
+  t.mock.timers.tick(1000);
+  sockets[1].onopen();
+  first.onclose({ code: 1006, reason: "" });
+  t.mock.timers.tick(10000);
+  const ping = sockets[1].sent[0];
+  assert.equal(ping.type, "ping");
+  sockets[1].onmessage({ data: JSON.stringify({ ...ping, type: "pong" }) });
+  t.mock.timers.tick(6000);
+  assert.equal(client.getConnectionState(), "connected");
+  client.disconnect();
+});
