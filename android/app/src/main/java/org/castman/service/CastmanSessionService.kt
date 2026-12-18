@@ -1537,19 +1537,16 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
             )
         }
 
-        scope.launch(sessionCommands) {
-            if (sessionGen.get() == gen && signaling.getCurrentRoomId() == room) {
-                signaling.sendCommand(
-                    "pairing.unpair",
-                    JSONObject().apply {
-                        if (epoch > 0) put("pairEpoch", epoch)
-                        put("reason", "phone_unpaired")
-                    },
-                )
-            }
+        // Revoke the captured room even if an in-flight media command is blocked.
+        // Never send an unpair command through a socket that may have switched rooms.
+        signaling.disconnect()
+        val revoke = scope.launch {
             if (room.isNotBlank() && url.isNotBlank()) {
                 signaling.unpairRoom(url, room, epoch, pass, "phone_unpaired")
             }
+        }
+        scope.launch(sessionCommands) {
+            revoke.join()
             if (sessionGen.get() != gen) return@launch
             stopAllInternal(notifyRemote = false)
             clearForegroundNotification()
