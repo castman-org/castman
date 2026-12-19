@@ -182,6 +182,13 @@ export function computePendingCastWindow(
   };
 }
 
+export function labelDecision(current: number, edit: unknown, now: number) {
+  if (typeof edit !== "number" || !Number.isSafeInteger(edit) || edit <= 0 || edit > now + 300_000) {
+    return "invalid";
+  }
+  return edit > current ? "accept" : "restore";
+}
+
 export function canWatchWake(
   state: RoomPairingState,
   phoneId: string | undefined,

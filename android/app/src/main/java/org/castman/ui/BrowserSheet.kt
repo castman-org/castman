@@ -68,7 +68,7 @@ internal fun BrowserSheet(
     editing?.let { info ->
         var name by remember(info) { mutableStateOf(store.alias(info).ifBlank { info.browserLabel }) }
         AlertDialog(onDismissRequest = { editing = null }, title = { Text("重命名浏览器") },
-            text = { OutlinedTextField(name, { name = it.take(32) }, singleLine = true, label = { Text("本机备注名") }) },
+            text = { OutlinedTextField(name, { name = it.take(64) }, singleLine = true, label = { Text("浏览器名称") }) },
             confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = {
                 onRename(info, name)
                 editing = null

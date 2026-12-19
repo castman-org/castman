@@ -11,6 +11,7 @@ import type { Env } from "./env.ts";
 import { sanitizeLabel } from "./pairing-policy.ts";
 import {
   canWatchWake,
+  labelDecision,
   computeNextIdleAlarmAt,
   computePendingCastWindow,
   evaluatePhonePairingAccess,
@@ -45,6 +46,7 @@ type RoomMetaRow = {
   pair_epoch: number;
   browser_id: string | null;
   browser_label: string | null;
+  browser_label_at: number;
   paired_phone_id: string | null;
   paired_phone_name: string | null;
   paired_phone_model: string | null;
@@ -91,6 +93,7 @@ export class SignalingRoom extends DurableObject<Env> {
         "ALTER TABLE room_meta ADD COLUMN pair_epoch INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE room_meta ADD COLUMN browser_id TEXT",
         "ALTER TABLE room_meta ADD COLUMN browser_label TEXT",
+        "ALTER TABLE room_meta ADD COLUMN browser_label_at INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE room_meta ADD COLUMN paired_phone_id TEXT",
         "ALTER TABLE room_meta ADD COLUMN paired_phone_name TEXT",
         "ALTER TABLE room_meta ADD COLUMN paired_phone_model TEXT",
@@ -150,7 +153,7 @@ export class SignalingRoom extends DurableObject<Env> {
            paired = 1,
            pair_epoch = ?,
            browser_id = COALESCE(?, browser_id),
-           browser_label = COALESCE(?, browser_label),
+           browser_label = CASE WHEN browser_label_at = 0 THEN COALESCE(?, browser_label) ELSE browser_label END,
            paired_phone_id = ?,
            paired_phone_name = ?,
            paired_phone_model = ?,
@@ -298,8 +301,7 @@ export class SignalingRoom extends DurableObject<Env> {
         return new Response(null, { status: 403 });
       }
       const [client, server] = Object.values(new WebSocketPair());
-      // No peer attachment: webSocketMessage ignores all input on this socket.
-      this.ctx.acceptWebSocket(server, ["wake"]);
+      this.ctx.acceptWebSocket(server, ["wake", `epoch:${state.pairEpoch}`]);
       this.sendWakeState(server, state);
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -502,7 +504,20 @@ export class SignalingRoom extends DurableObject<Env> {
     raw: string | ArrayBuffer,
   ): Promise<void> {
     const sender = this.getAttachment(ws);
-    if (!sender) return;
+    if (!sender) {
+      // Watchers can only rename their authenticated pairing, never relay messages.
+      if (typeof raw !== "string" || raw.length > 1024) return;
+      const tags = this.ctx.getTags(ws);
+      const state = this.readPairingState();
+      if (!tags.includes("wake") || !state.paired || !tags.includes(`epoch:${state.pairEpoch}`)) return;
+      let msg;
+      try { msg = JSON.parse(raw); } catch { return; }
+      if (msg?.type === "command" && msg.cmdType === "pairing.update_label") {
+        const label = sanitizeLabel(msg.payload?.label, 64);
+        if (label && msg.payload.browserLabelAt) this.updateLabel(ws, label, msg.payload.browserLabelAt);
+      }
+      return;
+    }
 
     const now = Date.now();
     try {
@@ -565,15 +580,7 @@ export class SignalingRoom extends DurableObject<Env> {
           });
           return;
         }
-        this.ensureRoomMetaRow(sender.roomId);
-        this.ctx.storage.sql.exec(
-          `UPDATE room_meta
-           SET browser_label = ?, last_active_at = ?
-           WHERE id = 1`,
-          label,
-          Date.now(),
-        );
-        this.broadcastPairingState();
+        this.updateLabel(ws, label, msg.payload?.browserLabelAt);
         return;
       }
 
@@ -749,6 +756,7 @@ export class SignalingRoom extends DurableObject<Env> {
       pairEpoch: r.pair_epoch ?? 0,
       browserId: r.browser_id ?? undefined,
       browserLabel: r.browser_label ?? undefined,
+      browserLabelAt: r.browser_label_at ?? 0,
       pairedPhoneId: r.paired_phone_id ?? undefined,
       pairedPhoneName: r.paired_phone_name ?? undefined,
       pairedPhoneModel: r.paired_phone_model ?? undefined,
@@ -781,6 +789,8 @@ export class SignalingRoom extends DurableObject<Env> {
       type: "pairing.state",
       pairing: {
         paired: state.paired,
+        browserLabel: state.browserLabel,
+        browserLabelAt: state.browserLabelAt,
         pairEpoch: state.pairEpoch,
         pendingCastRequestedAt: online ? state.pendingCastRequestedAt : undefined,
         pendingCastExpiresAt: online ? state.pendingCastExpiresAt : undefined,
@@ -792,6 +802,23 @@ export class SignalingRoom extends DurableObject<Env> {
     for (const socket of this.ctx.getWebSockets("wake")) {
       if (socket.readyState === WebSocket.OPEN) this.sendWakeState(socket, state);
     }
+  }
+
+  private updateLabel(ws: WebSocket, label: string, timestamp: unknown): void {
+    const state = this.readPairingState();
+    const at = timestamp ?? Date.now();
+    const decision = labelDecision(state.browserLabelAt ?? 0, at, Date.now());
+    if (decision === "invalid" || typeof at !== "number") return;
+    if (decision === "restore") {
+      if (this.getAttachment(ws)) this.sendJson(ws, { type: "pairing.state", pairing: state });
+      else this.sendWakeState(ws, state);
+      return;
+    }
+    this.ctx.storage.sql.exec(
+      "UPDATE room_meta SET browser_label = ?, browser_label_at = ?, last_active_at = ? WHERE id = 1",
+      label, at, Date.now(),
+    );
+    this.broadcastPairingState();
   }
 
   private broadcastPairingState(): void {

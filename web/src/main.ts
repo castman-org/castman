@@ -281,6 +281,20 @@ let browserLabel = loadBrowserLabel(
   browserId,
 );
 
+const labelClockKey = "castman.labelAt." + browserId;
+let labelAt = 0;
+try { labelAt = Number(getSafeStorage()?.getItem(labelClockKey)) || 0; } catch { /* memory only */ }
+
+function persistLabelClock(at: number) {
+  labelAt = at;
+  try { getSafeStorage()?.setItem(labelClockKey, String(at)); } catch { /* memory only */ }
+}
+
+function sendBrowserLabel() {
+  signaling.send({ type: "command", cmdType: "pairing.update_label",
+    payload: { label: browserLabel, browserLabelAt: labelAt } });
+}
+
 // Application state
 let currentRoomId = "";
 let roomPairingState: RoomPairingState | null = null;
@@ -2010,6 +2024,16 @@ function exitCastView(): void {
 
 function applyRoomPairingState(next: RoomPairingState | undefined): void {
   if (!next) return;
+  if (next.browserLabelAt !== undefined && (!next.browserId || next.browserId === browserId)) {
+    if (labelAt > next.browserLabelAt) {
+      sendBrowserLabel();
+    } else if (next.browserLabelAt && next.browserLabel) {
+      browserLabel = saveBrowserLabel(getSafeStorage(), next.browserLabel);
+      persistLabelClock(next.browserLabelAt);
+      signaling.setBrowserLabel(browserLabel);
+      refreshBrowserLabelUI();
+    }
+  }
   const wasPaired = roomPairingState?.paired ?? false;
   roomPairingState = next;
   syncWakeExpiryTimer();
@@ -4070,13 +4094,8 @@ function bindUI(): void {
     browserLabel = next;
     refreshBrowserLabelUI();
     signaling.setBrowserLabel(next);
-    if (signaling.isConnected()) {
-      signaling.send({
-        type: "command",
-        cmdType: "pairing.update_label",
-        payload: { label: next },
-      });
-    }
+    persistLabelClock(Math.max(Date.now(), labelAt + 1));
+    if (signaling.isConnected()) sendBrowserLabel();
     renameBrowserModal.style.display = "none";
     showToast(`车机名称已更新为「${next}」`, "success");
   });

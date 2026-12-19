@@ -38,6 +38,10 @@ internal class BrowserWakeMonitor(
         .build()
     private val watchers = mutableMapOf<PairedCarInfo, Job>()
 
+    fun restart(info: PairedCarInfo) {
+        watchers.remove(info)?.cancel()
+    }
+
     fun refresh(enabled: Boolean) {
         val selected = store.loadPairing()
         val targets = if (!enabled) emptyList() else store.savedBrowsers().filter {
@@ -67,6 +71,13 @@ internal class BrowserWakeMonitor(
                                 val msg = runCatching { JSONObject(text) }.getOrNull() ?: return
                                 if (msg.optString("type") != "pairing.state") return
                                 val state = msg.optJSONObject("pairing") ?: return
+                                if (state.optBoolean("paired") && state.optInt("pairEpoch") == info.pairEpoch &&
+                                    info in store.savedBrowsers()) {
+                                    store.reconcileLabel(info, state)?.let { payload ->
+                                        webSocket.send(JSONObject().put("type", "command")
+                                            .put("cmdType", "pairing.update_label").put("payload", payload).toString())
+                                    }
+                                }
                                 trySend(if (state.optBoolean("paired")) BrowserWake(
                                     state.optInt("pairEpoch"), state.optLong("pendingCastRequestedAt"),
                                     state.optLong("pendingCastExpiresAt"),

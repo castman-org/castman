@@ -294,6 +294,19 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     private val browserListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == PairingStore.KEY_INACTIVE_BROWSERS) refreshWakeMonitor()
+        if (key?.startsWith("edit:alias:") == true) {
+            val info = pairingStore.savedBrowsers().firstOrNull { pairingStore.editKey(it) == key }
+                ?: return@OnSharedPreferenceChangeListener
+            if (info.roomId == activeRoomId && info.serverUrl == activeServerUrl && isSelectedRoom()) {
+                val label = pairingStore.alias(info)
+                _state.update { it.copy(browserLabel = label) }
+                if (signaling.isConnected()) signaling.sendCommand("pairing.update_label",
+                    JSONObject().put("label", label).put("browserLabelAt", PairingStore.openPrefs(this).getLong(key, 0L)))
+            } else {
+                wakeMonitor.restart(info)
+                refreshWakeMonitor()
+            }
+        }
     }
 
     private fun refreshWakeMonitor() {
@@ -2033,7 +2046,10 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     private fun applyPairingSnapshot(pairing: JSONObject) {
         if (!isSelectedRoom()) return
-        val label = pairing.optString("browserLabel").trim()
+        val info = pairingStore.loadPairing() ?: return
+        val pending = pairingStore.reconcileLabel(info, pairing)
+        if (pending != null) signaling.sendCommand("pairing.update_label", pending)
+        val label = pending?.optString("label") ?: pairing.optString("browserLabel").trim()
         val epoch = pairing.optInt("pairEpoch", 0)
         val pendingExpiresAt = pairing.optLong("pendingCastExpiresAt", 0L)
         if (pendingExpiresAt > System.currentTimeMillis()) {

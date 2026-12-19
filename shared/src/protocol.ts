@@ -5,6 +5,7 @@
  * Transport architecture: car-hotspot direct LAN WebRTC (zero TURN / zero STUN).
  */
 
+export const LABEL_AT = "browserLabelAt";
 export const WAKE_SOCKET_PREFIX = "/ws/wake/";
 
 export const DATA_CHANNELS = {
@@ -384,6 +385,7 @@ export interface RoomPairingState {
   pairEpoch: number;
   browserId?: string;
   browserLabel?: string;
+  browserLabelAt?: number;
   pairedPhoneId?: string;
   pairedPhoneName?: string;
   pairedPhoneModel?: string;

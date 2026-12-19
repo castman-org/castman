@@ -2,6 +2,7 @@ package org.castman.signaling
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.castman.protocol.CastmanProtocol
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -188,7 +189,25 @@ class PairingStore(context: Context) {
     fun alias(info: PairedCarInfo) = prefs.getString(aliasKey(info), "").orEmpty()
 
     fun rename(info: PairedCarInfo, name: String) {
-        prefs.edit().putString(aliasKey(info), name.trim()).apply()
+        val key = aliasKey(info)
+        val at = maxOf(System.currentTimeMillis(), prefs.getLong("time:$key", 0L) + 1)
+        prefs.edit().putString(key, name.trim().take(64)).putLong("time:$key", at)
+            .putLong("edit:$key", at).apply()
+    }
+
+    fun editKey(info: PairedCarInfo) = "edit:${aliasKey(info)}"
+
+    fun reconcileLabel(info: PairedCarInfo, state: JSONObject): JSONObject? {
+        if (!state.has(CastmanProtocol.LABEL_AT)) return null
+        val key = aliasKey(info)
+        val at = state.optLong(CastmanProtocol.LABEL_AT)
+        val local = prefs.getLong("time:$key", 0L)
+        if (local > at) return JSONObject().put("label", alias(info)).put(CastmanProtocol.LABEL_AT, local)
+        val label = state.optString("browserLabel").trim()
+        if (at > 0 && label.isNotEmpty()) {
+            prefs.edit().putString(key, label).putLong("time:$key", at).apply()
+        }
+        return null
     }
 
     fun forgetInactive(info: PairedCarInfo): Boolean {
@@ -196,7 +215,7 @@ class PairingStore(context: Context) {
         if (current?.sameRoom(info) == true) return false
         val inactive = savedBrowsers().filterNot { current?.sameRoom(it) == true }
         if (info !in inactive) return false
-        prefs.edit().inactive(inactive - info).remove(aliasKey(info)).apply()
+        prefs.edit().inactive(inactive - info).remove(aliasKey(info)).remove("time:${aliasKey(info)}").remove(editKey(info)).apply()
         return true
     }
 
@@ -246,6 +265,9 @@ class PairingStore(context: Context) {
             .apply {
                 if (previous != null && !previous.sameRoom(selected)) {
                     putString(aliasKey(selected), alias(previous))
+                    putLong("time:${aliasKey(selected)}", prefs.getLong("time:${aliasKey(previous)}", 0L))
+                    remove("time:${aliasKey(previous)}")
+                    remove(editKey(previous))
                     remove(aliasKey(previous))
                 }
             }
@@ -294,7 +316,7 @@ class PairingStore(context: Context) {
     fun clearPairing() {
         val current = loadPairing() ?: return
         prefs.edit()
-            .remove(aliasKey(current))
+            .remove(aliasKey(current)).remove("time:${aliasKey(current)}").remove(editKey(current))
             .remove(KEY_PAIRED_ROOM_ID)
             .remove(KEY_LAST_ROOM)
             .remove(KEY_PAIR_EPOCH)

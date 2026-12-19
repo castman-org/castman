@@ -5,6 +5,7 @@ import {
   PENDING_CAST_TTL_MS,
   SOCKET_IDLE_TIMEOUT_MS,
   canWatchWake,
+  labelDecision,
   computeNextIdleAlarmAt,
   computePendingCastWindow,
   evaluatePhonePairingAccess,
@@ -17,6 +18,21 @@ import {
   parseProbeCapableParam,
   shouldNotifyPeerOffline,
 } from "../src/signaling-policy.ts";
+
+test("offline label edits converge regardless of reconnect order", () => {
+  for (const edits of [[100, 200], [200, 100]]) {
+    let stored = 0;
+    for (const at of edits) {
+      if (labelDecision(stored, at, 500) === "accept") stored = at;
+    }
+    assert.equal(stored, 200);
+    assert.equal(labelDecision(stored, 200, 500), "restore");
+    assert.equal(labelDecision(stored, 100, 500), "restore");
+    for (const bad of [0, -1, 1.5, "500", Number.MAX_SAFE_INTEGER]) {
+      assert.equal(labelDecision(stored, bad, 500), "invalid");
+    }
+  }
+});
 
 test("isSameClientReconnect allows seamless reconnect for identical web clientId", () => {
   assert.equal(
