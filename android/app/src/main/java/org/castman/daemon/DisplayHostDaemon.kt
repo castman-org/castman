@@ -724,10 +724,7 @@ object DisplayHostDaemon {
                 } else {
                     currentMaxFps
                 }
-                openDisplaySlot(
-                    stageId, pkg, width, height, dpi, targetBitrate, maxFps, scheduler,
-                    largeScreen, cmd.optString("uiMode") == "car",
-                )
+                openDisplaySlot(stageId, pkg, width, height, dpi, targetBitrate, maxFps, scheduler, largeScreen)
             }
             NcCmd.SURFACE_CLOSE -> {
                 val stageId = cmd.optString("stageId")
@@ -766,7 +763,6 @@ object DisplayHostDaemon {
                     fps,
                     scheduler,
                     largeScreen,
-                    cmd.optString("uiMode") == "car",
                 )
             }
             NcCmd.SURFACE_LAYOUT, NcCmd.SURFACE_FULLSCREEN -> {
@@ -816,7 +812,6 @@ object DisplayHostDaemon {
                         reqFps,
                         scheduler,
                         reqLargeScreen,
-                        existing.carUi,
                     )
                 }
             }
@@ -844,7 +839,6 @@ object DisplayHostDaemon {
                             existing.getTargetMaxFps(),
                             scheduler,
                             largeScreen,
-                            existing.carUi,
                         )
                     } else {
                         invalidateDisplaySizeCache(existing.displayId)
@@ -968,7 +962,6 @@ object DisplayHostDaemon {
         maxFps: Int,
         scheduler: DaemonOutboundScheduler,
         largeScreen: Boolean = false,
-        carUi: Boolean = false,
     ) {
         val slotIndex = CastmanProtocol.stageIdToSlotIndex(stageId)
         orientationTracker.syncCurrentOrientation(stageId, width > height)
@@ -990,12 +983,6 @@ object DisplayHostDaemon {
             initialBitrateBps = bitrateBps,
             initialMaxFps = maxFps,
             initialLargeScreen = largeScreen,
-            carUi = carUi && org.castman.apps.CarUi.entry(pkg) != null,
-            onCarFallback = {
-                val event = JSONObject().put("cmd", NcCmd.SURFACE_UI_FALLBACK)
-                    .put("stageId", stageId).put("packageName", pkg)
-                scheduler.enqueueControlOrTelemetry(LoopbackStreamType.CONTROL_JSON, event.toString().toByteArray())
-            },
             onDiagnostic = { message ->
                 val event = JSONObject().put("stageId", stageId).put("packageName", pkg)
                     .put("message", message.take(400))

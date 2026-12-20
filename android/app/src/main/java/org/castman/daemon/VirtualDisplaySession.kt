@@ -49,13 +49,9 @@ class VirtualDisplaySession(
     private val initialBitrateBps: Int,
     initialMaxFps: Int = DEFAULT_MAX_FPS,
     initialLargeScreen: Boolean = false,
-    carUi: Boolean = false,
-    private val onCarFallback: () -> Unit = {},
     private val onDiagnostic: (String) -> Unit,
     private val onEncodedFrame: (slotIndex: Int, h264: ByteArray, ptsUs: Long, flags: Int) -> Unit,
 ) {
-    @Volatile var carUi = carUi
-        private set
     private val running = AtomicBoolean(false)
     private val resizeLock = Any()
 
@@ -169,12 +165,6 @@ class VirtualDisplaySession(
             if (displayId > 0) {
                 lastLogicalDensityDpi = logicalDpi
                 HiddenApi.launchAppOnDisplay(
-                    carUi = carUi,
-                    active = { running.get() },
-                    onCarFallback = {
-                        carUi = false
-                        onCarFallback()
-                    },
                     packageName = packageName,
                     displayId = displayId,
                     logicalWidth = logicalW,

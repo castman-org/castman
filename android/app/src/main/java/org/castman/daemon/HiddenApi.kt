@@ -1,6 +1,5 @@
 package org.castman.daemon
 
-import org.castman.apps.CarUi
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.hardware.display.DisplayManager
@@ -728,9 +727,6 @@ object HiddenApi {
         logicalWidth: Int = 0,
         logicalHeight: Int = 0,
         logicalDpi: Int = 0,
-        carUi: Boolean = false,
-        active: () -> Boolean = { true },
-        onCarFallback: () -> Unit = {},
         onLogicalMetricsFailed: (() -> Unit)? = null,
         onDiagnostic: (String) -> Unit = {},
     ) {
@@ -789,14 +785,7 @@ object HiddenApi {
                         setDisplayWindowingMode(displayId, WINDOWING_MODE_FULLSCREEN)
                     }
                 }
-                if (!active()) return@Thread
-                if (carUi) {
-                    val launched = runCatching { launchCarUi(packageName, displayId, active) }.getOrDefault(false)
-                    if (launched || !active()) return@Thread
-                    onDiagnostic("car UI unavailable, launching native")
-                    onCarFallback()
-                }
-                val movedViaBinder = if (!carUi && displayId > 0 && Build.VERSION.SDK_INT >= 29) {
+                val movedViaBinder = if (displayId > 0 && Build.VERSION.SDK_INT >= 29) {
                     moveExistingTaskToDisplay(packageName, displayId)
                 } else {
                     false
@@ -808,7 +797,7 @@ object HiddenApi {
                         packageName = packageName,
                         displayId = displayId,
                         windowingMode = targetWindowingMode,
-                        skipLegacyStackMove = carUi || movedViaBinder,
+                        skipLegacyStackMove = movedViaBinder,
                     ),
                 )
                 val proc = Runtime.getRuntime().exec(moveCmd)
@@ -845,44 +834,15 @@ object HiddenApi {
     }
 
     // Return only flags for the cast target. Never retain unrelated task names or intents.
-    private fun launchCarUi(pkg: String, display: Int, active: () -> Boolean): Boolean {
-        val entry = CarUi.entry(pkg) ?: return false
-        val args = CarUi.launchArgs(pkg, display) ?: return false
-        val proc = ProcessBuilder(args).redirectErrorStream(true).start()
-        val output = proc.inputStream.bufferedReader().use { it.readText() }
-        if (proc.waitFor() != 0 || output.contains("Error:") || output.contains("Exception occurred")) return false
-
-        // A successful am start can still redirect to the ordinary launcher or finish immediately.
-        var stable = 0
-        repeat(75) { attempt ->
-            if (!active()) return false
-            Thread.sleep(400)
-            val top = runningTasks().firstOrNull {
-                it.javaClass.getField("displayId").getInt(it) == display
-            }?.topActivity
-            stable = if (top?.packageName == pkg && top.className == entry.screen) stable + 1 else 0
-            if (stable >= 3) return true
-            // Baidu may keep its welcome activity on screen during a slow cold start.
-            val waitingForMap = entry.launcher != entry.screen &&
-                top?.packageName == pkg && top.className == entry.launcher
-            if (attempt >= 23 && stable == 0 && !waitingForMap) return false
-        }
-        return false
-    }
-
-    private fun runningTasks(): List<android.app.ActivityManager.RunningTaskInfo> {
+    internal fun castTaskStates(targets: List<VirtualDisplaySession>): Map<VirtualDisplaySession, String> {
         val binder = Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java)
             .invoke(null, "activity_task") as IBinder
         val atm = Class.forName("android.app.IActivityTaskManager\$Stub")
-            .getMethod("asInterface", IBinder::class.java).invoke(null, binder) ?: return emptyList()
-        return atm.javaClass.methods.filter { it.name == "getTasks" }.firstNotNullOfOrNull { method ->
+            .getMethod("asInterface", IBinder::class.java).invoke(null, binder) ?: return emptyMap()
+        val tasks = atm.javaClass.methods.filter { it.name == "getTasks" }.firstNotNullOfOrNull { method ->
             val args = buildGetTasksArgs(method.parameterTypes) ?: return@firstNotNullOfOrNull null
             runCatching { method.invoke(atm, *args) as? List<*> }.getOrNull()
-        }?.filterIsInstance<android.app.ActivityManager.RunningTaskInfo>().orEmpty()
-    }
-
-    internal fun castTaskStates(targets: List<VirtualDisplaySession>): Map<VirtualDisplaySession, String> {
-        val tasks = runningTasks()
+        }?.filterIsInstance<android.app.ActivityManager.RunningTaskInfo>() ?: return emptyMap()
         return targets.associateWith { target ->
             val item = tasks.firstOrNull {
                 (it.topActivity?.packageName == target.packageName || it.baseActivity?.packageName == target.packageName) &&
