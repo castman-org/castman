@@ -36,6 +36,16 @@ class AppCatalogManager(private val context: Context) {
             addCategory(Intent.CATEGORY_LAUNCHER)
         }
         val activities = pm.queryIntentActivities(intent, 0)
+        val carApps = runCatching {
+            pm.queryIntentActivities(Intent(CarUi.ACTION).addCategory(CarUi.CATEGORY), 0)
+                .mapNotNull { result ->
+                    val info = result.activityInfo ?: return@mapNotNull null
+                    info.packageName.takeIf {
+                        info.enabled && info.exported && info.permission.isNullOrEmpty() &&
+                            CarUi.entry(it)?.launcher == info.name
+                    }
+                }.toSet()
+        }.getOrDefault(emptySet())
         val seen = HashSet<String>()
         val result = JSONArray()
 
@@ -47,6 +57,7 @@ class AppCatalogManager(private val context: Context) {
             result.put(
                 JSONObject().apply {
                     put("name", label)
+                    if (pkg in carApps) put("carUi", true)
                     put("packageName", pkg)
                     put("defaultLandscape", isExplicitLandscapeOrientation(ai.screenOrientation))
                     // A portrait launcher can open a rotatable player. Require evidence from every activity.

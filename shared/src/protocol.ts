@@ -51,6 +51,7 @@ export const NC_CMD = {
   SURFACE_OPEN: "surface.open",
   SURFACE_CLOSE: "surface.close",
   SURFACE_RELAUNCH: "surface.relaunch",
+  SURFACE_UI_FALLBACK: "surface.uiFallback",
   SURFACE_LAYOUT: "surface.layout",
   SURFACE_FULLSCREEN: "surface.fullscreen",
   SURFACE_ORIENTATION: "surface.orientation",
@@ -131,6 +132,7 @@ export interface AppEntry {
   icon?: string;
   defaultLandscape?: boolean;
   portraitOnly?: boolean;
+  carUi?: boolean;
 }
 
 export interface PhoneNotificationItem {
@@ -192,7 +194,16 @@ export interface AppsIconResMessage {
   dataUrl: string;
 }
 
+export type AppUiMode = "native" | "car";
+
+export interface SurfaceUiFallbackMessage {
+  cmd: typeof NC_CMD.SURFACE_UI_FALLBACK;
+  stageId: StageId;
+  packageName: string;
+}
+
 export interface SurfaceOpenMessage {
+  uiMode?: AppUiMode;
   cmd: typeof NC_CMD.SURFACE_OPEN;
   stageId: StageId;
   packageName: string;
@@ -211,6 +222,7 @@ export interface SurfaceCloseMessage {
 }
 
 export interface SurfaceRelaunchMessage {
+  uiMode?: AppUiMode;
   cmd: typeof NC_CMD.SURFACE_RELAUNCH;
   stageId: StageId;
   packageName: string;
@@ -361,6 +373,7 @@ export type ControlMessage =
   | AppsListResMessage
   | AppsIconReqMessage
   | AppsIconResMessage
+  | SurfaceUiFallbackMessage
   | SurfaceOpenMessage
   | SurfaceCloseMessage
   | SurfaceRelaunchMessage
