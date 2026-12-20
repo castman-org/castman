@@ -1,4 +1,4 @@
-import { acceptsChannel } from "../src/core/channel.ts";
+import { acceptsChannel, channelUrl } from "../src/core/channel.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -31,5 +31,14 @@ test("web wire negotiation matches cross-language protocol-contract.json", () =>
   assert.deepEqual(webProtocol.capabilities, contract.capabilities);
   for (const c of contract.negotiation.highestCommonCases) {
     assert.equal(highestCommon(c.local, c.remote), c.expected);
+  }
+});
+
+test("preview channel accompanies start, poll, unpair and health probes", () => {
+  for (const path of ["/api/pairing/start", "/api/pairing/poll?code=123456", "/api/room/abcdef/unpair", "/api/room/abcdef/health"]) {
+    const url = new URL(channelUrl(path, "preview"), "https://preview.castman.org");
+    assert.equal(url.searchParams.get("channel"), "preview");
+    if (path.includes("poll")) assert.equal(url.searchParams.get("code"), "123456");
+    assert.equal(channelUrl(path, "stable"), path);
   }
 });

@@ -1,4 +1,4 @@
-import { channel } from "./channel.ts";
+import { channel, channelUrl } from "./channel.ts";
 import {
   WS_CLOSE_CODE,
   type HealthResponse,
@@ -70,6 +70,7 @@ async function fetchWithTimeout(
   init: RequestInit = {},
   timeoutMs = DEFAULT_API_TIMEOUT_MS,
 ): Promise<Response> {
+  if (typeof input === "string") input = channelUrl(input);
   if (typeof AbortController === "undefined" || timeoutMs <= 0) {
     return fetch(input, init);
   }
@@ -88,9 +89,6 @@ async function fetchWithRetry(
   timeoutMs = DEFAULT_API_TIMEOUT_MS,
   retries = 1,
 ): Promise<Response> {
-  if (typeof input === "string" && input.startsWith("/api/") && channel === "preview") {
-    input += (input.includes("?") ? "&" : "?") + "channel=preview";
-  }
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
