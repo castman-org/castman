@@ -47,17 +47,18 @@ jobs:
           echo "STABLE_VERSION=$stable" >> "$GITHUB_ENV"
           echo "VERSION_CODE=$code" >> "$GITHUB_ENV"
           echo "VERSION_NAME=$(jq -r '.versionName' <<<"$version")" >> "$GITHUB_ENV"
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 17
-      - uses: android-actions/setup-android@v3
+          java-version: 21
       - uses: gradle/actions/setup-gradle@v4
       - name: Prepare build tools and web
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y librsvg2-bin
-          sdkmanager 'build-tools;35.0.0' 'platforms;android-35'
+          if [[ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+          fi
           npm ci
           CASTMAN_CHANNEL=preview npm run build:web
           mkdir -p web/dist/download
