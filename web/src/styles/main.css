@@ -2979,6 +2979,47 @@ input[type="password"]:focus {
   color: var(--skin-accent);
 }
 
+.app-ui {
+  color: var(--skin-text);
+  border-top: 1px solid var(--skin-border);
+  padding-top: 6px;
+  font-size: 14px;
+}
+
+.app-ui-head, .app-ui-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.app-ui-head button {
+  background: transparent;
+  color: var(--skin-accent);
+  border: 0;
+  cursor: pointer;
+  min-height: 40px;
+  font-size: 13px;
+}
+
+.app-ui-row {
+  background: var(--skin-surface-subtle);
+  border-radius: 14px;
+  padding: 8px 9px 8px 14px;
+  margin-bottom: 9px;
+  flex-wrap: wrap;
+}
+
+.app-ui-row .cc-quality-pill {
+  min-height: 40px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.app-ui-row .cc-quality-pill.active { font-weight: 600; }
+.app-ui-row small { color: var(--skin-accent); margin-left: 6px; }
+.app-ui p { margin: 0 2px; font-size: 13px; color: var(--skin-text-muted); line-height: 1.6; }
+
 .cc-immersive-cta {
   width: 100%;
   padding: 10px 14px;

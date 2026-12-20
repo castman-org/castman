@@ -242,6 +242,17 @@ export class DisplaySlot {
     this.callbacks.onFocusChanged(this);
   }
 
+  relaunch(): boolean {
+    if (!this.isPlaying) return false;
+    const sent = this.callbacks.sendControl({
+      cmd: NC_CMD.SURFACE_RELAUNCH,
+      stageId: this.stageId,
+      packageName: this.packageName,
+    });
+    if (sent) this.decoder.init();
+    return sent;
+  }
+
   closeSlot(notifyPhone = true): void {
     if (!this.isPlaying) return;
     this.input.closeTextInputOverlay();
@@ -609,12 +620,7 @@ export class DisplaySlot {
         this.callbacks.onFullscreenToggle(this, !this.isFullscreen);
         break;
       case "restart":
-        this.callbacks.sendControl({
-          cmd: NC_CMD.SURFACE_RELAUNCH,
-          stageId: this.stageId,
-          packageName: this.packageName,
-        });
-        this.decoder.init();
+        this.relaunch();
         break;
       case "close":
         this.closeSlot(true);

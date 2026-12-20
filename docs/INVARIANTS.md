@@ -7,6 +7,8 @@ Hard constraints whose **Why** is not obvious from reading a single file. Read b
 - Any change to `NC_CMD`, `"NV"` (16 B) / `"NA"` (12 B) headers, or wire negotiation MUST update both ends and `shared/protocol-contract.json`.
 - Historical clients omitting protocol declarations MUST default to v1 compatibility. Incompatible, malformed, or conflicting negotiations MUST abort with an actionable update prompt and stop automatic retries.
 
+An app entry with optional `carUi: true` advertises an enabled, exported UCAR launcher from the Android allowlist. Only then may a browser request `uiMode: "car"` on `surface.open` or `surface.relaunch`. Missing, unknown or unsupported modes use the native launcher. Component names and launch arguments are selected locally by the daemon. A failed car launch falls back once in the same slot and reports `surface.uiFallback` with its stage and package.
+
 ## 2. Zero-TURN / Zero-STUN Car-Hotspot LAN Transport
 - Both Web and Android intentionally construct `PeerConnection` with empty `iceServers` (`typ host` + ICE-TCP passive) so active casting stays 100% inside the car Wi-Fi hotspot and survives public internet drops. Never reintroduce public `stun:` or `turn:` servers.
 - Video (`nc.video.0..2`) and audio (`nc.audio`) DataChannels are isolated with `ordered=true, maxRetransmits=1` (PR-SCTP prevents cross-slot head-of-line blocking and 1.2 s IDR freezes).

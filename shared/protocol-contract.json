@@ -33,6 +33,7 @@
     "SURFACE_OPEN": "surface.open",
     "SURFACE_CLOSE": "surface.close",
     "SURFACE_RELAUNCH": "surface.relaunch",
+    "SURFACE_UI_FALLBACK": "surface.uiFallback",
     "SURFACE_LAYOUT": "surface.layout",
     "SURFACE_FULLSCREEN": "surface.fullscreen",
     "SURFACE_ORIENTATION": "surface.orientation",

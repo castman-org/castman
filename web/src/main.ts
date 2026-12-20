@@ -1,5 +1,6 @@
 import "./styles/main.css";
 import { channel, preview } from "./core/channel.ts";
+import { AppUiPreferences, renderAppUi } from "./core/appUi";
 import { isLegacyPhone, reminderDue } from "./core/legacyMigration";
 import QRCode from "qrcode";
 import {
@@ -327,6 +328,40 @@ let lastKnownPhoneVersion: {
   appVersionCode?: number;
 } | null = null;
 let allApps: AppEntry[] = [];
+const uiPreferences = new AppUiPreferences();
+let showAllUiModes = false;
+
+function uiPhone() {
+  return roomPairingState?.pairedPhoneId || currentRoomId;
+}
+
+function useCarUi(pkg: string) {
+  return uiPreferences.mode(uiPhone(), allApps.find(app => app.packageName === pkg)) === "car";
+}
+
+function refreshAppUi() {
+  if (controlCenterModal.style.display !== "flex") return;
+  const active = getOrderedActiveSlots();
+  renderAppUi(allApps, new Set(active.map(s => s.packageName)), showAllUiModes,
+    app => uiPreferences.mode(uiPhone(), app),
+    (app, mode) => {
+      const phone = uiPhone();
+      const before = uiPreferences.mode(phone, app);
+      const persisted = uiPreferences.set(phone, app, mode);
+      const slot = active.find(s => s.packageName === app.packageName);
+      if (slot && !slot.relaunch()) {
+        uiPreferences.set(phone, app, before);
+        showToast("连接不可用，未切换界面", "warn");
+      } else {
+        if (slot) {
+          slot.syncActionButtonStates();
+          webrtc.resetSlotAssembler(slot.index);
+        }
+        if (!persisted) showToast("无法保存设置，仅本次连接生效", "warn");
+      }
+      refreshAppUi();
+    });
+}
 webDiagLog.info("APP", "page loaded", { ...getWebBuildInfo(), online: navigator.onLine });
 window.setInterval(() => webDiagLog.prune(), 60_000);
 for (const event of ["online", "offline", "pagehide", "pageshow"] as const) {
@@ -343,7 +378,7 @@ window.addEventListener("unhandledrejection", (event) => {
   webDiagLog.error("APP", "unhandled rejection", { kind: event.reason?.name ?? typeof event.reason });
 });
 function isPortraitOnly(pkg: string): boolean {
-  return allApps.some((app) => app.packageName === pkg && app.portraitOnly === true);
+  return !useCarUi(pkg) && allApps.some((app) => app.packageName === pkg && app.portraitOnly === true);
 }
 let lastThermalWarnAt = 0;
 let lastDecoderErrorToastAt = 0;
@@ -1487,6 +1522,10 @@ function initDisplaySlots(): void {
       new DisplaySlot(idx, stageId, {
         isPortraitOnly,
         sendControl: (m) => {
+          if ((m.cmd === NC_CMD.SURFACE_OPEN || m.cmd === NC_CMD.SURFACE_RELAUNCH) &&
+              useCarUi(m.packageName)) {
+            m.uiMode = "car";
+          }
           const sent = webrtc.sendControl(m);
           if (m.cmd.startsWith("surface.")) {
             webDiagLog.info("SLOT", m.cmd, { stageId, packageName: slots[idx]?.packageName, sent });
@@ -1514,6 +1553,7 @@ function initDisplaySlots(): void {
           }
         },
         onSlotStateChanged: () => {
+          refreshAppUi();
           const active = getOrderedActiveSlots();
           if (active.length === 0) {
             // Older daemons need an explicit restore on last close. New ones also
@@ -2616,8 +2656,20 @@ function handleTelemetryAlerts(telemetry: StreamTelemetryMessage): void {
 
 function handleControlMessage(msg: ControlMessage): void {
   switch (msg.cmd) {
+    case NC_CMD.SURFACE_UI_FALLBACK: {
+      const app = allApps.find(a => a.packageName === msg.packageName);
+      const slot = slots.find(s => s.stageId === msg.stageId && s.isPlaying);
+      if (app && slot?.packageName === msg.packageName && useCarUi(msg.packageName)) {
+        uiPreferences.set(uiPhone(), app, "native");
+        slot.syncActionButtonStates();
+        refreshAppUi();
+        showToast("车载界面不可用，已切回原生 UI", "warn");
+      }
+      break;
+    }
     case NC_CMD.APPS_LIST_RES: {
       allApps = msg.apps ?? [];
+      refreshAppUi();
       for (const slot of slots) slot.syncActionButtonStates();
       renderAppsGrid();
       renderSidebarPinned();
@@ -3913,9 +3965,16 @@ function openManualModal(tabKey = "quickstart"): void {
   $<HTMLElement>("manual-modal").style.display = "flex";
 }
 
+$<HTMLButtonElement>("app-ui-toggle").onclick = () => {
+  showAllUiModes = !showAllUiModes;
+  refreshAppUi();
+};
+
 function openControlCenter(): void {
   hideDockScreenPopover();
   controlCenterModal.style.display = "flex";
+  showAllUiModes = false;
+  refreshAppUi();
 }
 
 function openNotificationCenter(): void {

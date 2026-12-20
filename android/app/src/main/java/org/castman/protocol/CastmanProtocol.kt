@@ -85,6 +85,7 @@ object NcCmd {
     const val SURFACE_OPEN = "surface.open"
     const val SURFACE_CLOSE = "surface.close"
     const val SURFACE_RELAUNCH = "surface.relaunch"
+    const val SURFACE_UI_FALLBACK = "surface.uiFallback"
     const val SURFACE_LAYOUT = "surface.layout"
     const val SURFACE_FULLSCREEN = "surface.fullscreen"
     const val SURFACE_ORIENTATION = "surface.orientation"
