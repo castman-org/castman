@@ -1,3 +1,4 @@
+import { acceptsChannel } from "../src/core/channel.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -20,6 +21,12 @@ test("web wire negotiation matches cross-language protocol-contract.json", () =>
   const contract = JSON.parse(
     readFileSync(new URL("../../shared/protocol-contract.json", import.meta.url), "utf8"),
   );
+  assert.deepEqual(contract.releaseChannels, ["stable", "preview"]);
+  assert.equal(acceptsChannel(undefined, "preview"), false);
+  assert.equal(acceptsChannel("stable", "preview"), false);
+  assert.equal(acceptsChannel("preview", "preview"), true);
+  assert.equal(acceptsChannel(null), false);
+  assert.equal(selectOfferProtocol({ versions: [1], selected: 1, channel: "preview" }), null);
   assert.deepEqual(webProtocol.versions, [contract.wireVersion]);
   assert.deepEqual(webProtocol.capabilities, contract.capabilities);
   for (const c of contract.negotiation.highestCommonCases) {

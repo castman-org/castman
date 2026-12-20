@@ -391,6 +391,11 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
                     statusTip = "请在车机打开 go.castman.org 后重新扫码"
                     return@launch
                 }
+                if (!org.castman.Channel.accepts(scannedServer) ||
+                    !org.castman.Channel.acceptsDeclaration(obj.opt("channel"))) {
+                    statusTip = "渠道不匹配，请在车机打开 ${org.castman.Channel.site} 重新扫码"
+                    return@launch
+                }
                 val scannedCode = obj.optString("code", "")
                 val scannedRoom = obj.optString("roomId", "")
                 approveAndPair(scannedServer, scannedCode, scannedRoom)
@@ -552,6 +557,7 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
+                        if (org.castman.Channel.PREVIEW) PreviewBadge()
                     }
                     Box(
                         modifier = Modifier
@@ -752,6 +758,7 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
 
             NavRoute.Version -> {
                 VersionAndUpdateScreen(
+                    onSwitchChannel = { updateManager.switchChannel(serviceState.casting) },
                     modifier = Modifier.padding(innerPadding),
                     isCasting = serviceState.casting,
                     updateState = updateState,

@@ -114,6 +114,9 @@ class PairingStore(context: Context) {
 
         fun openPrefs(context: Context): SharedPreferences {
             val appCtx = context.applicationContext
+            if (org.castman.Channel.PREVIEW) {
+                return appCtx.getSharedPreferences("castman_preview_prefs", Context.MODE_PRIVATE)
+            }
             val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             if (!prefs.getBoolean(KEY_MIGRATED_V2, false)) {
                 val legacy = appCtx.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)

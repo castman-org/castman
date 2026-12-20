@@ -1,0 +1,105 @@
+name: Deploy Castman Preview
+on:
+  workflow_dispatch:
+  push:
+    tags: ['web-preview-v*', 'castman-preview-v*']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: castman-preview
+  cancel-in-progress: false
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Require tested main commit and determine stable baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch origin main --tags
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          test "$(gh run list -w ci.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length)" -gt 0
+          live=$(curl --retry 3 -fsSL https://download.castman.org/api/app/latest?fresh=1)
+          stable=$(jq -er '.versionName' <<<"$live")
+          [[ "$stable" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git worktree add --detach "$RUNNER_TEMP/return" "castman-v$stable"
+          # Bootstrap switching on the last pre-channel release without backporting car UI.
+          if [[ "$stable" == 1.2.1 ]]; then
+            bootstrap=$(git log --diff-filter=A --format=%H -- android/app/src/main/java/org/castman/Channel.kt | tail -1)
+            test -n "$bootstrap"
+            git diff --binary "$bootstrap^" "$bootstrap" -- android/app/src/main android/app/build.gradle.kts |
+              git -C "$RUNNER_TEMP/return" apply
+          fi
+          test -f "$RUNNER_TEMP/return/android/app/src/main/java/org/castman/Channel.kt"
+          version=$(node scripts/release-version.mjs get --channel android --json)
+          code=$(jq -r '.versionCode' <<<"$version")
+          test "$code" -gt "$(jq -er '.versionCode' <<<"$live")"
+          echo "STABLE_VERSION=$stable" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$code" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=$(jq -r '.versionName' <<<"$version")" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare build tools and web
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y librsvg2-bin
+          sdkmanager 'build-tools;35.0.0' 'platforms;android-35'
+          npm ci
+          CASTMAN_CHANNEL=preview npm run build:web
+          mkdir -p web/dist/download
+      - name: Sign preview and same-code stable return package
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/preview-signing.jks"
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE_PATH"
+          unset ANDROID_KEYSTORE_BASE64
+          export APP_VERSION_CODE="$VERSION_CODE"
+          (cd android && CASTMAN_CHANNEL=preview APP_VERSION_NAME="$VERSION_NAME" ./gradlew :app:testDebugUnitTest :app:assembleRelease)
+          (cd "$RUNNER_TEMP/return/android" && CASTMAN_CHANNEL=stable APP_VERSION_NAME="$STABLE_VERSION" ./gradlew :app:assembleRelease)
+          cp android/app/build/outputs/apk/release/app-release.apk web/dist/download/castman-latest.apk
+          cp "$RUNNER_TEMP/return/android/app/build/outputs/apk/release/app-release.apk" web/dist/download/castman-stable.apk
+          bash scripts/check-release.sh web/dist/download/castman-latest.apk org.castman "$VERSION_CODE" "$VERSION_NAME"
+          bash scripts/check-release.sh web/dist/download/castman-stable.apk org.castman "$VERSION_CODE" "$STABLE_VERSION"
+          rm "$ANDROID_KEYSTORE_PATH"
+      - name: Deploy isolated preview Worker with both APKs
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          node scripts/preview-config.mjs
+          npx wrangler deploy --config worker/preview.generated.json
+      - name: Verify live commit, isolation and APK bytes
+        run: |
+          set -euo pipefail
+          base=https://preview.castman.org
+          for i in {1..30}; do
+            if curl -fsS "$base/preview-proof.json" | jq -e --arg sha "$GITHUB_SHA" '.commit==$sha'; then break; fi
+            sleep 8
+          done
+          curl -fsS "$base/preview-proof.json" | jq -e --arg sha "$GITHUB_SHA" '.commit==$sha'
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/pairing/start" -X POST)" = 403
+          for channel in preview stable; do
+            url=$(curl --retry 6 --retry-all-errors -fsS "https://preview-download.castman.org/api/app/$channel" | jq -er '.downloadUrl')
+            curl -fsSL --retry 3 "$url" -o "$RUNNER_TEMP/$channel.apk"
+            cmp "$RUNNER_TEMP/$channel.apk" "web/dist/download/${url##*/}"
+          done

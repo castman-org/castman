@@ -3033,7 +3033,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         val startWhen = castStartWallClockMs.takeIf { it > 0L } ?: System.currentTimeMillis()
 
         val builder = NotificationCompat.Builder(this, LIVE_CHANNEL_ID)
-            .setContentTitle(titleText)
+            .setContentTitle(if (org.castman.Channel.PREVIEW) "预览版 · $titleText" else titleText)
             .setContentText(bodyText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
             .setSmallIcon(R.drawable.ic_stat_castman)

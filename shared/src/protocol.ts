@@ -104,7 +104,7 @@ export type DeviceReadinessPayload = {
   appVersionName?: string;
   appVersionCode?: number;
   appBuild?: { commit: string; buildTime: string; type: string };
-  protocol?: { versions: number[]; capabilities?: string[] };
+  protocol?: { channel?: "preview" | "stable"; versions: number[]; capabilities?: string[] };
   miuiInputAllowed?: boolean | null;
   notificationAccessGranted?: boolean;
   wirelessPaired?: boolean;

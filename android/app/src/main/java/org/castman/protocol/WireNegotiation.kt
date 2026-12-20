@@ -13,6 +13,7 @@ object WireNegotiation {
     )
 
     fun advertisement(): JSONObject = JSONObject()
+        .put("channel", org.castman.BuildConfig.CHANNEL)
         .put("versions", JSONArray(versions))
         .put("capabilities", JSONArray(capabilities))
 
@@ -52,6 +53,7 @@ object WireNegotiation {
         if (length() > limit) null else List(length()) { opt(it) }
 
     fun fromRequest(payload: JSONObject?): Selection? {
+        if (!org.castman.Channel.acceptsDeclaration(payload?.optJSONObject("protocol")?.opt("channel"))) return null
         if (payload == null || !payload.has("protocol")) return select(null, emptyList<String>(), null)
         val protocol = payload.optJSONObject("protocol") ?: return null
         val remote = protocol.optJSONArray("versions")?.values(15) ?: return null

@@ -1,7 +1,9 @@
+import { channel, acceptsChannel } from "./channel.ts";
 import { WIRE_VERSION } from "@castman/shared";
 
 // Advertise only implemented codecs/framing. Adding a version requires a codec dispatch path.
 export const webProtocol = {
+  channel,
   versions: [WIRE_VERSION],
   capabilities: ["lan_signal", "notification_sync", "video_h264", "audio_opus", "multi_display", "touch_injection", "diagnostic_health"],
 };
@@ -16,6 +18,7 @@ export function selectOfferProtocol(raw: unknown) {
   const legacy = raw === undefined;
   const offer = legacy ? { versions: [1], selected: 1, capabilities: [] } : raw;
   if (!offer || typeof offer !== "object" || !("versions" in offer) || !("selected" in offer)) return null;
+  if (!acceptsChannel("channel" in offer ? offer.channel : undefined)) return null;
   const selected = highestCommon(webProtocol.versions, offer.versions);
   if (!selected || selected !== offer.selected) return null;
   const caps = "capabilities" in offer ? offer.capabilities : [];

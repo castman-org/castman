@@ -29,3 +29,9 @@ An app entry with optional `carUi: true` advertises an enabled, exported UCAR la
 - Optional `/ws/wake/<room>` sockets require the stored phone ID, browser ID and positive pairing epoch. They receive a reduced `pairing.state` snapshot including the browser label. Only timestamped `pairing.update_label` commands for the authenticated epoch are accepted. They must never participate in peer presence, occupancy, signaling relay or media.
 - Revoke watchers on pairing changes. Android may switch only for a live, unexpired request from a still-saved pairing and must not replay a previously handled request. Unsupported servers retain manual switching through the normal room socket.
 - Optional `browserLabelAt` is the edit time in Unix milliseconds. Replay only newer edits on reconnect. Equal timestamps retain the server value. Never advance the timestamp merely by connecting.
+
+## 6. Stable and Preview isolation
+
+- Release channel is a build identity, independent of wire version. Only Stable accepts a missing declaration. Preview requires explicit preview QR, signaling and protocol declarations. Reject conflicting environments before pairing or starting media, including wake and LAN renegotiation.
+- Never share Worker, Durable Objects, KV, pairing credentials, or updater state between Stable and Preview. Preview assets include a separately signed stable return APK built from the live production tag plus channel support when needed. Both APKs use the existing Castman identity and equal build code. Only an explicit channel switch can offer a same-code install.
+- Production major/minor workflows require verified Preview evidence for the same commit and version. Preview must not publish to production download storage or modify live production routing.

@@ -1,3 +1,4 @@
+import { channel } from "./channel.ts";
 import {
   WS_CLOSE_CODE,
   type HealthResponse,
@@ -87,6 +88,9 @@ async function fetchWithRetry(
   timeoutMs = DEFAULT_API_TIMEOUT_MS,
   retries = 1,
 ): Promise<Response> {
+  if (typeof input === "string" && input.startsWith("/api/") && channel === "preview") {
+    input += (input.includes("?") ? "&" : "?") + "channel=preview";
+  }
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
@@ -501,6 +505,7 @@ export class SignalingClient {
     if (takeover) params.set("takeover", "1");
     if (repair) params.set("repair", "1");
 
+    if (channel === "preview") params.set("channel", channel);
     const wsUrl = `${proto}//${location.host}/ws/room/${encodeURIComponent(
       this.roomId,
     )}?${params.toString()}`;
