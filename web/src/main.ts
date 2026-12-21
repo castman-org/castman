@@ -108,6 +108,7 @@ import { formatAndroidVersion, getDiagnosticVersions } from "./core/diagnosticVe
 import { VideoHealth } from "./core/videoHealth.ts";
 import { webDiagLog } from "./core/diagLog.ts";
 import "./styles/diagnostics.css";
+import "./styles/cockpit.css";
 import { CarDiagnosticsWorkbench } from "./diagnostics/carDiagnosticsWorkbench.ts";
 
 const $ = <T extends HTMLElement>(id: string): T =>
@@ -820,6 +821,10 @@ function getOrderedActiveSlots(): DisplaySlot[] {
 
 function updateDockBadgesAndChrome(): void {
   const activeCount = slots.filter((s) => s.isPlaying).length;
+  document.documentElement.toggleAttribute(
+    "data-playing-stage",
+    carView === "stage" && castView.style.display !== "none" && activeCount > 0,
+  );
   btnLauncherToggle.classList.toggle("active", carView === "launcher");
   btnImmersive.style.display =
     castView.style.display !== "none" && activeCount > 0
@@ -1748,7 +1753,14 @@ function relayoutSlots(): void {
     slot.setHasLandscapeSibling(hasLandscape && !slot.landscape);
   }
 
+  // The cockpit dock already opens the launcher. Reserve no second add tile.
+  const cockpitToolbar = parseFloat(
+    getComputedStyle(slotsStage).getPropertyValue("--cockpit-toolbar-height"),
+  );
+  const dockAddsApps = cockpitToolbar > 0;
   const stageLayout = computeStageLayout({
+    toolbarHeight: dockAddsApps ? cockpitToolbar : undefined,
+    addReservePx: dockAddsApps ? 0 : undefined,
     wrapperWidth: containerW,
     wrapperHeight: containerH,
     immersive: immersiveMode,
@@ -1768,7 +1780,7 @@ function relayoutSlots(): void {
     stageLayout.layoutDirection === "column",
   );
   btnAddSlot.style.display =
-    !immersiveMode && stageLayout.showAddTile ? "flex" : "none";
+    !immersiveMode && !dockAddsApps && stageLayout.showAddTile ? "flex" : "none";
 
   const hasFull = Boolean(fullSlot);
   for (let i = 0; i < active.length; i++) {
@@ -4663,7 +4675,10 @@ function bindUI(): void {
     });
   });
 
-  window.addEventListener("resize", () => relayoutSlots());
+  // Also cover changes to the dock or focus banner without a window resize.
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => relayoutSlots()).observe(slotsStage);
+  }
   window.addEventListener("online", () => {
     if (
       !currentRoomId &&

@@ -431,3 +431,25 @@ test("app size falls back for this launch only and respects full layouts", () =>
   assert.deepEqual(resolveAppSize([wide], "2x"), wide);
   assert.equal(resolveAppSize([wide, wide], "2x"), null);
 });
+
+test("ES8 window changes preserve video aspect and reclaim dock space", () => {
+  const slots = [{
+    id: "main", space: 1 as const, landscape: true, isFullscreen: false,
+    videoWidth: 1920, videoHeight: 1080,
+  }];
+  for (const [width, height] of [[1152, 956], [1920, 1016], [1152, 956]]) {
+    const wrapperWidth = width - 92 - 6 - 8;
+    const wrapperHeight = height - 8;
+    const [normal] = computeStageLayout({
+      wrapperWidth, wrapperHeight, slots, toolbarHeight: 72, addReservePx: 0,
+    }).slots;
+    assert.ok(normal.slotWidth <= wrapperWidth && normal.slotHeight <= wrapperHeight);
+    // The shared layout floors the scaled height before rounding the width.
+    assert.ok(Math.min(wrapperWidth - normal.slotWidth, wrapperHeight - normal.slotHeight) <= 1);
+    assert.ok(Math.abs(normal.screenWidth * 9 / 16 - normal.screenHeight) <= 1);
+    const [flush] = computeStageLayout({
+      wrapperWidth: width, wrapperHeight: height, slots, immersive: true,
+    }).slots;
+    assert.deepEqual([flush.screenWidth, flush.screenHeight], [width, height]);
+  }
+});

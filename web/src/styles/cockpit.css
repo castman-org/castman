@@ -1,0 +1,197 @@
+/* Window dimensions are CSS pixels. DPR affects rasterization, never layout. */
+@media (min-width: 1024px) and (min-height: 720px) {
+  html[data-car-env="true"] {
+    --touch: 72px;
+    --rail: 92px;
+    --columns: 4;
+    --skin-radius-card: 32px;
+
+    &[data-skin="cedar-obsidian"][data-mode="dark"] {
+      --skin-bg-grad: radial-gradient(ellipse at 85% 0, #23434e, transparent 62%), #101c27;
+      --skin-surface: #ffffff10;
+      --skin-surface-elevated: #1d303e;
+      --skin-text-muted: #b1c7d4;
+      --skin-accent: #75e4d3;
+      --skin-accent-fg: #092723;
+      --skin-accent-subtle: #75e4d324;
+    }
+    &[data-skin="cedar-obsidian"][data-mode="light"] {
+      --skin-bg-grad: linear-gradient(145deg, #f3f8ff, #cfdfef);
+      --skin-surface: #ffffffba;
+      --skin-text: #122949;
+      --skin-text-muted: #516680;
+      --skin-accent: #235fd1;
+      --skin-accent-fg: white;
+      --skin-accent-subtle: #235fd11a;
+    }
+
+    & .topbar { height: 88px; border: 0; }
+    & .topbar-center { position: static; transform: none; }
+    & .topbar-brand { font: 700 32px Arial, sans-serif; letter-spacing: -1px; }
+    & .topbar-brand-icon { width: 36px; height: 36px; }
+    & .topbar button, & .immersive-exit-zone {
+      min-height: var(--touch);
+      min-width: var(--touch);
+      font-size: 20px;
+      border-radius: 18px;
+    }
+    & .car-label-text { font-size: 22px; max-width: 16vw; }
+    & .top-icon-btn svg, & .sidebar button svg { width: 34px; height: 34px; }
+    & .workspace-body { padding: 8px 20px 20px; gap: 18px; }
+    & .sidebar { width: var(--rail); border-radius: 26px; }
+    & :is(.sb-brand, .sb-action-btn, .dock-item-wrap) {
+      width: var(--touch);
+      height: var(--touch);
+      border-radius: 18px;
+      flex-shrink: 0;
+    }
+    & .sb-brand.active { color: var(--skin-accent-fg); background: var(--skin-accent); }
+    & .dock-app-icon-box { width: 60px; height: 60px; border-radius: 18px; }
+    & .dock-app-fallback { font-size: 26px; }
+
+    /* Collapse the header into the first position on the driver-side rail.
+       Immersive mode retains its own zero-inset layout. */
+    &[data-playing-stage]:not([data-immersive="true"]) {
+      --cockpit-toolbar-height: 72px;
+      & .slot-toolbar { height: var(--cockpit-toolbar-height); }
+      & .slot-label { font-size: 20px; }
+      & .slot-actions {
+        overflow-x: auto;
+        scrollbar-width: thin;
+        overscroll-behavior-x: contain;
+        flex-shrink: 0;
+        max-width: 100%;
+      }
+      & .slot-btn {
+        flex: 0 0 68px;
+        height: 64px;
+        font-size: 20px;
+        border-radius: 14px;
+      }
+      & .slot-btn svg { width: 28px; height: 28px; }
+      & .stage-focus-exit { min-height: 64px; font-size: 20px; }
+      & .topbar {
+        position: absolute;
+        inset: 14px auto auto 14px;
+        padding: 0;
+        height: var(--touch);
+      }
+      & .topbar-right { margin: 0; }
+      & .topbar-left, & .topbar-center, & .topbar-right > :not(.top-btn-immersive),
+      & .top-btn-immersive span { display: none !important; }
+      & .top-btn-immersive { padding: 0; justify-content: center; }
+      & .top-btn-immersive svg { width: 34px; height: 34px; }
+      & .sidebar { padding-top: 90px; }
+      & .workspace-body { padding: 4px; gap: 6px; }
+    }
+    &[data-immersive="true"] .workspace-body { padding: 6px; gap: 0; }
+    &[data-immersive-flush="true"][data-immersive="true"] .workspace-body { padding: 0; }
+
+    /* Keep the entire source visible during the first frames after a resize.
+       InputController maps touches to the contained image inside this box. */
+    & .immersive-flush .display-canvas { width: 100%; min-width: 0; }
+
+    & .pairing-view { justify-content: safe center; }
+    & .pairing-view > .skin-surface {
+      max-width: 940px;
+      padding: 44px;
+      border-radius: 32px;
+      gap: 28px;
+    }
+    & .pairing-unpaired-card { grid-template-columns: 280px minmax(0, 1fr); }
+    & .qr-box { width: 280px; height: 280px; }
+    & .pairing-code-pill { width: 280px; }
+    & .pairing-heading { font-size: 44px; }
+    & .pairing-info-col { gap: 32px; }
+    & .pairing-view :is(button, input), & .launcher-actions-group > :is(button, input) {
+      min-width: 0;
+      min-height: var(--touch);
+      font-size: 22px;
+      border-radius: 18px;
+    }
+    & :is(.pairing-eyebrow, .pairing-code-label, .standby-top-label, .standby-subtitle,
+      .standby-app-version, .standby-presence-pill, .passcode-row label) { font-size: 20px; }
+    & .standby-device-icon { width: 86px; height: 86px; border-radius: 26px; }
+    & .standby-device-icon svg { width: 46px; height: 46px; }
+    & .standby-device-head h2, & .pairing-code-value { font-size: 34px; overflow-wrap: anywhere; }
+    & .pairing-view .standby-cast-cta { min-height: 94px; font-size: 30px; font-weight: 600; }
+
+    & .launcher-pad { padding: 24px 28px; gap: 18px; }
+    & .launcher-title { font-size: 36px; font-weight: 600; }
+    & .launcher-pill { font-size: 19px; padding: 6px 14px; }
+    & .launcher-actions-group { gap: 16px; flex: 1; justify-content: flex-end; }
+    & .launcher-actions-group input.launcher-search-input { width: 260px; }
+    & .apps-section-grid { grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); gap: 16px; }
+    & .app-section-letter { font-size: 22px; }
+    & .app-tile {
+      min-height: 154px;
+      justify-content: center;
+      gap: 12px;
+      border-radius: 24px;
+      background: var(--skin-surface-subtle);
+    }
+    & .app-tile:active, & .app-tile.running { background: var(--skin-accent-subtle); }
+    & .app-tile-icon-wrap { width: 86px; height: 86px; }
+    & .app-tile-icon { border-radius: 26px; font-size: 36px; }
+    & .app-tile-name { font-size: 24px; }
+    & .alpha-index { width: 54px; }
+    & .alpha-item { font-size: 16px; }
+    & .launcher-notif-strip button { min-height: var(--touch); font-size: 20px; }
+
+    & :is(.modal-control-center, .modal-notif-center) { max-width: 800px; }
+    & .modal-compact { max-width: 620px; }
+    & .modal-header { flex-shrink: 0; }
+    & .modal-header h2 { font-size: 26px; }
+    & .modal-card .modal-close, & .notif-item-dismiss {
+      min-width: var(--touch);
+      min-height: var(--touch);
+      font-size: 30px;
+    }
+    & :is(.modal-control-center, .modal-notif-center, .modal-compact) :is(button, input) {
+      min-height: var(--touch);
+      font-size: 20px;
+    }
+    & :is(.cc-tile-head, .notif-item-top strong, .compact-modal-desc) { font-size: 22px; }
+    & :is(.cc-tile-sub, .cc-strip-row, .cc-quality-label, .notif-item-text, .notif-empty) { font-size: 19px; }
+    & .cc-tile { min-height: 116px; padding: 18px; }
+    & .cc-body > * { flex-shrink: 0; }
+    & .notif-center-list { max-height: 54vh; }
+
+    & .modal-diag-page[data-active-tab] { width: min(1680px, 96vw); }
+    & .modal-diag-page[data-active-tab="link"] { width: min(1080px, 96vw); }
+    & .diag-mode-tab, & .diag-probe-root :is(.cdp-btn, .cdp-input) {
+      min-height: var(--touch);
+      font-size: 20px;
+    }
+    & .cdp-badges-row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    & .cdp-overview-badge { padding: 18px; }
+    & .cdp-card-head h3, & .cdp-overview h2 { font-size: 25px; }
+    & :is(.cdp-ob-title, .cdp-ob-sub, .cdp-kv-row, .cdp-kv-row strong, .cdp-pill,
+      .cdp-subbox-title, .cdp-reco-item strong, .cdp-reco-label, .diag-row, .diag-row strong) {
+      font-size: 19px;
+      overflow-wrap: anywhere;
+    }
+
+    @media (max-width: 1399px) {
+      & .topbar-center, & .badge-metrics { display: none !important; }
+      & .launcher-actions-group { flex-basis: 100%; }
+      & .launcher-actions-group input.launcher-search-input { flex: 1; }
+      & .cdp-grid, & .cdp-reco-grid { grid-template-columns: minmax(0, 1fr); }
+    }
+    @media (min-width: 1400px) {
+      --columns: 6;
+      & .launcher-pad { padding: 32px 40px; }
+    }
+  }
+}
+
+/* Let the search field take its own row when the window is dragged narrow. */
+@media (max-width: 600px) {
+  .launcher-actions-group { flex-wrap: wrap; width: 100%; }
+  input[type="text"].launcher-search-input { flex-basis: 100%; min-width: 0; }
+  .launcher-actions-group button { white-space: nowrap; }
+  .topbar-left { flex-shrink: 1; overflow: hidden; }
+  .topbar-right { flex-shrink: 0; gap: 4px; }
+  .topbar-right .badge-metrics { display: none !important; }
+  .topbar-right .top-btn-immersive span { display: none; }
+}
