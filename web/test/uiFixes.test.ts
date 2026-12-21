@@ -314,8 +314,11 @@ test("castman branding and media controls match the web app and manifest", () =>
   assert.match(mainTs, /requestNativeFullscreen/);
   assert.match(mainTs, /exitNativeFullscreen/);
   assert.match(mainTs, /fullscreenchange/);
-  assert.match(mainTs, /let audioRouteTarget:\s*AudioOutputRoute\s*=\s*"device";/);
-  assert.match(mainTs, /function enterCastView\(\): void \{[\s\S]*?audioRouteTarget = "device";/);
+  assert.match(mainTs, /let audioRouteTarget = loadAudioRoute\(\);/);
+  assert.match(mainTs, /getItem\(AUDIO_ROUTE_STORAGE_KEY\) === "car" \? "car" : "device"/);
+  assert.match(mainTs, /setItem\(AUDIO_ROUTE_STORAGE_KEY, route\)/);
+  assert.match(mainTs, /if \(!wasAlreadyInCastView\) enterCastView\(\);\s*sendAudioRoute\(\);/);
+  assert.match(mainTs, /rememberAudioRoute\(msg.route\)/);
   assert.match(mainTs, /signaling\.stopReconnect\(\)/);
   assert.match(mainTs, /btnRetryConnect\.addEventListener\("click"/);
   assert.match(mainTs, /btnResetConnection\.addEventListener\("click"/);

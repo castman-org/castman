@@ -246,6 +246,7 @@ const PINNED_STORAGE_KEY = "castman_pinned_apps";
 const RECENT_STORAGE_KEY = "castman_recent_apps";
 const ORIENTATION_PREFS_STORAGE_KEY = "castman_app_orientation_prefs";
 const LARGE_SCREEN_POLICY_STORAGE_KEY = "castman_large_screen_policy";
+const AUDIO_ROUTE_STORAGE_KEY = "castman_audio_route";
 const DRIVING_DND_STORAGE_KEY = "castman_driving_dnd";
 const MAX_RECENT_APPS = 3;
 const DEFAULT_PINNED_APPS = [
@@ -317,7 +318,7 @@ let phoneScreenOn = true;
 let pendingAutoScreenOffPopover = false;
 let hasPresentedWindow = false;
 let dockScreenPopoverTimer: number | null = null;
-let audioRouteTarget: AudioOutputRoute = "device";
+let audioRouteTarget = loadAudioRoute();
 let phoneReadiness: DeviceReadinessPayload | null = null;
 let touchReadinessAt = -Infinity;
 let touchTelemetryAt = -Infinity;
@@ -1216,6 +1217,7 @@ const webrtc = new WebRtcManager(signaling, {
     diagMismatchAlert.style.display = "none";
     sentVisibility.clear();
     if (!wasAlreadyInCastView) enterCastView();
+    sendAudioRoute();
     refreshActiveCastIndicator();
     webrtc.sendControl({ cmd: NC_CMD.APPS_LIST_REQ });
     if (webrtc.supportsCapability("notification_sync")) {
@@ -1873,6 +1875,28 @@ function openAppInBestSlot(pkg: string, label?: string): void {
   });
 }
 
+function loadAudioRoute(): AudioOutputRoute {
+  try {
+    return getSafeStorage()?.getItem(AUDIO_ROUTE_STORAGE_KEY) === "car" ? "car" : "device";
+  } catch {
+    return "device";
+  }
+}
+
+function rememberAudioRoute(route: AudioOutputRoute): void {
+  audioRouteTarget = route;
+  try {
+    getSafeStorage()?.setItem(AUDIO_ROUTE_STORAGE_KEY, route);
+  } catch {
+    // Keep the selection in memory when browser storage is unavailable.
+  }
+  updateAudioRouteUI();
+}
+
+function sendAudioRoute(): void {
+  webrtc.sendControl({ cmd: NC_CMD.AUDIO_OUTPUT, route: audioRouteTarget });
+}
+
 function updateAudioRouteUI(): void {
   const isCarRoute = audioRouteTarget === "car";
   btnAudioRoute.classList.toggle("active", isCarRoute);
@@ -1943,7 +1967,6 @@ function enterCastView(): void {
   pairingView.style.display = "none";
   castView.style.display = "flex";
   sidebar.style.display = "flex";
-  audioRouteTarget = "device";
   audioUnsupportedWarned = false;
   phoneScreenOn = true;
   pendingAutoScreenOffPopover = false;
@@ -2629,8 +2652,8 @@ function handleControlMessage(msg: ControlMessage): void {
       break;
     }
     case NC_CMD.AUDIO_OUTPUT: {
-      audioRouteTarget = msg.route === "device" ? "device" : "car";
-      updateAudioRouteUI();
+      if (msg.route !== "device" && msg.route !== "car") break;
+      rememberAudioRoute(msg.route);
       showToast(
         audioRouteTarget === "car"
           ? "音频输出已切换至：车机/网页"
@@ -4431,15 +4454,11 @@ function bindUI(): void {
   });
 
   btnAudioRoute.addEventListener("click", () => {
-    audioRouteTarget = audioRouteTarget === "car" ? "device" : "car";
+    rememberAudioRoute(audioRouteTarget === "car" ? "device" : "car");
     if (audioRouteTarget === "car") {
       audioUnsupportedWarned = false;
     }
-    updateAudioRouteUI();
-    webrtc.sendControl({
-      cmd: NC_CMD.AUDIO_OUTPUT,
-      route: audioRouteTarget,
-    });
+    sendAudioRoute();
     showToast(
       audioRouteTarget === "car"
         ? "已切换音频至车机/网页播放"
