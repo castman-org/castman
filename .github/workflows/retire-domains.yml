@@ -24,7 +24,7 @@ jobs:
             if [[ -z "$id" ]]; then continue; fi
             echo "Matched $host (identifier length ${#id})"
             [[ "$id" != null && "$id" =~ ^[A-Za-z0-9_-]+$ ]]
-            curl --fail-with-body -sS -X DELETE -H "Authorization: Bearer $CF_TOKEN" "$api/$id" | jq -e 'if .success then true else error(.errors|tostring) end'
+            curl -fsS -o /dev/null -X DELETE -H "Authorization: Bearer $CF_TOKEN" "$api/$id"
             echo "Detached $host"
           done
           domains | jq -e 'all(.[]; .hostname!="preview.castman.org" and .hostname!="preview-download.castman.org") and ([.[] | select(.service=="castman-app") | .hostname] | contains(["go.castman.org","download.castman.org"]))'
