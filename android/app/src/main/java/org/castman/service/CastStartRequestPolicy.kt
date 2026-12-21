@@ -86,6 +86,9 @@ object CastStartRequestPolicy {
         )
     }
 
+    fun showCastControls(state: CastServiceState) =
+        state.casting && state.webrtcState == "CONNECTED"
+
     fun shouldShowPendingCastRequest(state: CastServiceState): Boolean {
         return state.paired &&
             state.webOnline &&

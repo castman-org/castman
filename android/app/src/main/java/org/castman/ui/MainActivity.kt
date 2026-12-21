@@ -162,6 +162,15 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
     val context = LocalContext.current
     val semantic = LocalCastmanPhoneColors.current
     val pairingStore = remember { PairingStore(context) }
+    var browserRevision by remember { mutableLongStateOf(0L) }
+    DisposableEffect(context) {
+        val prefs = PairingStore.openPrefs(context)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key?.startsWith("kind:") == true || key?.startsWith("alias:") == true) browserRevision++
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     val privilege = remember { PrivilegeManager(context) }
     val networkGuard = remember { HotspotNetworkGuard(context) }
     val updateManager = remember { AppUpdateManager.getInstance(context) }
@@ -658,6 +667,9 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
                             refreshAllState()
                         }
                     },
+                    browserKind = remember(persistedPairing, browserRevision) {
+                        persistedPairing?.let(pairingStore::browserKind).orEmpty()
+                    },
                     browserAlias = persistedPairing?.let(pairingStore::alias).orEmpty(),
                     hasSaved = persistedPairing != null || pairingStore.savedBrowsers().isNotEmpty(),
                     onBrowsers = { showBrowsers = true },
@@ -771,6 +783,7 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
 
     if (showBrowsers) {
         BrowserSheet(
+            browserRevision = browserRevision,
             store = pairingStore,
             current = persistedPairing,
             casting = serviceState.casting,
@@ -920,6 +933,7 @@ private fun HomeCockpitScreen(
     onStartUpdateDownload: (AppReleaseInfo) -> Unit,
     onInstallNow: () -> Unit,
     onOneTapActivate: () -> Unit,
+    browserKind: String,
     browserAlias: String,
     hasSaved: Boolean,
     onBrowsers: () -> Unit,
@@ -937,6 +951,7 @@ private fun HomeCockpitScreen(
     val isPaired = serviceState.paired || persistedPairing != null
     val carLabel = serviceState.browserLabel
         .ifBlank { persistedPairing?.browserLabel ?: "车机浏览器" }
+    val browser = browserType(browserKind, carLabel)
     val isActivatedReady = activation != null &&
         activation.activeStatus == 3 &&
         !activation.daemonNeedsRestart
@@ -1109,14 +1124,14 @@ private fun HomeCockpitScreen(
                                         .background(MaterialTheme.colorScheme.primaryContainer),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    PhoneIconCar(
+                                    BrowserIcon(browser,
                                         size = 22.dp,
                                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                     )
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "已配对车机浏览器  ⌄",
+                                        text = "已配对 · ${browser.title}  ⌄",
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -1368,7 +1383,16 @@ private fun HomeCockpitScreen(
                             }
                         }
 
-                        if (serviceState.casting) {
+                        val controlsReady = CastStartRequestPolicy.showCastControls(serviceState)
+                        if (!controlsReady && (serviceState.casting ||
+                                CastStartRequestPolicy.shouldShowPendingCastRequest(serviceState))) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                Text("正在连接…", Modifier.weight(1f))
+                                TextButton(onClick = onStopCast) { Text("取消") }
+                            }
+                        } else if (controlsReady) {
                             val metrics = serviceState.liveMetrics
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
@@ -1496,7 +1520,6 @@ private fun HomeCockpitScreen(
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                             }
-                            val showPendingRequest = CastStartRequestPolicy.shouldShowPendingCastRequest(serviceState)
                             if (!serviceState.lastError.isNullOrBlank()) {
                                 Text(
                                     text = serviceState.lastError,
@@ -1508,12 +1531,6 @@ private fun HomeCockpitScreen(
                                     text = "车机端已预约远程唤醒投屏，正在建立连接…",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            } else if (showPendingRequest) {
-                                Text(
-                                    text = "已向车机发起投屏请求…",
-                                    fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                             }

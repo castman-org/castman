@@ -108,8 +108,9 @@
       <main class="main-stage">
         <!-- Pairing / Standby / Occupied View (3 mutually exclusive Cedar glass cards) -->
         <section class="pairing-view" id="pairing-view" style="flex-direction: column; gap: 14px;">
+          <div id="pairing-check" class="skin-surface" role="status" style="padding:24px;border-radius:20px">正在检查配对状态…</div>
           <!-- Card 1: Unpaired Pure QR Card -->
-          <div class="pairing-unpaired-card skin-surface" id="unpaired-panel">
+          <div class="pairing-unpaired-card skin-surface" id="unpaired-panel" style="display:none">
             <div class="pairing-qr-col">
               <div class="qr-box" id="qr-box">
                 <div class="qr-loading">正在生成配对二维码…</div>

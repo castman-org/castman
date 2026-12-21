@@ -197,7 +197,15 @@ class PairingStore(context: Context) {
 
     fun editKey(info: PairedCarInfo) = "edit:${aliasKey(info)}"
 
+    private fun kindKey(info: PairedCarInfo) = "kind:${aliasKey(info)}:${info.browserId}"
+
+    fun browserKind(info: PairedCarInfo) = prefs.getString(kindKey(info), "").orEmpty()
+
     fun reconcileLabel(info: PairedCarInfo, state: JSONObject): JSONObject? {
+        val kind = state.optString(CastmanProtocol.BROWSER_KIND)
+        if (kind.isNotBlank() && kind.length <= 16 && kind != browserKind(info)) {
+            prefs.edit().putString(kindKey(info), kind).apply()
+        }
         if (!state.has(CastmanProtocol.LABEL_AT)) return null
         val key = aliasKey(info)
         val at = state.optLong(CastmanProtocol.LABEL_AT)
@@ -215,7 +223,7 @@ class PairingStore(context: Context) {
         if (current?.sameRoom(info) == true) return false
         val inactive = savedBrowsers().filterNot { current?.sameRoom(it) == true }
         if (info !in inactive) return false
-        prefs.edit().inactive(inactive - info).remove(aliasKey(info)).remove("time:${aliasKey(info)}").remove(editKey(info)).apply()
+        prefs.edit().inactive(inactive - info).remove(kindKey(info)).remove(aliasKey(info)).remove("time:${aliasKey(info)}").remove(editKey(info)).apply()
         return true
     }
 
@@ -316,6 +324,7 @@ class PairingStore(context: Context) {
     fun clearPairing() {
         val current = loadPairing() ?: return
         prefs.edit()
+            .remove(kindKey(current))
             .remove(aliasKey(current)).remove("time:${aliasKey(current)}").remove(editKey(current))
             .remove(KEY_PAIRED_ROOM_ID)
             .remove(KEY_LAST_ROOM)

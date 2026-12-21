@@ -5,6 +5,7 @@ import {
   BROWSER_ID_STORAGE_KEY,
   BROWSER_LABEL_STORAGE_KEY,
   canReuseCachedPairingGrant,
+  detectBrowserKind,
   defaultBrowserLabel,
   evaluatePairingStartError,
   evaluateRoomHealthProbeResult,
@@ -380,4 +381,12 @@ test("browser identity helpers persist browserId/browserLabel and recover 4005 p
     }),
     "pairing_revoked",
   );
+});
+
+test("car and Edge identifiers take precedence over Chromium", () => {
+  for (const [token, kind] of [["NioBrowser","nio"],["Tesla","tesla"],["DiLink","byd"],
+    ["QtCarBrowser","car"],["Edg/123","edge"],["","chrome"]]) {
+    assert.equal(detectBrowserKind("Chrome/123 Safari/555 " + token), kind);
+  }
+  assert.equal(detectBrowserKind(""), "browser");
 });

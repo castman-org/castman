@@ -28,4 +28,5 @@ An app entry with optional `carUi: true` advertises an enabled, exported UCAR la
 ## 5. Remote wake for inactive paired browsers
 - Optional `/ws/wake/<room>` sockets require the stored phone ID, browser ID and positive pairing epoch. They receive a reduced `pairing.state` snapshot including the browser label. Only timestamped `pairing.update_label` commands for the authenticated epoch are accepted. They must never participate in peer presence, occupancy, signaling relay or media.
 - Revoke watchers on pairing changes. Android may switch only for a live, unexpired request from a still-saved pairing and must not replay a previously handled request. Unsupported servers retain manual switching through the normal room socket.
+- Optional `browserKind` is a display hint from the admitted browser, independent of its editable label. Only pass a known type identifier in pairing and wake snapshots, never the raw user agent. Older clients may omit it.
 - Optional `browserLabelAt` is the edit time in Unix milliseconds. Replay only newer edits on reconnect. Equal timestamps retain the server value. Never advance the timestamp merely by connecting.

@@ -185,20 +185,24 @@ export function defaultBrowserLabel(userAgent = "", browserId = ""): string {
   return browserId ? name.replace(/ 浏览器$/, "") + " · " + browserId.slice(-4).toUpperCase() : name;
 }
 
-function detectBrowserLabel(userAgent: string): string {
-  if (/NioBrowser|\bNIO\b|Banyan|Cedar/i.test(userAgent)) {
-    return "蔚来车机";
-  }
-  if (/Tesla|QtCarBrowser/i.test(userAgent)) {
-    return "Tesla 车机";
-  }
-  if (/CarBrowser|AutoBrowser|Automotive|CarOS/i.test(userAgent)) {
-    return "智能座舱";
-  }
-  if (/Edg\//i.test(userAgent)) return "Edge 浏览器";
-  if (/Chrome\//i.test(userAgent)) return "Chrome 浏览器";
-  if (/Safari\//i.test(userAgent)) return "Safari 浏览器";
-  return "车载浏览器";
+export function detectBrowserKind(ua: string) {
+  if (/NioBrowser|\bNIO\b|Banyan|Cedar/i.test(ua)) return "nio";
+  if (/Tesla/i.test(ua)) return "tesla";
+  if (/\bBYD\b|DiLink/i.test(ua)) return "byd";
+  if (/CarBrowser|AutoBrowser|Automotive|CarOS|HeadUnit|Android Auto\b/i.test(ua)) return "car";
+  if (/Edg(?:e|A|iOS)?\//i.test(ua)) return "edge";
+  if (/Firefox\/|FxiOS\//i.test(ua)) return "firefox";
+  if (/Chrome\/|CriOS\//i.test(ua)) return "chrome";
+  if (/Safari\//i.test(ua)) return "safari";
+  return "browser";
+}
+
+function detectBrowserLabel(ua: string): string {
+  return {
+    nio: "蔚来车机", tesla: "Tesla 车机", byd: "比亚迪车机", car: "智能座舱",
+    edge: "Edge 浏览器", chrome: "Chrome 浏览器", firefox: "Firefox 浏览器",
+    safari: "Safari 浏览器", browser: "浏览器",
+  }[detectBrowserKind(ua)];
 }
 
 export function loadBrowserLabel(

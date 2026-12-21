@@ -144,6 +144,7 @@ const btnDockControl = $<HTMLButtonElement>("btn-dock-control");
 
 // UI elements — Pairing / Online Standby / Occupied View
 const pairingView = $<HTMLElement>("pairing-view");
+const pairingCheck = $<HTMLElement>("pairing-check");
 const unpairedPanel = $<HTMLElement>("unpaired-panel");
 const pairedStandbyPanel = $<HTMLElement>("paired-standby-panel");
 const occupiedPanel = $<HTMLElement>("occupied-panel");
@@ -2049,7 +2050,14 @@ function applyRoomPairingState(next: RoomPairingState | undefined): void {
 function updatePairingUiVisibility(): void {
   const isPaired = Boolean(roomPairingState?.paired);
   const isOccupied = occupiedMode !== null;
-  unpairedPanel.style.display = !isOccupied && !isPaired ? "grid" : "none";
+  // Authentication can be required before the first pairing snapshot.
+  if (!roomPairingState && passcodeRow.parentElement !== pairingCheck) {
+    pairingCheck.append(passcodeRow);
+  } else if (roomPairingState && passcodeRow.parentElement === pairingCheck) {
+    unpairedPanel.querySelector(".pairing-cta-row")!.before(passcodeRow);
+  }
+  pairingCheck.style.display = !isOccupied && !roomPairingState ? "block" : "none";
+  unpairedPanel.style.display = !isOccupied && roomPairingState?.paired === false ? "grid" : "none";
   pairedStandbyPanel.style.display = !isOccupied && isPaired ? "flex" : "none";
   occupiedPanel.style.display = isOccupied ? "flex" : "none";
   btnUnpairOpen.style.display = isPaired ? "inline-block" : "none";
@@ -2436,6 +2444,7 @@ async function handleSignalingMessage(msg: SignalingMessage): Promise<void> {
       if (msg.pairing) {
         applyRoomPairingState(msg.pairing);
       } else {
+        roomPairingState ??= { paired: false, pairEpoch: 0 };
         updatePairingUiVisibility();
       }
       updatePhoneStatusCard();

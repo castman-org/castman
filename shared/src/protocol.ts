@@ -5,6 +5,9 @@
  * Transport architecture: car-hotspot direct LAN WebRTC (zero TURN / zero STUN).
  */
 
+export const BROWSER_KIND = "browserKind";
+export const BROWSER_KINDS = ["nio", "tesla", "byd", "car", "edge", "chrome", "firefox", "safari", "browser"] as const;
+export type BrowserKind = typeof BROWSER_KINDS[number];
 export const LABEL_AT = "browserLabelAt";
 export const WAKE_SOCKET_PREFIX = "/ws/wake/";
 
@@ -398,6 +401,7 @@ export interface RoomPairingState {
   pairEpoch: number;
   browserId?: string;
   browserLabel?: string;
+  browserKind?: BrowserKind;
   browserLabelAt?: number;
   pairedPhoneId?: string;
   pairedPhoneName?: string;

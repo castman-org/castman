@@ -151,6 +151,7 @@ class ProtocolContractTest {
     fun androidProtocolMatchesSharedContract() {
         val contract = loadContract()
 
+        assertEquals(contract["browserKind"], CastmanProtocol.BROWSER_KIND)
         assertEquals(contract["labelAt"], CastmanProtocol.LABEL_AT)
         assertEquals(contract["wakeSocketPrefix"], CastmanProtocol.WAKE_SOCKET_PREFIX)
         assertEquals((contract["wireVersion"] as Number).toInt(), CastmanProtocol.PROTOCOL_VERSION)

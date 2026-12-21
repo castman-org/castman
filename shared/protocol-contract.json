@@ -1,4 +1,5 @@
 {
+  "browserKind": "browserKind",
   "labelAt": "browserLabelAt",
   "wireVersion": 1,
   "wakeSocketPrefix": "/ws/wake/",

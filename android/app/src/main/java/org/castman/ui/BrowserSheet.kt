@@ -17,6 +17,7 @@ import org.castman.signaling.sameRoom
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BrowserSheet(
+    browserRevision: Long,
     store: PairingStore,
     current: PairedCarInfo?,
     casting: Boolean,
@@ -42,10 +43,13 @@ internal fun BrowserSheet(
                 Row(Modifier.fillMaxWidth().clickable {
                     if (selected) onDismiss() else change { onSelect(info) }
                 }.padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    PhoneIconCar(size = 22.dp, tint = MaterialTheme.colorScheme.primary)
+                    val browser = remember(browserRevision, info) {
+                        browserType(store.browserKind(info), info.browserLabel)
+                    }
+                    BrowserIcon(browser, size = 22.dp, tint = MaterialTheme.colorScheme.primary)
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         Text(store.alias(info).ifBlank { info.browserLabel }, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("房间尾号 " + info.roomId.takeLast(4), style = MaterialTheme.typography.bodySmall,
+                        Text("${browser.title} · 房间尾号 " + info.roomId.takeLast(4), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (selected) Text("✓ 当前", color = MaterialTheme.colorScheme.primary)

@@ -12,6 +12,16 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class CastStartRequestPolicyTest {
+    @Test
+    fun controlsRequireAnEstablishedActiveConnection() {
+        val active = CastServiceState(casting = true, webrtcState = "CONNECTED")
+        assertTrue(CastStartRequestPolicy.showCastControls(active))
+        assertFalse(CastStartRequestPolicy.showCastControls(active.copy(casting = false)))
+        for (phase in listOf("IDLE", "CONNECTING", "DISCONNECTED", "FAILED")) {
+            assertFalse(CastStartRequestPolicy.showCastControls(active.copy(webrtcState = phase)))
+        }
+    }
+
 
     private fun samplePairing(
         roomId: String = "room_abc123",

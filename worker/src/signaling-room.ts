@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  BROWSER_KIND, BROWSER_KINDS, type BrowserKind,
   WS_CLOSE_CODE,
   WAKE_SOCKET_PREFIX,
   type PeerRole,
@@ -46,6 +47,7 @@ type RoomMetaRow = {
   pair_epoch: number;
   browser_id: string | null;
   browser_label: string | null;
+  browser_kind: BrowserKind | null;
   browser_label_at: number;
   paired_phone_id: string | null;
   paired_phone_name: string | null;
@@ -93,6 +95,7 @@ export class SignalingRoom extends DurableObject<Env> {
         "ALTER TABLE room_meta ADD COLUMN pair_epoch INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE room_meta ADD COLUMN browser_id TEXT",
         "ALTER TABLE room_meta ADD COLUMN browser_label TEXT",
+        "ALTER TABLE room_meta ADD COLUMN browser_kind TEXT",
         "ALTER TABLE room_meta ADD COLUMN browser_label_at INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE room_meta ADD COLUMN paired_phone_id TEXT",
         "ALTER TABLE room_meta ADD COLUMN paired_phone_name TEXT",
@@ -152,6 +155,7 @@ export class SignalingRoom extends DurableObject<Env> {
            last_active_at = ?,
            paired = 1,
            pair_epoch = ?,
+           browser_kind = CASE WHEN COALESCE(?, browser_id) = browser_id THEN browser_kind ELSE NULL END,
            browser_id = COALESCE(?, browser_id),
            browser_label = CASE WHEN browser_label_at = 0 THEN COALESCE(?, browser_label) ELSE browser_label END,
            paired_phone_id = ?,
@@ -166,6 +170,7 @@ export class SignalingRoom extends DurableObject<Env> {
       params.roomId,
       now,
       nextEpoch,
+      browserId,
       browserId,
       browserLabel,
       phoneId,
@@ -431,6 +436,16 @@ export class SignalingRoom extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, [role, peerId]);
     server.serializeAttachment(attachment);
 
+    let kindChanged = false;
+    if (role === "web" && browserId && browserId === pairingState.browserId) {
+      const kind = BROWSER_KINDS.find(k => k === url.searchParams.get(BROWSER_KIND));
+      if (kind && kind !== pairingState.browserKind) {
+        this.ctx.storage.sql.exec("UPDATE room_meta SET browser_kind = ? WHERE id = 1", kind);
+        pairingState.browserKind = kind;
+        kindChanged = true;
+      }
+    }
+
     // Only the admitted paired browser may refresh its peer. Keep the pairing
     // epoch, wake request and room intact. The phone treats 4006 as retryable.
     if (role === "web" && url.searchParams.get("repair") === "1" &&
@@ -478,7 +493,7 @@ export class SignalingRoom extends DurableObject<Env> {
         roomSize: allSockets.length,
         ...(probeCapable ? { probeCapable: true } : {}),
       });
-      if (role === "phone") {
+      if (role === "phone" || kindChanged) {
         this.sendJson(peerWs, { type: "pairing.state", pairing: pairingState });
       }
     }
@@ -755,6 +770,7 @@ export class SignalingRoom extends DurableObject<Env> {
       paired: Boolean(r.paired),
       pairEpoch: r.pair_epoch ?? 0,
       browserId: r.browser_id ?? undefined,
+      browserKind: r.browser_kind ?? undefined,
       browserLabel: r.browser_label ?? undefined,
       browserLabelAt: r.browser_label_at ?? 0,
       pairedPhoneId: r.paired_phone_id ?? undefined,
@@ -789,6 +805,7 @@ export class SignalingRoom extends DurableObject<Env> {
       type: "pairing.state",
       pairing: {
         paired: state.paired,
+        browserKind: state.browserKind,
         browserLabel: state.browserLabel,
         browserLabelAt: state.browserLabelAt,
         pairEpoch: state.pairEpoch,

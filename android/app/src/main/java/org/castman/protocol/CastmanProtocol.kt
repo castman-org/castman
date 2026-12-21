@@ -110,6 +110,7 @@ object CastmanProtocol {
     const val HOME_SCREEN_TARGET = "@castman/home"
 
     const val PROTOCOL_VERSION = 1
+    const val BROWSER_KIND = "browserKind"
     const val LABEL_AT = "browserLabelAt"
     const val WAKE_SOCKET_PREFIX = "/ws/wake/"
 

@@ -1,4 +1,5 @@
 import {
+  BROWSER_KIND,
   WS_CLOSE_CODE,
   type HealthResponse,
   type PeerRole,
@@ -7,6 +8,7 @@ import {
   type SignalingMessage,
 } from "@castman/shared";
 import {
+  detectBrowserKind,
   getOrCreateTabClientId,
   isFatalRoomCloseCode,
   type RoomHealthProbeStatus,
@@ -496,6 +498,7 @@ export class SignalingClient {
       probe: "1",
     });
     if (this.browserId) params.set("browserId", this.browserId);
+    if (typeof navigator !== "undefined") params.set(BROWSER_KIND, detectBrowserKind(navigator.userAgent));
     if (this.browserLabel) params.set("browserLabel", this.browserLabel);
     if (this.passcode) params.set("passcode", this.passcode);
     if (takeover) params.set("takeover", "1");
