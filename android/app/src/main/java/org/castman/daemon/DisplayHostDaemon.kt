@@ -596,6 +596,7 @@ object DisplayHostDaemon {
         } finally {
             clientAlive.set(false)
             telemetryTask.cancel(false)
+            CloseMedia.restoreAll()
             // Restore before codec drains or OEM cleanup can block.
             panel.restore()
             runCatching { manager?.unregisterDisplayListener(listener) }
@@ -741,7 +742,7 @@ object DisplayHostDaemon {
                     invalidateDisplaySizeCache(removed.displayId)
                     scheduler.resetSlotState(removed.slotIndex)
                     if (sessions.values.none { it.packageName == removed.packageName }) {
-                        CloseMedia.pause(removed.packageName)
+                        CloseMedia.pause(removed.packageName, telemetryExecutor)
                     }
                     removed.stop()
                     releaseCastPackageProtectionIfUnusedAsync(removed.packageName)
@@ -974,6 +975,7 @@ object DisplayHostDaemon {
         carUi: Boolean = false,
     ) {
         val slotIndex = CastmanProtocol.stageIdToSlotIndex(stageId)
+        CloseMedia.restore(pkg)
         orientationTracker.syncCurrentOrientation(stageId, width > height)
         val old = sessions.remove(stageId)
         val oldPkg = old?.packageName

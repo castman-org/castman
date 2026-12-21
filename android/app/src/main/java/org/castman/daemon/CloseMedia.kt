@@ -10,6 +10,9 @@ import android.media.session.PlaybackState
 import android.util.Log
 import android.view.KeyEvent
 import org.castman.protocol.CastmanProtocol
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 internal object CloseMedia {
     // app_process skips the Zygote media service setup on some Android releases.
@@ -24,14 +27,35 @@ internal object CloseMedia {
         }
     }
 
-    fun pause(pkg: String) {
+    private class Pending(val uid: Int, val ids: Set<Int>) {
+        val muted = mutableMapOf<Int, Any>()
+        var task: ScheduledFuture<*>? = null
+    }
+
+    private val pending = mutableMapOf<String, Pending>()
+
+    @Synchronized
+    fun pause(pkg: String, executor: ScheduledExecutorService) {
         if (pkg.isBlank() || pkg == CastmanProtocol.HOME_SCREEN_TARGET) return
         // Query before display teardown, while the app still owns its active session.
         runCatching {
             val context = HiddenApi.getShellContext() ?: return
             mediaReady
+            val audio = context.getSystemService(AudioManager::class.java)
+            val uid = runCatching { context.packageManager.getPackageUid(pkg, 0) }.getOrNull()
+            val ids = runCatching {
+                if (audio == null || uid == null) emptySet() else players(audio, uid)
+                    .filter { active.invoke(it) == true }.map { id(it) }.toSet()
+            }.getOrDefault(emptySet())
             val requested = runCatching { pauseSessions(context, pkg) }.getOrDefault(false)
-            if (!requested && hasMediaTrack(context, pkg)) {
+            if (audio == null || uid == null || ids.isEmpty()) return
+            restore(pkg)
+            val entry = Pending(uid, ids)
+            pending[pkg] = entry
+            entry.task = executor.scheduleWithFixedDelay({
+                checkPlayers(pkg, entry, audio)
+            }, 500, 1000, TimeUnit.MILLISECONDS)
+            if (!requested) {
                 // Some live players have audio but no session. Never send a global key or toggle.
                 for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
                     context.sendBroadcast(
@@ -61,15 +85,66 @@ internal object CloseMedia {
         return requested
     }
 
-    private fun hasMediaTrack(context: Context, pkg: String): Boolean {
-        val audio = context.getSystemService(AudioManager::class.java) ?: return false
-        val uid = context.packageManager.getPackageUid(pkg, 0)
-        val config = AudioPlaybackConfiguration::class.java
-        val clientUid = config.getMethod("getClientUid")
-        val active = config.getMethod("isActive")
-        return audio.activePlaybackConfigurations.any {
-            it.audioAttributes.usage == AudioAttributes.USAGE_MEDIA &&
-                clientUid.invoke(it) == uid && active.invoke(it) == true
+    private val config = AudioPlaybackConfiguration::class.java
+    private val clientUid by lazy { config.getMethod("getClientUid") }
+    private val active by lazy { config.getMethod("isActive") }
+    private val playerId by lazy { config.getMethod("getPlayerInterfaceId") }
+    private val state by lazy { config.getMethod("getPlayerState") }
+    private val started by lazy { config.getField("PLAYER_STATE_STARTED").getInt(null) }
+    private val proxy by lazy { config.getMethod("getPlayerProxy") }
+
+    private fun id(player: AudioPlaybackConfiguration) = playerId.invoke(player) as Int
+
+    private fun players(audio: AudioManager, uid: Int) = audio.activePlaybackConfigurations.filter {
+        it.audioAttributes.usage == AudioAttributes.USAGE_MEDIA && clientUid.invoke(it) == uid
+    }
+
+    // PlayerProxy changes a multiplier, leaving the app's own volume and stream volume alone.
+    private fun volume(player: Any, multiplier: Float) {
+        player.javaClass.getMethod("setVolume", Float::class.javaPrimitiveType).invoke(player, multiplier)
+    }
+
+    @Synchronized
+    private fun checkPlayers(pkg: String, entry: Pending, audio: AudioManager) {
+        if (pending[pkg] !== entry) return
+        runCatching {
+            // isActive can become false when muted. Use the actual playback state for cleanup.
+            val playing = players(audio, entry.uid).filter {
+                id(it) in entry.ids && state.invoke(it) == started
+            }.associateBy { id(it) }
+            if (entry.muted.isEmpty()) {
+                for ((key, track) in playing) {
+                    if (active.invoke(track) != true) continue
+                    val player = proxy.invoke(track) ?: continue
+                    volume(player, 0f)
+                    entry.muted[key] = player
+                }
+            } else {
+                for (key in entry.muted.keys - playing.keys) {
+                    unmute(entry.muted.remove(key)!!)
+                }
+            }
+            if (entry.muted.isEmpty()) restore(pkg)
+        }.onFailure {
+            restore(pkg)
+            Log.w("CloseMedia", "Player control unavailable: ${it.javaClass.simpleName}")
         }
+    }
+
+    private fun unmute(player: Any) {
+        runCatching { volume(player, 1f) }
+            .onFailure { Log.w("CloseMedia", "Player restore failed: ${it.javaClass.simpleName}") }
+    }
+
+    @Synchronized
+    fun restore(pkg: String) {
+        val entry = pending.remove(pkg) ?: return
+        entry.task?.cancel(false)
+        entry.muted.values.forEach(::unmute)
+    }
+
+    @Synchronized
+    fun restoreAll() {
+        pending.keys.toList().forEach(::restore)
     }
 }
