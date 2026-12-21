@@ -740,6 +740,9 @@ object DisplayHostDaemon {
                 if (removed != null) {
                     invalidateDisplaySizeCache(removed.displayId)
                     scheduler.resetSlotState(removed.slotIndex)
+                    if (sessions.values.none { it.packageName == removed.packageName }) {
+                        CloseMedia.pause(removed.packageName)
+                    }
                     removed.stop()
                     releaseCastPackageProtectionIfUnusedAsync(removed.packageName)
                 }
