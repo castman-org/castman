@@ -22,8 +22,9 @@ jobs:
           for host in preview.castman.org preview-download.castman.org; do
             id=$(jq -r --arg host "$host" '.[] | select(.hostname==$host and .service=="castman-preview") | .id' <<<"$routes")
             if [[ -z "$id" ]]; then continue; fi
-            [[ "$id" =~ ^[0-9a-f]{32}$ ]]
-            curl -fsS -X DELETE -H "Authorization: Bearer $CF_TOKEN" "$api/$id" | jq -e '.success'
+            echo "Matched $host (identifier length ${#id})"
+            [[ "$id" != null && "$id" =~ ^[A-Za-z0-9_-]+$ ]]
+            curl --fail-with-body -sS -X DELETE -H "Authorization: Bearer $CF_TOKEN" "$api/$id" | jq -e 'if .success then true else error(.errors|tostring) end'
             echo "Detached $host"
           done
           domains | jq -e 'all(.[]; .hostname!="preview.castman.org" and .hostname!="preview-download.castman.org") and ([.[] | select(.service=="castman-app") | .hostname] | contains(["go.castman.org","download.castman.org"]))'
