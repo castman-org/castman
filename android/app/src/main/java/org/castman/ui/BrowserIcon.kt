@@ -13,7 +13,7 @@ import androidx.compose.ui.unit.Dp
 
 // Monochrome marks in a 24 × 24 viewport, tinted for both phone themes.
 internal enum class BrowserType(val title: String, val mark: String = "") {
-    NIO("蔚来车机", "M1 11 A11 11 0 0 1 23 11 H19 A7.5 7.5 0 0 0 5 11 Z M1 13 H8 L12 17 L16 13 H23 L12 23 Z"),
+    NIO("蔚来车机", "M1 12.8 A11 11 0 0 1 23 12.8 H18 Q17.1 12.8 16.9 12 A5 5 0 0 0 7.1 12 Q6.9 12.8 6 12.8 Z M2.1 17.6 L6.6 13.1 Q6.9 12.8 7.4 12.8 H16.6 Q17.1 12.8 17.4 13.1 L21.9 17.6 A11 11 0 0 1 17.7 22.2 L12.5 17 Q12 16.5 11.5 17 L6.3 22.2 A11 11 0 0 1 2.1 17.6 Z"),
     TESLA("Tesla 车机", "M1 3 Q12 -1 23 3 L22 5 Q12 1 2 5 Z M3 6 Q7 4 10 5 L12 7 L14 5 Q18 4 21 6 L18 9 L15 8 L12 23 L9 8 L6 9 Z"),
     BYD("比亚迪车机", "M0 7H6Q10 7 8 12Q10 17 6 17H0V11H6V9H0Z M2 13V15H6V13Z M10 7H12V11H14V7H16V13H14V17H12V13H10Z M17 7H20Q24 7 24 12Q24 17 20 17H17V11H19V15Q22 15 22 12Q22 9 20 9H17Z"),
     CAR("车机"),
