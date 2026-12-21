@@ -53,22 +53,35 @@
        Immersive mode retains its own zero-inset layout. */
     &[data-playing-stage]:not([data-immersive="true"]) {
       --cockpit-toolbar-height: 72px;
-      & .slot-toolbar { height: var(--cockpit-toolbar-height); }
+      & .slot-toolbar {
+        height: var(--cockpit-toolbar-height);
+        container-type: inline-size;
+      }
       & .slot-label { font-size: 20px; }
       & .slot-actions {
-        overflow-x: auto;
-        scrollbar-width: thin;
-        overscroll-behavior-x: contain;
-        flex-shrink: 0;
-        max-width: 100%;
+        flex: 0 1 572px; /* Eight 68px controls plus seven 4px gaps. */
       }
       & .slot-btn {
-        flex: 0 0 68px;
+        flex: 1 1 0;
+        min-width: 0;
+        padding: 0;
         height: 64px;
         font-size: 20px;
         border-radius: 14px;
       }
       & .slot-btn svg { width: 28px; height: 28px; }
+      /* Size each toolbar independently in mixed portrait/landscape layouts. */
+      @container (max-width: 660px) {
+        & .slot-label { display: none; }
+        & .slot-actions { flex: 1; gap: 2px; }
+        & .slot-btn { max-width: 68px; border-radius: 10px; }
+        & .slot-btn svg { width: 24px; height: 24px; }
+      }
+      @container (max-width: 300px) {
+        & .slot-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+        & .slot-btn { height: 33px; font-size: 16px; }
+        & .slot-btn svg { width: 20px; height: 20px; }
+      }
       & .stage-focus-exit { min-height: 64px; font-size: 20px; }
       & .topbar {
         position: absolute;
