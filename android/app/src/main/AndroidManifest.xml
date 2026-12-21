@@ -21,13 +21,12 @@
 
     <application
         android:allowBackup="true"
-        android:icon="${launcherIcon}"
-        android:label="${appLabel}"
-        android:roundIcon="${roundIcon}"
+        android:icon="@mipmap/ic_launcher"
+        android:label="castman"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="true">
-        <meta-data android:name="org.castman.CHANNEL" android:value="${releaseChannel}" />
 
         <activity
             android:name=".ui.MainActivity"

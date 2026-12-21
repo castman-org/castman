@@ -87,7 +87,6 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [emitWebVersionPlugin(buildInfo)],
     define: {
-      __PREVIEW__: process.env.CASTMAN_CHANNEL === "preview",
       __WEB_BUILD_INFO__: JSON.stringify(buildInfo),
     },
     server: {

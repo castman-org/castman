@@ -1,4 +1,3 @@
-import { channel, channelUrl } from "./channel.ts";
 import {
   WS_CLOSE_CODE,
   type HealthResponse,
@@ -70,7 +69,6 @@ async function fetchWithTimeout(
   init: RequestInit = {},
   timeoutMs = DEFAULT_API_TIMEOUT_MS,
 ): Promise<Response> {
-  if (typeof input === "string") input = channelUrl(input);
   if (typeof AbortController === "undefined" || timeoutMs <= 0) {
     return fetch(input, init);
   }
@@ -503,7 +501,6 @@ export class SignalingClient {
     if (takeover) params.set("takeover", "1");
     if (repair) params.set("repair", "1");
 
-    if (channel === "preview") params.set("channel", channel);
     const wsUrl = `${proto}//${location.host}/ws/room/${encodeURIComponent(
       this.roomId,
     )}?${params.toString()}`;

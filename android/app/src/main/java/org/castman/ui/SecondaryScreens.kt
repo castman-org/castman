@@ -2089,7 +2089,6 @@ private fun DiagnosticKvRow(label: String, value: String) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun VersionAndUpdateScreen(
-    onSwitchChannel: () -> Unit,
     isCasting: Boolean,
     updateState: UpdateState,
     autoCheckEnabled: Boolean,
@@ -2139,7 +2138,6 @@ internal fun VersionAndUpdateScreen(
                     Switch(checked = autoCheckEnabled, onCheckedChange = onToggleAutoCheck)
                 }
 
-                ChannelSelector(isCasting, updateState, onSwitchChannel)
                 when (updateState) {
                     UpdateState.Idle -> Text(
                         text = "通过 Cloudflare 边缘节点检测新版本并校验 SHA-256",
@@ -2423,48 +2421,5 @@ internal fun UpdatePromptDialog(
                 }
             }
         },
-    )
-}
-
-@Composable
-internal fun PreviewBadge() {
-    Text(
-        "预览版", color = Color(0xFF352000), fontSize = 12.sp, fontWeight = FontWeight.Bold,
-        modifier = Modifier.background(Color(0xFFFFBF47), RoundedCornerShape(6.dp))
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-    )
-}
-
-@Composable
-private fun ChannelSelector(casting: Boolean, state: UpdateState, switch: () -> Unit) {
-    val preview = org.castman.Channel.PREVIEW
-    var confirm by remember { mutableStateOf(false) }
-    val target = if (preview) "正式版" else "预览版"
-    val busy = state is UpdateState.Downloading || state is UpdateState.Checking || state is UpdateState.Verifying
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("更新渠道", fontSize = 14.sp)
-        if (preview) PreviewBadge()
-    }
-    Row(Modifier.fillMaxWidth().clip(CircleShape).background(MaterialTheme.colorScheme.surface)) {
-        listOf("正式版", "预览版").forEachIndexed { index, label ->
-            val selected = (index == 1) == preview
-            Text(
-                if (selected) "✓  $label" else label,
-                modifier = Modifier.weight(1f)
-                    .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                    .clickable(enabled = !selected && !busy && !casting) { confirm = true }.padding(13.dp),
-                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center, fontSize = 14.sp,
-            )
-        }
-    }
-    Text(if (casting) "请先停止投屏再切换渠道" else "车机访问 ${org.castman.Channel.site}，仅支持同渠道配对",
-        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    if (confirm) AlertDialog(
-        onDismissRequest = { confirm = false },
-        title = { Text("切换到$target？") },
-        text = { Text("将下载并安装$target。安装完成前仍使用当前渠道。两个渠道的配对记录独立保存，首次使用需重新扫码。") },
-        confirmButton = { TextButton(enabled = !casting && !busy, onClick = { confirm = false; switch() }) { Text("下载并切换") } },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } },
     )
 }

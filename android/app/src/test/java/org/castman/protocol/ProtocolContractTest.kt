@@ -8,15 +8,6 @@ import java.io.File
 
 class ProtocolContractTest {
 
-    private fun assertTrueChannelIsolation() {
-        assertEquals(true, org.castman.Channel.acceptsDeclaration(org.castman.BuildConfig.CHANNEL))
-        assertEquals(false, org.castman.Channel.acceptsDeclaration(org.castman.Channel.other))
-        assertEquals(false, org.castman.Channel.acceptsDeclaration("unknown"))
-        assertEquals(!org.castman.Channel.PREVIEW, org.castman.Channel.acceptsDeclaration(null))
-        assertEquals(org.castman.Channel.PREVIEW, org.castman.Channel.accepts("https://preview.castman.org"))
-        assertEquals(!org.castman.Channel.PREVIEW, org.castman.Channel.accepts("https://go.castman.org"))
-    }
-
     private class MiniJsonParser(private val src: String) {
         private var pos = 0
 
@@ -160,8 +151,6 @@ class ProtocolContractTest {
     fun androidProtocolMatchesSharedContract() {
         val contract = loadContract()
 
-        assertEquals(listOf("stable", "preview"), contract["releaseChannels"])
-        assertTrueChannelIsolation()
         assertEquals(contract["labelAt"], CastmanProtocol.LABEL_AT)
         assertEquals(contract["wakeSocketPrefix"], CastmanProtocol.WAKE_SOCKET_PREFIX)
         assertEquals((contract["wireVersion"] as Number).toInt(), CastmanProtocol.PROTOCOL_VERSION)

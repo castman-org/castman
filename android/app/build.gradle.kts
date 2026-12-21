@@ -51,8 +51,7 @@ val hasReleaseSigning = releaseStoreFile.exists() &&
 
 println("[Castman] Release signing config: ${if (hasReleaseSigning) "RELEASE (${releaseStoreFile.name})" else "DEBUG FALLBACK"}")
 
-val isPreview = resolveConfig("CASTMAN_CHANNEL", "stable") == "preview"
-val defaultServerUrl = if (isPreview) "https://preview.castman.org" else resolveConfig("DEFAULT_SERVER_URL", "https://go.castman.org").trim().trimEnd('/')
+val defaultServerUrl = resolveConfig("DEFAULT_SERVER_URL", "https://go.castman.org").trim().trimEnd('/')
 val versionPropsFile = rootProject.file("version.properties")
 val versionProps = Properties().apply {
     if (versionPropsFile.exists()) {
@@ -92,12 +91,6 @@ android {
 
     defaultConfig {
         applicationId = "org.castman"
-        val channel = if (isPreview) "preview" else "stable"
-        buildConfigField("String", "CHANNEL", "\"$channel\"")
-        manifestPlaceholders["releaseChannel"] = channel
-        manifestPlaceholders["appLabel"] = if (isPreview) "castman 预览版" else "castman"
-        manifestPlaceholders["launcherIcon"] = if (isPreview) "@mipmap/ic_preview" else "@mipmap/ic_launcher"
-        manifestPlaceholders["roundIcon"] = if (isPreview) "@mipmap/ic_preview" else "@mipmap/ic_launcher_round"
         minSdk = 26
         targetSdk = 35
         versionCode = appVersionCode

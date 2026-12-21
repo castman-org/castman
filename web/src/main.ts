@@ -1,5 +1,4 @@
 import "./styles/main.css";
-import { channel, preview } from "./core/channel.ts";
 import { AppUiPreferences, renderAppUi } from "./core/appUi";
 import { isLegacyPhone, reminderDue } from "./core/legacyMigration";
 import QRCode from "qrcode";
@@ -3000,7 +2999,6 @@ async function renderPairingQr(roomId: string, code?: string): Promise<void> {
   const payload: Record<string, unknown> = {
     v: 1,
     server: location.origin,
-    channel,
     roomId,
   };
   if (code) {
@@ -4873,15 +4871,6 @@ function initWebUpdateNotifier(): void {
 }
 
 async function bootstrap(): Promise<void> {
-  if (preview) {
-    document.title = "[预览版] castman";
-    const mark = document.createElement("span");
-    mark.className = "preview-badge";
-    mark.textContent = "预览版";
-    document.body.append(mark);
-    const link = document.getElementById("migration-download") as HTMLAnchorElement | null;
-    if (link) link.href = "https://preview-download.castman.org/download/castman-latest.apk";
-  }
   const cleanedUrl = stripForceReloadParam(location.href);
   if (cleanedUrl !== null) {
     history.replaceState(null, "", cleanedUrl);

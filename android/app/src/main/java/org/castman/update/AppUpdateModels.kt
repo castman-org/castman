@@ -15,7 +15,6 @@ data class AppReleaseInfo(
     val updatedAt: String = "",
     val downloadUrl: String = "/download/castman-latest.apk",
     val versionedDownloadUrl: String = "",
-    val channel: String = "stable",
 )
 
 /**

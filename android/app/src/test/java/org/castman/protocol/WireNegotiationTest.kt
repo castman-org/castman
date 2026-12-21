@@ -12,10 +12,6 @@ class WireNegotiationTest {
     }
 
     @Test fun previousWebMayOmitDeclarationAndAnswerVersion() {
-        if (org.castman.Channel.PREVIEW) {
-            assertNull(WireNegotiation.fromRequest(null))
-            return
-        }
         val choice = WireNegotiation.fromRequest(null)!!
         assertEquals(1, choice.selected)
         assertTrue(choice.legacy)

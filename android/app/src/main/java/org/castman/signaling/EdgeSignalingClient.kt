@@ -214,7 +214,6 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         passcode: String = "",
         phoneId: String = "",
     ): PairingApprovalResult? {
-        require(org.castman.Channel.accepts(baseUrl)) { "投屏渠道不匹配" }
         val cleanBase = baseUrl.trimEnd('/')
         val body = JSONObject().apply {
             put("code", code.trim().uppercase())
@@ -226,7 +225,7 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         }.toString().toRequestBody("application/json".toMediaType())
 
         val req = Request.Builder()
-            .url("$cleanBase/api/pairing/approve?channel=${org.castman.BuildConfig.CHANNEL}")
+            .url("$cleanBase/api/pairing/approve")
             .apply { if (passcode.isNotBlank()) header("X-Access-Passcode", passcode) }
             .post(body)
             .build()
@@ -266,7 +265,7 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
 
         val encodedRoom = URLEncoder.encode(cleanRoom, "UTF-8")
         val req = Request.Builder()
-            .url("$cleanBase/api/room/$encodedRoom/unpair?channel=${org.castman.BuildConfig.CHANNEL}")
+            .url("$cleanBase/api/room/$encodedRoom/unpair")
             .apply { if (passcode.isNotBlank()) header("X-Access-Passcode", passcode) }
             .post(body)
             .build()
@@ -288,7 +287,6 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         phoneId: String = "",
         pairEpoch: Int = 0,
     ) {
-        if (!org.castman.Channel.accepts(baseUrl)) return
         if (isConnectingOrConnectedTo(baseUrl, roomId, passcode, phoneId, pairEpoch)) {
             return
         }
@@ -324,7 +322,7 @@ class EdgeSignalingClient(private val listener: SignalingListener) {
         } else {
             ""
         }
-        val wsUrl = "$wsScheme$hostPart/ws/room/${URLEncoder.encode(currentRoomId, "UTF-8")}?role=phone&channel=${org.castman.BuildConfig.CHANNEL}&name=$name$passQuery$phoneIdQuery$epochQuery"
+        val wsUrl = "$wsScheme$hostPart/ws/room/${URLEncoder.encode(currentRoomId, "UTF-8")}?role=phone&name=$name$passQuery$phoneIdQuery$epochQuery"
 
         val gen = wsGen.incrementAndGet()
         connected = false

@@ -50,12 +50,10 @@ internal class BrowserWakeMonitor(
         for (old in watchers.keys - targets.toSet()) watchers.remove(old)?.cancel()
         for (info in targets) {
             if (watchers.containsKey(info)) continue
-            if (!org.castman.Channel.accepts(info.serverUrl)) continue
             val base = info.serverUrl.toHttpUrlOrNull() ?: continue
             val url = base.newBuilder()
                 .addPathSegments(CastmanProtocol.WAKE_SOCKET_PREFIX.trim('/'))
                 .addPathSegment(info.roomId)
-                .addQueryParameter("channel", org.castman.BuildConfig.CHANNEL)
                 .addQueryParameter("phoneId", store.getOrCreatePhoneId())
                 .addQueryParameter("browserId", info.browserId)
                 .addQueryParameter("pairEpoch", info.pairEpoch.toString())

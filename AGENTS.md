@@ -23,10 +23,6 @@ description: Repository rules for development, verification, releases, and task 
 - **Tag-Driven Releases**: Pushes to `main` run CI only. Once CI passes, recheck live production versions and repo version files (and update user-facing notes in `android/release-notes.txt` on `main` before tagging Android when needed), then publish each eligible channel by pushing `web-v<X.Y.Z>` (Web) or `castman-v<X.Y.Z>` (Android) from target `main` commit, then `git pull --rebase` for auto-bump commits.
 - **Independent Verification**: Verify live Web commit/version and downloaded Android APK `versionName`, `versionCode`, SHA-256, and signing cert; report each verified release, any unverified gaps/failures, and why any release was deferred.
 
-## Preview promotion
-- Before any Web or Android MAJOR/MINOR production release, deploy the exact target main SHA and version through Preview and verify the live proof and successful workflow. Re-preview changes before promotion. PATCH updates on the current minor line may skip preview.
-- Preview deploys via the Preview workflow only. Never publish production tags when asked to deploy Preview. Use a new Android versionCode for each new preview batch, shared by the stable return and preview APKs. Do not bump production feeds from Preview.
-
 # Protocol Compatibility & Diagnostics
 - Use optional fields + capability checks; advertise only working paths. Select and confirm highest shared version before media; default missing declaration to v1; reject invalid/conflicting/no-common negotiation and stop retries.
 - Keep cloud + LAN renegotiation compatible, update `shared/protocol-contract.json` + TS/Kotlin parity tests together, and test mixed releases before shipping protocol changes.

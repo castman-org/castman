@@ -5,7 +5,6 @@ import {
   type HealthResponse,
 } from "@castman/shared";
 import { verifyPasscode } from "./auth.ts";
-import { channelMatches } from "./channel.ts";
 import type { Env } from "./env.ts";
 import { resolvePairingRoomId, sanitizeLabel } from "./pairing-policy.ts";
 import { handleApkDownload, handleLatestApkMetadata } from "./releases.ts";
@@ -73,27 +72,6 @@ export default {
     ctx: ExecutionContext,
   ): Promise<Response> {
     const url = new URL(request.url);
-    const preview = env.CHANNEL === "preview";
-    if (preview && ["/api/app/latest", "/api/app/preview", "/api/app/stable"].includes(url.pathname)) {
-      const manifest = url.pathname === "/api/app/stable" ? env.STABLE_APK : env.PREVIEW_APK;
-      return new Response(manifest || '{"available":false}', {
-        headers: { ...corsHeaders(request), "Content-Type": "application/json", "Cache-Control": "no-store" },
-      });
-    }
-    if (preview && url.pathname.startsWith("/download/")) {
-      if (!env.ASSETS || !/^\/download\/castman-(latest|stable)\.apk$/.test(url.pathname)) {
-        return new Response("Not found", { status: 404 });
-      }
-      const file = await env.ASSETS.fetch(request);
-      const headers = new Headers(file.headers);
-      headers.set("Content-Type", "application/vnd.android.package-archive");
-      headers.set("Cache-Control", "no-store");
-      return new Response(file.body, { status: file.status, headers });
-    }
-    if (url.hostname === "preview-download.castman.org") return new Response("Not found", { status: 404 });
-    if (/^\/(ws\/|api\/(pairing|room)\/)/.test(url.pathname) && !channelMatches(url, preview)) {
-      return new Response("Channel mismatch", { status: 403 });
-    }
     if (url.hostname === "download.castman.org" && !url.pathname.startsWith("/download/") && url.pathname !== "/api/app/latest") {
       return new Response("Not found", { status: 404 });
     }

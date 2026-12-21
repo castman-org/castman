@@ -61,7 +61,7 @@ class AppUpdateManager private constructor(context: Context) {
         private const val KEY_LAST_CHECK_MS = "last_check_ms"
         private const val KEY_SKIPPED_VERSION_CODE = "skipped_version_code"
 
-        private const val UPDATES_SUBDIR = "updates/" + BuildConfig.CHANNEL
+        private const val UPDATES_SUBDIR = "updates"
         private const val CHANNEL_ID = "castman_app_update"
         private const val NOTIF_ID = 301
         private const val PART_MAX_AGE_MS = 24 * 60 * 60 * 1000L
@@ -77,7 +77,7 @@ class AppUpdateManager private constructor(context: Context) {
     }
 
     private val appContext = context.applicationContext
-    private val prefs = appContext.getSharedPreferences(if (org.castman.Channel.PREVIEW) "preview_updater" else PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val http = OkHttpClient.Builder()
@@ -205,15 +205,9 @@ class AppUpdateManager private constructor(context: Context) {
     /**
      * Checks `GET <serverUrl>/api/app/latest` for a newer APK release.
      */
-    fun switchChannel(isCasting: Boolean) {
-        if (!isCasting) checkForUpdates(BuildConfig.DEFAULT_SERVER_URL, true, false, switching = true)
-    }
-
-    fun checkForUpdates(serverUrl: String, manual: Boolean, isCasting: Boolean, switching: Boolean = false) {
+    fun checkForUpdates(serverUrl: String, manual: Boolean, isCasting: Boolean) {
         val effectiveUrl = BuildConfig.DEFAULT_SERVER_URL
-        val apiUrl = if (switching) {
-            "${org.castman.Channel.DOWNLOAD}/api/app/${org.castman.Channel.other}"
-        } else AppUpdatePolicy.resolveApiLatestUrl(effectiveUrl, forceFresh = true)
+        val apiUrl = AppUpdatePolicy.resolveApiLatestUrl(effectiveUrl, forceFresh = true)
         if (apiUrl == null) {
             if (manual) {
                 synchronized(checkLock) {
@@ -272,19 +266,6 @@ class AppUpdateManager private constructor(context: Context) {
                 coroutineContext.ensureActive()
                 if (gen != checkGeneration.get()) return@launch
 
-                val target = if (switching) org.castman.Channel.other else BuildConfig.CHANNEL
-                if (release != null && release.channel != target) throw IOException("更新渠道不匹配")
-                if (switching) {
-                    if (release == null || release.versionCode < BuildConfig.VERSION_CODE ||
-                        !release.sha256.matches(Regex("[0-9a-fA-F]{64}"))) {
-                        throw IOException("暂无可切换的兼容版本，请稍后再试")
-                    }
-                    synchronized(checkLock) {
-                        if (gen != checkGeneration.get()) return@launch
-                        startDownload(effectiveUrl, release)
-                    }
-                    return@launch
-                }
                 val nowMs = System.currentTimeMillis()
                 if (release == null) {
                     synchronized(checkLock) {
@@ -434,7 +415,7 @@ class AppUpdateManager private constructor(context: Context) {
                 val cached = findVerifiedCachedApk(release)
                 if (cached != null) {
                     _state.value = UpdateState.Verifying(release)
-                    validateApkForInstall(cached, release)?.let { reason ->
+                    validateApkForInstall(cached)?.let { reason ->
                         _state.value = UpdateState.Error(reason, release, canRetryDownload = false)
                         return@launch
                     }
@@ -500,7 +481,7 @@ class AppUpdateManager private constructor(context: Context) {
                     }
                 }
 
-                validateApkForInstall(targetFile, release)?.let { reason ->
+                validateApkForInstall(targetFile)?.let { reason ->
                     cancelNotification()
                     _state.value = UpdateState.Error(reason, release, canRetryDownload = false)
                     return@launch
@@ -574,7 +555,6 @@ class AppUpdateManager private constructor(context: Context) {
             return InstallLaunchResult.Failed("安装包文件不存在")
         }
 
-        validateApkForInstall(apkFile, release)?.let { return InstallLaunchResult.Failed(it) }
         if (!canRequestPackageInstalls()) {
             _state.value = UpdateState.ReadyToInstall(
                 release = release,
@@ -799,7 +779,7 @@ class AppUpdateManager private constructor(context: Context) {
         }
     }
 
-    private fun validateApkForInstall(apkFile: File, release: AppReleaseInfo): String? {
+    private fun validateApkForInstall(apkFile: File): String? {
         val archiveInfo = getArchivePackageInfo(apkFile.absolutePath)
             ?: return "下载的安装包解析失败，文件可能不完整，请重新下载"
 
@@ -809,9 +789,6 @@ class AppUpdateManager private constructor(context: Context) {
         }
 
         val archiveVersionCode = PackageInfoCompat.getLongVersionCode(archiveInfo)
-        val channel = archiveInfo.applicationInfo?.metaData?.getString("org.castman.CHANNEL") ?: "stable"
-        if (channel != release.channel || archiveVersionCode != release.versionCode.toLong() ||
-            archiveInfo.versionName != release.versionName) return "安装包渠道或版本与更新清单不一致"
         if (archiveVersionCode < BuildConfig.VERSION_CODE.toLong()) {
             runCatching { apkFile.delete() }
             return "安装包版本低于当前版本，无法降级安装"
@@ -832,7 +809,7 @@ class AppUpdateManager private constructor(context: Context) {
         val pm = appContext.packageManager
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_META_DATA
+                val flags = PackageManager.GET_SIGNING_CERTIFICATES
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     pm.getPackageArchiveInfo(apkPath, PackageManager.PackageInfoFlags.of(flags.toLong()))
                 } else {
@@ -841,7 +818,7 @@ class AppUpdateManager private constructor(context: Context) {
                 }
             } else {
                 @Suppress("DEPRECATION")
-                pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES or PackageManager.GET_META_DATA)
+                pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES)
             }
         } catch (_: Throwable) {
             null
@@ -935,7 +912,6 @@ class AppUpdateManager private constructor(context: Context) {
         val versionCode = json.optInt("versionCode", 0)
         if (versionName.isBlank() && versionCode <= 0) return null
         return AppReleaseInfo(
-            channel = json.optString("channel", "stable"),
             versionName = versionName.ifBlank { versionCode.toString() },
             versionCode = versionCode,
             minVersionCode = json.optInt("minVersionCode", 0),

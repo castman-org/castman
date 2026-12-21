@@ -4205,19 +4205,3 @@ input[type="password"]:focus {
 #migration-download {
   text-decoration: none;
 }
-
-/* Outside the stage and its hidden chrome so immersive mode still identifies Preview. */
-.preview-badge {
-  position: fixed;
-  z-index: 2147483646;
-  pointer-events: none;
-  user-select: none;
-  top: max(5px, env(safe-area-inset-top));
-  right: max(8px, env(safe-area-inset-right));
-  padding: 3px 8px;
-  border-radius: 6px;
-  background: #ffbf47;
-  color: #352000;
-  font: 700 13px/18px system-ui, sans-serif;
-}
-body:has(.preview-badge) .topbar { padding-right: 82px; }

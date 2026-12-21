@@ -1,7 +1,6 @@
 {
   "labelAt": "browserLabelAt",
   "wireVersion": 1,
-  "releaseChannels": ["stable", "preview"],
   "wakeSocketPrefix": "/ws/wake/",
   "stageIds": ["stage-0", "stage-1", "stage-2"],
   "homeScreenTarget": "@castman/home",
