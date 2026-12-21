@@ -85,7 +85,8 @@ import {
   type SignalingConnectionState,
 } from "./core/signaling.ts";
 import {
-  canAddSlot,
+  resolveAppSize,
+  type AppSize,
   computeStageLayout,
   isValidSlotCombination,
   pickSlotToReplace,
@@ -387,7 +388,7 @@ let carView: "launcher" | "stage" = "launcher";
 let immersiveMode = false;
 let dockUnpinMode = false;
 let slotVisualOrder: StageId[] = [...STAGE_IDS];
-let appOrientationPrefs: Record<string, boolean> = loadOrientationPrefs();
+const appSizes = loadAppSizes();
 let largeScreenPolicy: LargeScreenPolicy = loadLargeScreenPolicy();
 let drivingDndEnabled = loadDrivingDndPref();
 let phoneNotifications: PhoneNotificationItem[] = [];
@@ -406,15 +407,17 @@ let activeConnectionError: ConnectionErrorState | null = null;
 let isNegotiatingConnection = false;
 let skipPendingPermission: (() => void) | undefined;
 
-function loadOrientationPrefs(): Record<string, boolean> {
+function loadAppSizes(): Record<string, AppSize> {
   try {
     const raw = localStorage.getItem(ORIENTATION_PREFS_STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      const out: Record<string, boolean> = {};
+      const out: Record<string, AppSize> = {};
       for (const [k, v] of Object.entries(parsed)) {
-        if (typeof k === "string" && typeof v === "boolean") {
+        if (typeof v === "boolean") {
+          out[k] = v ? "landscape" : "1x";
+        } else if (v === "1x" || v === "2x" || v === "landscape") {
           out[k] = v;
         }
       }
@@ -426,13 +429,13 @@ function loadOrientationPrefs(): Record<string, boolean> {
   return {};
 }
 
-function saveOrientationPref(pkg: string, landscape: boolean): void {
+function saveAppSize(pkg: string, size: AppSize): void {
   if (!pkg || pkg === HOME_SCREEN_TARGET) return;
-  appOrientationPrefs[pkg] = landscape;
+  appSizes[pkg] = size;
   try {
     localStorage.setItem(
       ORIENTATION_PREFS_STORAGE_KEY,
-      JSON.stringify(appOrientationPrefs),
+      JSON.stringify(appSizes),
     );
   } catch {
     // ignore storage quota errors
@@ -1626,6 +1629,7 @@ function initDisplaySlots(): void {
             showToast("当前窗口数量过多，无法切换至 2x 宽屏", "warn");
             return false;
           }
+          saveAppSize(target.packageName, wantSpace === 2 ? "2x" : "1x");
           return true;
         },
         onLandscapeToggle: (target, wantLandscape) => {
@@ -1647,7 +1651,7 @@ function initDisplaySlots(): void {
               }
             }
           }
-          saveOrientationPref(target.packageName, wantLandscape);
+          saveAppSize(target.packageName, wantLandscape ? "landscape" : "1x");
           return true;
         },
         onPinToggle: (target, wantPinned) => {
@@ -1777,14 +1781,6 @@ function relayoutSlots(): void {
   }
 }
 
-function resolvePreferredLandscape(pkg: string): boolean {
-  if (pkg === HOME_SCREEN_TARGET || isPortraitOnly(pkg)) return false;
-  if (typeof appOrientationPrefs[pkg] === "boolean") {
-    return appOrientationPrefs[pkg];
-  }
-  return false;
-}
-
 function openAppInBestSlot(pkg: string, label?: string): void {
   if (castView.style.display === "none") {
     showToast("请先连接手机并开始投屏", "warn");
@@ -1819,11 +1815,13 @@ function openAppInBestSlot(pkg: string, label?: string): void {
   }
 
   let active = getOrderedActiveSlots();
-  let wantLandscape = resolvePreferredLandscape(pkg);
+  const preferred = pkg === HOME_SCREEN_TARGET ? "1x" : appSizes[pkg];
+  const size = preferred === "landscape" && isPortraitOnly(pkg) ? "1x" : preferred;
+  let layout = resolveAppSize(active, size);
   let targetSlot = slots.find((s) => !s.isPlaying);
   let replacedFocused = false;
 
-  if (!targetSlot) {
+  if (!targetSlot || !layout) {
     const prevCount = active.length;
     const replaceCandidate = pickSlotToReplace(active);
     const replaceSlot = replaceCandidate
@@ -1841,70 +1839,12 @@ function openAppInBestSlot(pkg: string, label?: string): void {
     targetSlot = replaceSlot;
     replacedFocused = true;
     active = getOrderedActiveSlots();
-    if (!canAddSlot(active, { space: 1, landscape: wantLandscape })) {
-      wantLandscape = false;
-    }
+    layout = resolveAppSize(active, size);
+    if (!layout) return;
     showToast(
       `当前布局容量已满（${prevCount} 屏），已在${wasFocused ? "焦点" : "非固定"}槽位切换为 ${label ?? pkg}`,
       "info",
     );
-  } else if (!canAddSlot(active, { space: 1, landscape: wantLandscape })) {
-    if (
-      wantLandscape &&
-      canAddSlot(active, { space: 1, landscape: false })
-    ) {
-      wantLandscape = false;
-    } else if (
-      wantLandscape &&
-      active.length === 1 &&
-      !active[0].landscape &&
-      active[0].space === 2
-    ) {
-      // Auto-shrink single 2x portrait slot to 1x so 1x + landscape coexists (Scheme 1)
-      active[0].applyOrientationAndSpace({
-        landscape: false,
-        space: 1,
-        sendLayoutCmd: true,
-      });
-    } else {
-      const prevCount = active.length;
-      const replaceCandidate = pickSlotToReplace(active);
-      const replaceSlot = replaceCandidate
-        ? active.find((s) => s.stageId === replaceCandidate.stageId)
-        : undefined;
-      if (!replaceSlot) {
-        showToast(
-          "当前所有运行槽位均已固定，无法新开应用；请先取消某个固定或关闭一个窗口",
-          "warn",
-        );
-        return;
-      }
-      const wasFocused = replaceSlot.isFocused;
-      replaceSlot.closeSlot(true);
-      targetSlot = replaceSlot;
-      replacedFocused = true;
-      active = getOrderedActiveSlots();
-      if (!canAddSlot(active, { space: 1, landscape: wantLandscape })) {
-        if (
-          wantLandscape &&
-          active.length === 1 &&
-          !active[0].landscape &&
-          active[0].space === 2
-        ) {
-          active[0].applyOrientationAndSpace({
-            landscape: false,
-            space: 1,
-            sendLayoutCmd: true,
-          });
-        } else {
-          wantLandscape = false;
-        }
-      }
-      showToast(
-        `当前布局容量已满（${prevCount} 屏），已在${wasFocused ? "焦点" : "非固定"}槽位切换为 ${label ?? pkg}`,
-        "info",
-      );
-    }
   }
 
   if (!replacedFocused) {
@@ -1924,13 +1864,11 @@ function openAppInBestSlot(pkg: string, label?: string): void {
   webrtc.resetSlotAssembler(targetSlot.index);
   webrtc.armFirstFrameWatchdog();
   const wantLargeScreen = resolvePreferredLargeScreen(pkg, {
-    landscape: wantLandscape,
-    space: 1,
+    ...layout,
     isFullscreen: false,
   });
   targetSlot.startApp(pkg, label, {
-    landscape: wantLandscape,
-    space: 1,
+    ...layout,
     largeScreen: wantLargeScreen,
   });
 }

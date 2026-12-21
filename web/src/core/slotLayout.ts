@@ -493,3 +493,15 @@ export function computeSlotLayouts(params: {
     };
   });
 }
+
+export type AppSize = "1x" | "2x" | "landscape";
+
+export function resolveAppSize(
+  active: Parameters<typeof canAddSlot>[0],
+  preferred: AppSize = "1x",
+) {
+  const portrait = { space: 1, landscape: false } as const;
+  const wanted = { space: preferred === "2x" ? 2 : 1, landscape: preferred === "landscape" } as const;
+  if (canAddSlot(active, wanted)) return wanted;
+  return canAddSlot(active, portrait) ? portrait : null;
+}

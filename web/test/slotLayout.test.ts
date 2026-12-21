@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   canAddSlot,
+  resolveAppSize,
   computeAlignedRequestSize,
   computeSlotLayouts,
   computeStageLayout,
@@ -417,4 +418,16 @@ test("immersive mode fills the viewport when the stream rotates independently of
       id: slot.id, visible: true, slotWidth: 1920, slotHeight: 1080, screenWidth: 1920, screenHeight: 1080,
     }]);
   }
+});
+
+test("app size falls back for this launch only and respects full layouts", () => {
+  const small = { space: 1, landscape: false } as const;
+  const wide = { space: 2, landscape: false } as const;
+  const landscape = { space: 1, landscape: true } as const;
+  assert.deepEqual(resolveAppSize([]), small);
+  assert.deepEqual(resolveAppSize([wide], "landscape"), small);
+  assert.deepEqual(resolveAppSize([small], "landscape"), landscape);
+  assert.deepEqual(resolveAppSize([wide, small], "2x"), small);
+  assert.deepEqual(resolveAppSize([wide], "2x"), wide);
+  assert.equal(resolveAppSize([wide, wide], "2x"), null);
 });
