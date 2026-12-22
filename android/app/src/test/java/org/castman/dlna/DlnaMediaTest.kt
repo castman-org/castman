@@ -71,7 +71,11 @@ class DlnaMediaTest {
         assertTrue(isAllowedMediaAddress(InetAddress.getByName("1.1.1.1"), phone))
         assertTrue(isAllowedMediaAddress(InetAddress.getByName("198.18.0.200"), phone))
         assertTrue(isAllowedMediaAddress(phone, phone))
-        assertTrue(isAllowedMediaAddress(InetAddress.getByName("127.0.0.1"), phone))
+        for (host in listOf("127.0.0.1", "::1", "169.254.1.1", "fe80::1")) {
+            val address = InetAddress.getByName(host)
+            assertFalse(isAllowedMediaAddress(address, phone))
+            assertFalse(isAllowedMediaAddress(address, address))
+        }
 
         assertFalse(isAllowedMediaAddress(InetAddress.getByName("127.0.0.1"), null))
         assertFalse(isAllowedMediaAddress(InetAddress.getByName("192.168.1.1"), phone))

@@ -27,12 +27,13 @@ private const val MAX_SEGMENT_BYTES = 32 * 1024 * 1024
 private const val MAX_MANIFEST_CHUNK_CHARS = 4096
 
 internal fun isAllowedMediaAddress(addr: InetAddress, samePhoneIp: InetAddress? = null): Boolean {
-    if (samePhoneIp != null && (addr == samePhoneIp || addr.isLoopbackAddress)) return true
     if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
-        addr.isSiteLocalAddress || addr.isMulticastAddress
+        addr.isMulticastAddress
     ) {
         return false
     }
+    if (addr == samePhoneIp) return true
+    if (addr.isSiteLocalAddress) return false
     val raw = addr.address
     if (raw.size == 4) {
         val b0 = raw[0].toInt() and 0xFF

@@ -142,7 +142,18 @@ internal class DlnaCastBridge(
         initialMuted: Boolean,
         private val onAudioState: (Int, Boolean) -> Unit,
     ) : DataChannel.Observer, Closeable {
-        private val http = OkHttpClient.Builder().followRedirects(false).build()
+        private val http = OkHttpClient.Builder()
+            .followRedirects(false)
+            .dns(object : okhttp3.Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    val addresses = okhttp3.Dns.SYSTEM.lookup(hostname)
+                    if (addresses.isEmpty() || addresses.any { !isAllowedMediaAddress(it, samePhoneIp) }) {
+                        throw java.net.UnknownHostException("Blocked media address")
+                    }
+                    return addresses
+                }
+            })
+            .build()
         private val reads = ArrayBlockingQueue<String>(4)
         private val hello = CountDownLatch(1)
         private val pending = ArrayDeque<String>()

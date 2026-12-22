@@ -468,8 +468,8 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
     position = pos;
     currentTransportState = state;
     syncBadge();
-    if (!media || !activeDc || activeDc.readyState !== "open") return;
-    const payload = formatDlnaStatePayload(state, pos, media.duration);
+    if (!activeDc || activeDc.readyState !== "open") return;
+    const payload = formatDlnaStatePayload(state, pos, media?.duration ?? 0);
     if (lastSentState !== payload) {
       activeDc.send(payload);
       lastSentState = payload;
@@ -493,7 +493,7 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
     gainNode = undefined;
   }
 
-  function detachCurrentChannel(closeDc: boolean): void {
+  function detachCurrentChannel(): void {
     const dc = activeDc;
     activeDc = null;
     if (dc) {
@@ -501,7 +501,7 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
         dc.onopen = null;
         dc.onmessage = null;
         dc.onclose = null;
-        if (closeDc && dc.readyState !== "closed") {
+        if (dc.readyState !== "closed") {
           dc.close();
         }
       } catch {
@@ -510,10 +510,14 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
     }
   }
 
-  function finishSession(reason?: string, isError = false, closeDc = false): void {
-    publishState("STOPPED", 0);
+  function finishSession(reason?: string, isError = false): void {
+    try {
+      publishState("STOPPED", 0);
+    } catch {
+      // The channel can close while sending the final state.
+    }
     teardownPlayback();
-    detachCurrentChannel(closeDc);
+    detachCurrentChannel();
     setControlsDisabled(true);
     setPlayButtonMode("play");
     badgeKind = isError ? "error" : "stopped";
@@ -535,94 +539,96 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
     const activeMedia = media;
     if (!activeMedia) return;
     const id = ++generation;
-    publishState(paused ? "PAUSED_PLAYBACK" : "TRANSITIONING", target);
     const live = () => id === generation && !stopped;
-    void context?.close();
-    const clock = (context = new AudioContext());
-    const gain = (gainNode = clock.createGain());
-    applyGain();
-    const analyser = clock.createAnalyser();
-    gain.connect(analyser);
-    analyser.connect(clock.destination);
-    const signal = new Float32Array(analyser.fftSize);
-    let fatal = "";
-    const errors: number[] = [];
-    let submittedAt = -Infinity;
-    let peak = lastPeak;
-    let drawn = 0;
-    let dropped = 0;
-    let audioCount = 0;
-    let maxError = 0;
-    let first = -1;
-    let last = -1;
-    let origin = 0;
-    let audioEnd = 0;
-    let gaps = 0;
-
-    const onCodecError = (e: DOMException) => {
-      if (live()) fatal = e.name || "CodecError";
-    };
-
-    const ad = new AudioDecoder({
-      error: onCodecError,
-      output(data) {
-        try {
-          if (!live()) return;
-          const buf = clock.createBuffer(
-            data.numberOfChannels,
-            data.numberOfFrames,
-            data.sampleRate,
-          );
-          for (let i = 0; i < data.numberOfChannels; i++) {
-            data.copyTo(buf.getChannelData(i), { format: "f32-planar", planeIndex: i });
-          }
-          const when = origin + data.timestamp / 1e6;
-          const trim = Math.max(0, clock.currentTime - when, origin + target - when);
-          if (trim >= buf.duration) return;
-          const node = clock.createBufferSource();
-          node.buffer = buf;
-          node.connect(gain);
-          node.start(when + trim, trim);
-          audioCount++;
-          audioEnd = when + buf.duration;
-        } finally {
-          data.close();
-        }
-      },
-    });
-
-    const vd = new VideoDecoder({
-      error: onCodecError,
-      output(frame) {
-        try {
-          if (!live()) return;
-          const pts = frame.timestamp / 1e6;
-          last = pts;
-          submittedAt = -Infinity;
-          if (pts < target - 0.001) return;
-          if (first < 0) origin = clock.currentTime + 0.025 - pts;
-          const delta = clock.currentTime - origin - pts;
-          if (delta > 0.1) {
-            dropped++;
-            return;
-          }
-          if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
-            canvas.width = frame.displayWidth;
-            canvas.height = frame.displayHeight;
-          }
-          ctx.drawImage(frame, 0, 0);
-          if (first < 0) first = clock.currentTime;
-          drawn++;
-          lastDrawnCount = drawn;
-          maxError = Math.max(maxError, Math.abs(delta));
-          errors[(drawn - 1) % 600] = Math.abs(delta);
-        } finally {
-          frame.close();
-        }
-      },
-    });
-
+    let ad: AudioDecoder | undefined;
+    let vd: VideoDecoder | undefined;
     try {
+      publishState(paused ? "PAUSED_PLAYBACK" : "TRANSITIONING", target);
+      void context?.close();
+      const clock = (context = new AudioContext());
+      const gain = (gainNode = clock.createGain());
+      applyGain();
+      const analyser = clock.createAnalyser();
+      gain.connect(analyser);
+      analyser.connect(clock.destination);
+      const signal = new Float32Array(analyser.fftSize);
+      let fatal = "";
+      const errors: number[] = [];
+      let submittedAt = -Infinity;
+      let peak = lastPeak;
+      let drawn = 0;
+      let dropped = 0;
+      let audioCount = 0;
+      let maxError = 0;
+      let first = -1;
+      let last = -1;
+      let origin = 0;
+      let audioEnd = 0;
+      let gaps = 0;
+
+      const onCodecError = (e: DOMException) => {
+        if (live()) fatal = e.name || "CodecError";
+      };
+
+      ad = new AudioDecoder({
+        error: onCodecError,
+        output(data) {
+          try {
+            if (!live()) return;
+            const buf = clock.createBuffer(
+              data.numberOfChannels,
+              data.numberOfFrames,
+              data.sampleRate,
+            );
+            for (let i = 0; i < data.numberOfChannels; i++) {
+              data.copyTo(buf.getChannelData(i), { format: "f32-planar", planeIndex: i });
+            }
+            const when = origin + data.timestamp / 1e6;
+            const trim = Math.max(0, clock.currentTime - when, origin + target - when);
+            if (trim >= buf.duration) return;
+            const node = clock.createBufferSource();
+            node.buffer = buf;
+            node.connect(gain);
+            node.start(when + trim, trim);
+            audioCount++;
+            audioEnd = when + buf.duration;
+          } finally {
+            data.close();
+          }
+        },
+      });
+
+      vd = new VideoDecoder({
+        error: onCodecError,
+        output(frame) {
+          try {
+            if (!live()) return;
+            const pts = frame.timestamp / 1e6;
+            last = pts;
+            submittedAt = -Infinity;
+            if (pts < target - 0.001) return;
+            if (first < 0) origin = clock.currentTime + 0.025 - pts;
+            const delta = clock.currentTime - origin - pts;
+            if (delta > 0.1) {
+              dropped++;
+              return;
+            }
+            if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+              canvas.width = frame.displayWidth;
+              canvas.height = frame.displayHeight;
+            }
+            ctx.drawImage(frame, 0, 0);
+            if (first < 0) first = clock.currentTime;
+            drawn++;
+            lastDrawnCount = drawn;
+            maxError = Math.max(maxError, Math.abs(delta));
+            errors[(drawn - 1) % 600] = Math.abs(delta);
+          } finally {
+            frame.close();
+          }
+        },
+      });
+
       if (paused) {
         await clock.suspend();
         showOverlay("已暂停", false);
@@ -789,8 +795,8 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
         ad.configure(loadedSeg.ac);
         vd.configure(loadedSeg.vc);
 
-        const vQueue = [...loadedSeg.video];
-        const aQueue = [...loadedSeg.audio];
+        let vQueue = loadedSeg.video;
+        let aQueue = loadedSeg.audio;
         let vi = 0;
         for (let i = 0; i < vQueue.length && vQueue[i].time <= target; i++) {
           if (vQueue[i].key) vi = i;
@@ -820,6 +826,9 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
             (vi + 12 >= vQueue.length || ai + 24 >= aQueue.length)
           ) {
             prefetching = loadDemuxed(nextSegIdx);
+            // Cancellation can reject before the current tracks drain. Await below
+            // still propagates failures for the active playback.
+            void prefetching.catch(() => {});
           }
           if (prefetching && vi >= vQueue.length && ai >= aQueue.length) {
             const nextData = await prefetching;
@@ -833,8 +842,10 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
               currentAcCodec = nextData.ac.codec;
               ad.configure(nextData.ac);
             }
-            vQueue.push(...nextData.video);
-            aQueue.push(...nextData.audio);
+            // Both tracks have drained. Release the previous segment.
+            vQueue = nextData.video;
+            aQueue = nextData.audio;
+            vi = ai = 0;
             nextSegIdx++;
           }
 
@@ -946,11 +957,11 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
       }
     } catch (e) {
       if (live()) {
-        finishSession(e instanceof Error ? `播放失败 · ${e.message}` : "播放失败 · 解码异常", true, false);
+        finishSession(e instanceof Error ? `播放失败 · ${e.message}` : "播放失败 · 解码异常", true);
       }
     } finally {
-      if (vd.state !== "closed") vd.close();
-      if (ad.state !== "closed") ad.close();
+      if (vd && vd.state !== "closed") vd.close();
+      if (ad && ad.state !== "closed") ad.close();
     }
   }
 
@@ -984,7 +995,12 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
   }
 
   function seek(value: number): void {
-    if (!media || !Number.isFinite(value)) return;
+    if (!Number.isFinite(value)) return;
+    if (!media) {
+      // Keep the last target until metadata arrives. attachChannel resets it.
+      position = value;
+      return;
+    }
     position = clampSeekSeconds(value, media.duration);
     syncSeekUi(position, media.duration);
     if (!context) return;
@@ -1063,7 +1079,7 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
   return {
     attachChannel(channel: RTCDataChannel): void {
       teardownPlayback();
-      detachCurrentChannel(false);
+      detachCurrentChannel();
 
       activeDc = channel;
       channel.binaryType = "arraybuffer";
@@ -1091,7 +1107,7 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
 
       channel.onclose = () => {
         if (activeDc !== channel) return;
-        finishSession("已停止 · 可在手机端重新投播或切回镜像", false, false);
+        finishSession("已停止 · 可在手机端重新投播或切回镜像");
       };
 
       channel.onmessage = async ({ data }) => {
@@ -1118,8 +1134,9 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
             metaEl.textContent = "正在解析视频索引…";
             badgeKind = "loading";
             syncBadge();
-            media = await inspectMp4(currentBlocks);
+            const parsed = await inspectMp4(currentBlocks);
             if (activeDc !== channel || stopped) return;
+            media = parsed;
             badgeKind = "mp4";
             metaEl.textContent = `${media.label} · 局域网直传`;
             seekEl.max = String(media.duration);
@@ -1140,7 +1157,7 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
           } else if (data === "waiting") {
             metaEl.textContent = "等待手机推送视频地址…";
           } else if (typeof data === "string" && data.startsWith("error ")) {
-            finishSession(data.slice(6) || "媒体加载失败", true, false);
+            finishSession(data.slice(6) || "媒体加载失败", true);
           } else if (segments) {
             segments.receive(data);
           } else {
@@ -1148,7 +1165,7 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
           }
         } catch (e) {
           if (activeDc === channel && !stopped) {
-            finishSession(e instanceof Error ? e.message : "媒体解析失败", true, false);
+            finishSession(e instanceof Error ? e.message : "媒体解析失败", true);
           }
         }
       };
@@ -1169,12 +1186,12 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
     },
 
     stop(): void {
-      finishSession("已停止 · 可在手机端重新投播或切回镜像", false, true);
+      finishSession("已停止 · 可在手机端重新投播或切回镜像");
     },
 
     destroy(): void {
       teardownPlayback();
-      detachCurrentChannel(true);
+      detachCurrentChannel();
       setControlsDisabled(true);
       setPlayButtonMode("play");
       badgeKind = "idle";

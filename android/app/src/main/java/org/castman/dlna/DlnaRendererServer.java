@@ -40,7 +40,6 @@ public final class DlnaRendererServer implements Closeable {
     private static final String URN = "urn:schemas-upnp-org:";
     private static final String DEVICE = URN + "device:MediaRenderer:1";
     private static final String ID = "uuid:8417403a-8822-431a-8ca3-f36d26b5c101";
-    private static final String EVENT_SID = "uuid:8417403a-8822-431a-8ca3-f36d26b5c102";
     private static final String[] SERVICES = {"AVTransport", "ConnectionManager", "RenderingControl"};
     private static final String[] WIFI_IFACE_CANDIDATES = {"wlan0", "wlan1", "ap0", "swlan0"};
     private static final String PROTOCOL_SINKS =
@@ -395,7 +394,7 @@ public final class DlnaRendererServer implements Closeable {
             xml.append("<service><serviceType>").append(URN).append("service:").append(s)
                 .append(":1</serviceType><serviceId>urn:upnp-org:serviceId:").append(s).append("</serviceId>")
                 .append("<SCPDURL>/").append(s).append(".xml</SCPDURL><controlURL>/").append(s)
-                .append("</controlURL><eventSubURL>/").append(s).append("/events</eventSubURL></service>");
+                .append("</controlURL><eventSubURL/></service>");
         }
         return xml + "</serviceList></device></root>";
     }
@@ -420,13 +419,6 @@ public final class DlnaRendererServer implements Closeable {
                 String method = reqParts.length > 0 ? reqParts[0] : "";
                 String path = reqParts.length > 1 ? reqParts[1].split("\\?", 2)[0] : "";
                 emitTrace("HTTP " + method + " " + path);
-                if ("SUBSCRIBE".equals(method) || "UNSUBSCRIBE".equals(method)) {
-                    OutputStream out = socket.getOutputStream();
-                    String resp = "HTTP/1.1 200 OK\r\nSID: " + EVENT_SID
-                        + "\r\nTIMEOUT: Second-300\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                    out.write(resp.getBytes(StandardCharsets.US_ASCII));
-                    continue;
-                }
                 String body = null;
                 if ("GET".equals(method)) {
                     if ("/device.xml".equals(path)) body = device();

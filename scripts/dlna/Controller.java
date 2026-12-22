@@ -13,11 +13,11 @@ public final class Controller {
     private static String base;
 
     private static String request(String url, String service, String action, String body) throws Exception {
-        if ("SUBSCRIBE".equals(action)) {
+        if ("SUBSCRIBE".equals(action) || "UNSUBSCRIBE".equals(action)) {
             URL u = new URL(url);
             try (Socket s = new Socket(u.getHost(), u.getPort())) {
                 s.setSoTimeout(4000);
-                String req = "SUBSCRIBE " + u.getPath() + " HTTP/1.1\r\n"
+                String req = action + " " + u.getPath() + " HTTP/1.1\r\n"
                     + "Host: " + u.getHost() + ":" + u.getPort() + "\r\n"
                     + "CALLBACK: <http://127.0.0.1:9999/events>\r\n"
                     + "NT: upnp:event\r\nTIMEOUT: Second-300\r\nConnection: close\r\n\r\n";
@@ -26,7 +26,7 @@ public final class Controller {
                 byte[] b = new byte[4096];
                 for (int n; (n = s.getInputStream().read(b)) != -1;) out.write(b, 0, n);
                 String resp = out.toString("UTF-8");
-                if (!resp.startsWith("HTTP/1.1 200") || !resp.contains("SID:")) throw new IOException(resp);
+                if (!resp.startsWith("HTTP/1.1 404") || resp.contains("SID:")) throw new IOException(resp);
                 return resp;
             }
         }
@@ -105,7 +105,9 @@ public final class Controller {
                 for (String path : new String[]{"/AVTransport.xml", "/ConnectionManager.xml", "/RenderingControl.xml"}) {
                     if (!request(base + path, null, null, null).contains("<scpd")) throw new IOException("Bad SCPD " + path);
                 }
+                // Polling-only renderer must not promise event delivery.
                 request(base + "/AVTransport/events", null, "SUBSCRIBE", null);
+                request(base + "/AVTransport/events", null, "UNSUBSCRIBE", null);
             } else if ("load".equals(step)) {
                 String api = "https://api.bilibili.com/x/player/playurl?bvid=BV1xx411c7mD&cid=62131&qn=16&fnval=1&platform=html5";
                 String uri = new JSONObject(request(api, null, null, null)).getJSONObject("data").getJSONArray("durl")

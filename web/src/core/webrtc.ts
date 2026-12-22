@@ -1903,7 +1903,11 @@ export class WebRtcManager {
     }
 
     if (channel.label === DATA_CHANNELS.DLNA) {
-      this.callbacks.onDlnaChannel?.(channel);
+      if (!this.supportsCapability("dlna_video") || !this.callbacks.onDlnaChannel) {
+        channel.close();
+        return;
+      }
+      this.callbacks.onDlnaChannel(channel);
       return;
     }
   }
