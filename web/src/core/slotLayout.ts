@@ -505,3 +505,12 @@ export function resolveAppSize(
   if (canAddSlot(active, wanted)) return wanted;
   return canAddSlot(active, portrait) ? portrait : null;
 }
+
+// Launcher and tab visibility affect local presentation only. Suspending
+// slots would release Android audio capture and detach video apps.
+export function shouldKeepSlotActive(
+  view: "launcher" | "stage" | "dlna",
+  coveredByFullscreenSlot: boolean,
+): boolean {
+  return view !== "dlna" && !coveredByFullscreenSlot;
+}

@@ -89,6 +89,7 @@ import {
   resolveAppSize,
   type AppSize,
   computeStageLayout,
+  shouldKeepSlotActive,
   isValidSlotCombination,
   pickSlotToReplace,
   resolveEffectiveLargeScreen,
@@ -914,7 +915,7 @@ function syncSlotVisibility(): void {
       sentVisibility.delete(slot);
       continue;
     }
-    const visible = !document.hidden && carView === "stage" && (!full || full === slot);
+    const visible = shouldKeepSlotActive(carView, !!full && full !== slot);
     const key = slot.packageName + ":" + visible;
     if (!visible) videoHealth.delete(index);
     else if (!videoHealth.has(index) || (sentVisibility.has(slot) && sentVisibility.get(slot) !== key)) {

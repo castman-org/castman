@@ -6,6 +6,7 @@ import {
   computeAlignedRequestSize,
   computeSlotLayouts,
   computeStageLayout,
+  shouldKeepSlotActive,
   computeVirtualDisplayDpi,
   getMaxAllowedSlots,
   isValidSlotCombination,
@@ -452,4 +453,12 @@ test("ES8 window changes preserve video aspect and reclaim dock space", () => {
     }).slots;
     assert.deepEqual([flush.screenWidth, flush.screenHeight], [width, height]);
   }
+});
+
+test("launcher keeps running slots active without resuming covered slots", () => {
+  for (const view of ["stage", "launcher"] as const) {
+    assert.equal(shouldKeepSlotActive(view, false), true);
+    assert.equal(shouldKeepSlotActive(view, true), false);
+  }
+  assert.equal(shouldKeepSlotActive("dlna", false), false);
 });
