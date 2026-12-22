@@ -531,8 +531,8 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
       metaEl.textContent = reason;
       showOverlay(reason, false);
     } else {
-      metaEl.textContent = reason || "已停止 · 可在手机端重新投播或切回镜像";
-      showOverlay("已停止 · 可在手机端重新投播或切回镜像", false);
+      metaEl.textContent = reason || "已停止 · 可在手机端重新投播";
+      showOverlay("已停止 · 可在手机端重新投播", false);
     }
     updateMetricsDataset({ pos: 0, duration: 0, drawn: lastDrawnCount, peak: lastPeak });
     if (!isError) onStopped?.();
@@ -1116,7 +1116,7 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
 
       channel.onclose = () => {
         if (activeDc !== channel) return;
-        finishSession("已停止 · 可在手机端重新投播或切回镜像");
+        finishSession();
       };
 
       channel.onmessage = async ({ data }) => {
@@ -1193,7 +1193,7 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
     },
 
     stop(): void {
-      finishSession("已停止 · 可在手机端重新投播或切回镜像");
+      finishSession();
     },
 
     destroy(): void {

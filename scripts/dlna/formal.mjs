@@ -233,7 +233,7 @@ try {
     "false",
   );
 
-  await page.locator("#btn-dlna-mirror").click();
+  await page.locator("#btn-launcher-toggle").click();
   await dlnaStage.waitFor({ state: "hidden", timeout: 5_000 });
   await state("PAUSED_PLAYBACK");
   await dockDlnaBtn.click();
@@ -253,6 +253,10 @@ try {
   );
   await page.screenshot({ path: "/tmp/cast6-formal-narrow.png" });
   console.log("Saved /tmp/cast6-formal-narrow.png");
+  const stop = dlnaStage.getByRole("button", { name: "停止投屏", exact: true });
+  await stop.click();
+  await dlnaStage.waitFor({ state: "hidden", timeout: 6000 });
+  await state("STOPPED");
   await page.setViewportSize({ width: 1440, height: 820 });
 
   assert.equal(phone("load"), "OK");
@@ -272,7 +276,8 @@ try {
   assert.equal(phone("Play"), "OK");
   await waitMedia(1, 20);
   await page.locator("#btn-dlna-fullscreen").click();
-  assert.equal(phone("Stop"), "OK");
+  await stop.click();
+  await state("STOPPED");
   await dlnaStage.waitFor({ state: "hidden", timeout: 6000 });
   await closeSlot.waitFor({ state: "visible", timeout: 6000 });
   assert.equal(await dockDlnaBtn.isVisible(), false);

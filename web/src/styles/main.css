@@ -4506,6 +4506,16 @@ input[type="password"]:focus {
   border-color: transparent;
 }
 
+.dlna-stop-btn {
+  background: var(--skin-danger);
+  border-color: transparent;
+  color: #fff;
+}
+
+.dlna-stop-btn:hover:not(:disabled) {
+  background: var(--skin-danger-hover);
+}
+
 .dlna-play-btn {
   min-width: 90px;
 }
@@ -4732,7 +4742,7 @@ input[type="password"]:focus {
     padding: 0 10px;
   }
 
-  #btn-dlna-mirror,
+  #btn-dlna-stop,
   #btn-dlna-fullscreen {
     flex: 1 1 calc(50% - 3px);
     min-width: 0;

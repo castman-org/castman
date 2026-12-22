@@ -189,7 +189,7 @@ const castView = $<HTMLElement>("cast-view");
 const launcherPad = $<HTMLElement>("launcher-pad");
 const stageContainer = $<HTMLElement>("stage-container");
 const dlnaStage = $<HTMLElement>("dlna-stage");
-const btnDlnaMirror = $<HTMLButtonElement>("btn-dlna-mirror");
+const btnDlnaStop = $<HTMLButtonElement>("btn-dlna-stop");
 const btnDlnaFullscreen = $<HTMLButtonElement>("btn-dlna-fullscreen");
 const dlnaFullscreenText = $<HTMLElement>("dlna-fullscreen-text");
 const stageFocusBanner = $<HTMLElement>("stage-focus-banner");
@@ -1207,6 +1207,7 @@ const pairedProbe = import.meta.env.DEV && new URLSearchParams(location.search).
 
 function handleDlnaDataChannel(channel: RTCDataChannel): void {
   const seq = ++dlnaAttachSeq;
+  btnDlnaStop.disabled = true;
   const dismiss = () => {
     if (seq !== dlnaAttachSeq) return;
     dlnaAttachSeq++;
@@ -1228,6 +1229,7 @@ function handleDlnaDataChannel(channel: RTCDataChannel): void {
         return;
       }
       dlnaController.attachChannel(channel, dismiss);
+      btnDlnaStop.disabled = false;
     })
     .catch((err) => {
       channel.close();
@@ -4093,13 +4095,7 @@ function bindUI(): void {
     setCarView("dlna");
   });
 
-  btnDlnaMirror.addEventListener("click", () => {
-    void dlnaController?.pause();
-    if (immersiveMode) {
-      setImmersiveMode(false);
-    }
-    setCarView(getOrderedActiveSlots().length > 0 ? "stage" : "launcher");
-  });
+  btnDlnaStop.addEventListener("click", () => dlnaController?.stop());
 
   btnDlnaFullscreen.addEventListener("click", () => {
     setImmersiveMode(!immersiveMode);

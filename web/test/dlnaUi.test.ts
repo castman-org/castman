@@ -72,12 +72,14 @@ test("Candidate B DLNA docked stage DOM and CSS tokens are wired in web shell", 
     'id="btn-dlna-fwd15"',
     'id="btn-dlna-mute"',
     'id="dlna-volume"',
-    'id="btn-dlna-mirror"',
+    'id="btn-dlna-stop"',
     'id="btn-dlna-fullscreen"',
   ]) {
     assert.ok(indexHtml.includes(id), `web/index.html missing ${id}`);
   }
 
+  assert.ok(!indexHtml.includes('id="btn-dlna-mirror"'));
+  assert.ok(indexHtml.indexOf('id="btn-dlna-stop"') > indexHtml.indexOf('id="btn-dlna-fullscreen"'));
   assert.ok(mainCss.includes(".dlna-stage"), "main.css missing .dlna-stage");
   assert.ok(mainCss.includes(".dlna-deck"), "main.css missing .dlna-deck");
   assert.ok(mainCss.includes("[data-immersive=\"true\"] .dlna-stage"), "main.css missing immersive dlna rule");
