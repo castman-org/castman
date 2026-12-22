@@ -42,4 +42,4 @@ javac --release 11 -cp "$jar" -d "$tmp" scripts/dlna/AppProbe.java android/app/s
 "$sdk/build-tools/35.0.0/d8" --lib "$jar" --min-api 26 --output "$tmp/app-probe.jar" \
   "$tmp/AppProbe.class" "$tmp"/org/castman/poc/Renderer*.class
 adb "${target_args[@]}" push "$tmp/app-probe.jar" /data/local/tmp/castman-app-probe.jar >/dev/null
-adb "${target_args[@]}" shell CLASSPATH=/data/local/tmp/castman-app-probe.jar app_process / AppProbe "${app_args[@]}"
+adb "${target_args[@]}" shell CLASSPATH=/data/local/tmp/castman-app-probe.jar app_process / AppProbe ${app_args[@]+"${app_args[@]}"}
