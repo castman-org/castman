@@ -72,7 +72,7 @@ try {
     await next.receive("hls " + JSON.stringify({ durations: Array(35).fill(1) }));
     return [unsupported.readyState, seek, first.readyState, broken.sent, broken.readyState, next.sent[1]];
   }, segment.toString("base64"));
-  assert.deepEqual(result, ["closed", "105", "closed", ["hello 1", "state STOPPED 0 0"], "closed", "state STOPPED 0 35"]);
+  assert.deepEqual(result, ["closed", "105", "closed", ["hello 1", "state STOPPED 0 0"], "closed", "state TRANSITIONING 0 35"]);
   const cdp = await page.context().newCDPSession(page);
   const samples = [];
   for (const target of [8, 30]) {

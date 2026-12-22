@@ -1207,6 +1207,15 @@ const pairedProbe = import.meta.env.DEV && new URLSearchParams(location.search).
 
 function handleDlnaDataChannel(channel: RTCDataChannel): void {
   const seq = ++dlnaAttachSeq;
+  const dismiss = () => {
+    if (seq !== dlnaAttachSeq) return;
+    dlnaAttachSeq++;
+    dlnaController?.destroy();
+    btnDockDlna.style.display = "none";
+    if (carView === "dlna") {
+      setCarView(getOrderedActiveSlots().length ? "stage" : "launcher");
+    }
+  };
   if (castView.style.display === "none") enterCastView();
   btnDockDlna.style.display = "flex";
   setCarView("dlna");
@@ -1214,9 +1223,16 @@ function handleDlnaDataChannel(channel: RTCDataChannel): void {
     .then(({ createDlnaStageController }) => {
       if (seq !== dlnaAttachSeq || !webrtc.isSessionActive()) return;
       dlnaController ??= createDlnaStageController(dlnaStage);
-      dlnaController.attachChannel(channel);
+      if (channel.readyState === "closing" || channel.readyState === "closed") {
+        dismiss();
+        return;
+      }
+      dlnaController.attachChannel(channel, dismiss);
     })
     .catch((err) => {
+      channel.close();
+      if (seq !== dlnaAttachSeq) return;
+      dismiss();
       webDiagLog.error("DLNA", "load player failed", { error: String(err) });
       showToast("视频投屏播放器加载失败", "error");
     });

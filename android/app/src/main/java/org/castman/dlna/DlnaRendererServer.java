@@ -33,7 +33,7 @@ import java.util.regex.Pattern;
 
 /**
  * Local-LAN UPnP / DLNA MediaRenderer listener serving SSDP discovery, device/SCPD XML,
- * GENA event subscription stubs, and SOAP control actions for same-phone video casting.
+ * and SOAP control actions for same-phone video casting.
  */
 public final class DlnaRendererServer implements Closeable {
     public static final String DEFAULT_FRIENDLY_NAME = "CastMan";
@@ -335,7 +335,22 @@ public final class DlnaRendererServer implements Closeable {
 
     private static String actionXml(String name, String... inArgs) {
         StringBuilder sb = new StringBuilder("<action><name>").append(name).append("</name><argumentList>");
-        for (String arg : inArgs) sb.append(argXml(arg, "in", "A_ARG_TYPE_InstanceID"));
+        for (String arg : inArgs) {
+            String variable;
+            switch (arg) {
+                case "InstanceID": variable = "A_ARG_TYPE_InstanceID"; break;
+                case "CurrentURI": variable = "AVTransportURI"; break;
+                case "CurrentURIMetaData": variable = "AVTransportURIMetaData"; break;
+                case "NextURI": variable = "NextAVTransportURI"; break;
+                case "NextURIMetaData": variable = "NextAVTransportURIMetaData"; break;
+                case "Speed": variable = "TransportPlaySpeed"; break;
+                case "Unit": variable = "A_ARG_TYPE_SeekMode"; break;
+                case "Target": variable = "A_ARG_TYPE_SeekTarget"; break;
+                case "NewPlayMode": variable = "CurrentPlayMode"; break;
+                default: throw new IllegalArgumentException(arg);
+            }
+            sb.append(argXml(arg, "in", variable));
+        }
         return sb.append("</argumentList></action>").toString();
     }
 
@@ -431,8 +446,10 @@ public final class DlnaRendererServer implements Closeable {
                 String status = body == null ? "404 Not Found" : "200 OK";
                 byte[] data = (body == null ? "" : "<?xml version=\"1.0\"?>" + body).getBytes(StandardCharsets.UTF_8);
                 OutputStream out = socket.getOutputStream();
-                out.write(("HTTP/1.1 " + status + "\r\nContent-Type: text/xml; charset=utf-8\r\nContent-Length: "
-                    + data.length + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                String extension = body != null && "POST".equals(method) ? "EXT:\r\n" : "";
+                out.write(("HTTP/1.1 " + status + "\r\nContent-Type: text/xml; charset=\"utf-8\"\r\n"
+                    + extension + "Server: Android/1 UPnP/1.0 CastMan/1\r\nContent-Length: " + data.length
+                    + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
                 out.write(data);
             } catch (Exception ignored) {
                 /* Malformed client requests must not stop discovery. */
@@ -577,7 +594,13 @@ public final class DlnaRendererServer implements Closeable {
                 return null;
         }
         if (result == null) return null;
-        return "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><u:"
+        return soapResponse(service, action, result);
+    }
+
+    // Strict control points require the SOAP encoding declaration even for polling responses.
+    static String soapResponse(String service, String action, String result) {
+        return "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\""
+            + " s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:"
             + action + "Response xmlns:u=\"" + URN + "service:" + service + ":1\">"
             + result + "</u:" + action + "Response></s:Body></s:Envelope>";
     }

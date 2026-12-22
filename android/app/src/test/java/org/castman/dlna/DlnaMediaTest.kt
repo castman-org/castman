@@ -9,6 +9,29 @@ import java.net.InetAddress
 
 class DlnaMediaTest {
     @Test
+    fun `transport controls declare their own argument types`() {
+        val xml = DlnaRendererServer.scpdXml("/AVTransport.xml")
+        for ((argument, variable) in mapOf(
+            "CurrentURI" to "AVTransportURI",
+            "Speed" to "TransportPlaySpeed",
+            "Unit" to "A_ARG_TYPE_SeekMode",
+            "Target" to "A_ARG_TYPE_SeekTarget",
+        )) {
+            assertTrue(xml.contains("<name>$argument</name><direction>in</direction>" +
+                "<relatedStateVariable>$variable</relatedStateVariable>"))
+        }
+    }
+
+    @Test
+    fun `polling responses declare SOAP encoding and service namespace`() {
+        for (action in listOf("GetTransportInfo", "GetPositionInfo")) {
+            val body = DlnaRendererServer.soapResponse("AVTransport", action, "")
+            assertTrue(body.contains("s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\""))
+            assertTrue(body.contains("<u:${action}Response xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\">"))
+        }
+    }
+
+    @Test
     fun `master playlist prefers AVC variant over higher-bitrate HEVC`() {
         val master = """
             #EXTM3U

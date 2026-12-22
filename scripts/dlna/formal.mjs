@@ -260,17 +260,27 @@ try {
   await state("PLAYING");
 
   assert.equal(phone("Stop"), "OK");
-  await page.waitForFunction(
-    () => document.querySelector("#dlna-badge-text")?.textContent?.includes("已停止"),
-    null,
-    { timeout: 6_000 },
-  );
+  await dlnaStage.waitFor({ state: "hidden", timeout: 6_000 });
+  assert.equal(await dockDlnaBtn.isVisible(), false);
+  assert.equal(await page.locator("#btn-launcher-stop-cast").isVisible(), true);
+  assert.equal(await metric(), null);
   await state("STOPPED");
 
+  await page.locator("#btn-home-view").click();
+  const closeSlot = page.locator('.display-slot:not(.empty) [data-act="close"]').first();
+  await closeSlot.waitFor({ state: "visible", timeout: 6000 });
   assert.equal(phone("Play"), "OK");
   await waitMedia(1, 20);
-
-  await page.locator("#btn-dlna-mirror").click();
+  await page.locator("#btn-dlna-fullscreen").click();
+  assert.equal(phone("Stop"), "OK");
+  await dlnaStage.waitFor({ state: "hidden", timeout: 6000 });
+  await closeSlot.waitFor({ state: "visible", timeout: 6000 });
+  assert.equal(await dockDlnaBtn.isVisible(), false);
+  assert.equal(await page.locator("html").getAttribute("data-immersive"), "false");
+  await closeSlot.click();
+  if (!(await page.locator("#btn-launcher-stop-cast").isVisible())) {
+    await page.locator("#btn-launcher-toggle").click();
+  }
   await page.locator("#btn-launcher-stop-cast").click();
   await page.locator("#btn-standby-start-cast").waitFor({ state: "visible", timeout: 10_000 });
   await page.waitForTimeout(1500);

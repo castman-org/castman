@@ -286,7 +286,7 @@ const VOL_MUTE_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>';
 
 export interface DlnaStageController {
-  attachChannel: (channel: RTCDataChannel) => void;
+  attachChannel: (channel: RTCDataChannel, onStop?: () => void) => void;
   pause: () => Promise<void>;
   stop: () => void;
   destroy: () => void;
@@ -510,6 +510,8 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
     }
   }
 
+  let onStopped: (() => void) | undefined;
+
   function finishSession(reason?: string, isError = false): void {
     try {
       publishState("STOPPED", 0);
@@ -533,6 +535,7 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
       showOverlay("已停止 · 可在手机端重新投播或切回镜像", false);
     }
     updateMetricsDataset({ pos: 0, duration: 0, drawn: lastDrawnCount, peak: lastPeak });
+    if (!isError) onStopped?.();
   }
 
   async function start(target: number): Promise<void> {
@@ -1008,6 +1011,13 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
     void start(position);
   }
 
+  async function mediaReady(): Promise<void> {
+    // A queued Play must not look like a terminal Stop to polling controllers.
+    if (requested) return setPlaying(true);
+    publishState(requested === false ? "PAUSED_PLAYBACK" : "STOPPED", position);
+    showOverlay("视频已就绪 · 点击播放", false);
+  }
+
   async function initHlsManifest(rawJson: string): Promise<void> {
     if (!activeDc) return;
     segments = new Segments(activeDc);
@@ -1029,9 +1039,7 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
     if (stopped) return;
     setControlsDisabled(false);
     seek(position);
-    publishState("STOPPED", position);
-    if (requested) await setPlaying(true);
-    else showOverlay("视频已就绪 · 点击播放", false);
+    await mediaReady();
     updateMetricsDataset();
   }
 
@@ -1077,7 +1085,8 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
   updateMetricsDataset();
 
   return {
-    attachChannel(channel: RTCDataChannel): void {
+    attachChannel(channel: RTCDataChannel, onStop?: () => void): void {
+      onStopped = onStop;
       teardownPlayback();
       detachCurrentChannel();
 
@@ -1142,9 +1151,7 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
             seekEl.max = String(media.duration);
             setControlsDisabled(false);
             seek(position);
-            publishState("STOPPED", position);
-            if (requested) await setPlaying(true);
-            else showOverlay("视频已就绪 · 点击播放", false);
+            await mediaReady();
             updateMetricsDataset();
           } else if (data === "play" || data === "pause") {
             await setPlaying(data === "play");
@@ -1190,6 +1197,7 @@ export function createDlnaStageController(stageEl: HTMLElement): DlnaStageContro
     },
 
     destroy(): void {
+      onStopped = undefined;
       teardownPlayback();
       detachCurrentChannel();
       setControlsDisabled(true);
