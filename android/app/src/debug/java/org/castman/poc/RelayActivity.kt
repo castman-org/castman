@@ -47,6 +47,10 @@ class RelayActivity : Activity() {
                         if (interactive) ranges("fixture", file, null)
                         else file.inputStream().use { stream(it, "fixture") }
                     }
+                    "hls-fixture" -> {
+                        val file = File(filesDir, "hls/index.m3u8")
+                        HlsRelay(http, checkNotNull(dc), commands).run("hls-fixture", file, null)
+                    }
                     "dlna" -> Renderer { incoming.offer(it) }.use {
                         text("waiting")
                         media(checkNotNull(incoming.poll(120, TimeUnit.SECONDS)))
@@ -88,7 +92,9 @@ class RelayActivity : Activity() {
             check(String(packet.data, 0, packet.length).contains("LOCATION: $expected\r\n"))
         }
         stage = "SOAP"
-        http.fetchMedia(expected).use { check(it.body!!.string().contains("CastMan PoC")) }
+        http.newCall(Request.Builder().url(expected).build()).execute().use {
+            check(it.isSuccessful && it.body!!.string().contains("CastMan PoC"))
+        }
         val soap = """<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
             <u:SetAVTransportURI xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">
             <CurrentURI>${android.text.TextUtils.htmlEncode(uri)}</CurrentURI>

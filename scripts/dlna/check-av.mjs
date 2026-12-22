@@ -31,7 +31,7 @@ export async function checkAv(page, mode) {
     await button('继续').click()
     await wait(1, paused.pos + .6)
     async function seek(id, pos) {
-      await page.locator('input[type=range]').evaluate((s,v) => {
+      await page.getByRole('slider', {name:'播放进度'}).evaluate((s,v) => {
         s.value = String(v)
         s.dispatchEvent(new Event('change'))
       }, pos)

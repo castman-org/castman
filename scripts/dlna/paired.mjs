@@ -88,9 +88,27 @@ try {
     throw Error('Feedback timeout: '+expected)
   }
   await state('STOPPED')
+  assert.equal(phone('scpd'), 'OK')
   assert.equal(phone('load'),'OK')
   await waitMedia(2,20)
   await state('PLAYING')
+  assert.ok((await frame.locator('#status').textContent()).includes('CastMan Stage5 测试视频'))
+  assert.equal(phone('vol 40'), 'OK')
+  assert.equal(phone('getvol'), '40')
+  await page.waitForFunction(() => {
+    const f = document.querySelector('#paired-dlna')?.contentDocument
+    const m = JSON.parse(f?.querySelector('#stats')?.dataset?.metrics || 'null')
+    return m && m.volume === 40 && m.muted === false
+  }, null, {timeout: 4000})
+  assert.equal(phone('mute 1'), 'OK')
+  assert.equal(phone('getmute'), '1')
+  await page.waitForFunction(() => {
+    const f = document.querySelector('#paired-dlna')?.contentDocument
+    const m = JSON.parse(f?.querySelector('#stats')?.dataset?.metrics || 'null')
+    return m && m.muted === true
+  }, null, {timeout: 4000})
+  assert.equal(phone('mute 0'), 'OK')
+  assert.equal(phone('vol 100'), 'OK')
   assert.ok(await page.evaluate(() => window.testChannels.some(group =>
     group.includes('nc.control') && group.includes('debug.dlna.av1'))))
   console.log('Shared PeerConnection confirmed')
@@ -102,13 +120,13 @@ try {
   await state('PAUSED_PLAYBACK',frozen)
   phone('Seek 00:01:45')
   await state('PAUSED_PLAYBACK','00:01:45')
-  assert.equal(await frame.getByRole('slider').inputValue(),'105')
+  assert.equal(await frame.getByRole('slider', {name:'播放进度'}).inputValue(),'105')
   phone('Play')
   await waitMedia(106,115)
   await state('PLAYING')
   await button('暂停').click()
   await state('PAUSED_PLAYBACK')
-  await frame.getByRole('slider').evaluate(el => {
+  await frame.getByRole('slider', {name:'播放进度'}).evaluate(el => {
     el.value = '312'
     el.dispatchEvent(new Event('change'))
   })
@@ -120,7 +138,7 @@ try {
   await waitMedia(19,30)
   await state('PLAYING')
   await page.setViewportSize({width:390,height:844})
-  await frame.getByRole('slider').evaluate(el => {
+  await frame.getByRole('slider', {name:'播放进度'}).evaluate(el => {
     el.value = '75'
     el.dispatchEvent(new Event('change'))
   })

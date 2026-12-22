@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createServer } from 'vite'
 
@@ -9,11 +10,30 @@ if (!['fixture', 'bili', 'dlna'].includes(mode)) throw Error('Expected fixture, 
 const av = process.argv.includes('--av')
 const key = randomUUID()
 const adb = (cmd, input) => execFileSync('adb', ['-e', 'shell', '-T', cmd], {
-  input, timeout: 10000, stdio: ['pipe','pipe','pipe'],
+  input, timeout: 20000, stdio: ['pipe','pipe','pipe'],
 })
 const app = (cmd, input) => adb('run-as org.castman ' + cmd, input)
 app('mkdir -p files')
-if (mode === 'fixture') app('tee files/relay.mp4 >/dev/null', readFileSync(process.argv[3]))
+let androidMode = mode
+if (mode === 'fixture') {
+  const fixturePath = process.argv[3]
+  if (fixturePath.endsWith('.m3u8')) {
+    androidMode = 'hls-fixture'
+    const dir = dirname(fixturePath)
+    app('sh -c "rm -rf files/hls && mkdir -p files/hls"')
+    for (const name of readdirSync(dir)) {
+      if (/\.(m3u8|ts|m4s|mp4)$/i.test(name)) {
+        app('tee files/hls/' + name + ' >/dev/null', readFileSync(join(dir, name)))
+      }
+    }
+  } else if (statSync(fixturePath).size > 4 * 1024 * 1024) {
+    execFileSync('adb', ['-e', 'push', fixturePath, '/data/local/tmp/castman-fixture.mp4'])
+    app('cp /data/local/tmp/castman-fixture.mp4 files/relay.mp4')
+    adb('rm -f /data/local/tmp/castman-fixture.mp4')
+  } else {
+    app('tee files/relay.mp4 >/dev/null', readFileSync(fixturePath))
+  }
+}
 
 let busy = false
 const server = await createServer({
@@ -38,7 +58,7 @@ const server = await createServer({
           adb('am force-stop org.castman')
           app('rm -f files/relay.answer')
           app('tee files/relay.offer >/dev/null', offer)
-          adb('am start -n org.castman/.poc.RelayActivity --es mode ' + mode + ' --ez av ' + av)
+          adb('am start -n org.castman/.poc.RelayActivity --es mode ' + androidMode + ' --ez av ' + av)
           for (let i=0; i<50; i++) {
             await wait(300)
             const answer = app('sh -c "if test -f files/relay.answer; then cat files/relay.answer; fi"')
@@ -107,6 +127,6 @@ if (!process.argv.includes('--check')) {
     await browser.close()
     await server.close()
     adb('am force-stop org.castman')
-    app('rm -f files/relay.answer files/relay.offer files/relay.tmp files/relay.mp4')
+    app('rm -rf files/hls files/relay.answer files/relay.offer files/relay.tmp files/relay.mp4')
   }
 }

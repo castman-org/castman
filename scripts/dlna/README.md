@@ -156,3 +156,16 @@ RELAY_SCREENSHOT=/tmp/cast4-live.png RELAY_NARROW_SCREENSHOT=/tmp/cast4-narrow.p
 - **验证链路**：`?dlna=paired` 通过现有配对和 `PeerConnection` 协商 `debug.dlna.start`（`mediaVersion: 1`），复用同一连接的独立 `debug.dlna.av1` DataChannel 传输媒体分段和播放状态；
 - **双向同步**：模拟 DLNA 控制端（`Controller.java` 经 `app_process` 在模拟器上运行）与浏览器播放器交替执行 `Play`、`Pause`、`Seek`、窄屏拖动进度条、二次 `SetAVTransportURI` 换片及 `Stop`，并通过 `GetTransportInfo` 与 `GetPositionInfo` 核对状态、时长与进度；结束投屏后验证 SSDP 接收器被注销；
 - **测试边界**：仅用于 Debug/开发调试；使用模拟 DLNA 控制端和公开的哔哩哔哩 MP4（沿用单段、不超过 64 MiB 限制），未覆盖真实第三方视频客户端或真实车机硬件，不触发正式发布。
+
+## 第五阶段 · 大文件 / 尾置索引 / HLS 与真机 App 探测
+
+- **解除 PoC 限制**：MP4 容量上限提升至 8 GiB，支持任意安全公网 HTTP/HTTPS 媒体（含重定向校验与内网 SSRF 防护），支持尾置 `moov` 索引跳跃探测。
+- **UPnP 完整性与遥控扩展**：补充 `AVTransport.xml`、`ConnectionManager.xml`、`RenderingControl.xml` SCPD、`SUBSCRIBE/UNSUBSCRIBE` GENA 响应、`RenderingControl` 音量/静音双向同步，以及 DIDL-Lite `<dc:title>` 标题解析。
+- **HLS（M3U8）支持**：新增 Android `HlsPlaylist` / `HlsRelay` 与浏览器 `hlsTs.ts`（零依赖 MPEG-TS 解复用 + fMP4 分片解封装），支持 `node scripts/dlna/relay.mjs fixture /path/to/index.m3u8 --av --check` 验收。
+- **无损真机 4-App 探测工具**：通过独立 `app_process` 进程运行（不覆盖手机上已安装的正式版 `org.castman`），对收到投屏请求与媒体地址进行脱敏实时诊断：
+
+```sh
+bash scripts/dlna/probe-apps.sh -s <真机序列号>
+```
+
+加 `--self-test` 可在真机硬件上非侵入验证 SSDP、SCPD、GENA 与音量/标题 SOAP 接口。

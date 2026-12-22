@@ -1,0 +1,95 @@
+package org.castman.poc
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.net.InetAddress
+
+class Stage5MediaTest {
+    @Test
+    fun `master playlist prefers AVC variant over higher-bitrate HEVC`() {
+        val master = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080,CODECS="hvc1.1.6.L120,mp4a.40.2"
+            1080p_hevc/index.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2"
+            720p_avc/index.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=854x480,CODECS="avc1.4d401f,mp4a.40.2"
+            480p_avc/index.m3u8
+        """.trimIndent()
+
+        val variants = HlsPlaylist.parseMasterPlaylist(master, "https://cdn.example.com/live/master.m3u8?token=abc")
+        assertEquals(3, variants.size)
+        val picked = HlsPlaylist.pickBestVariant(variants)
+        assertNotNull(picked)
+        assertEquals("https://cdn.example.com/live/720p_avc/index.m3u8", picked!!.url)
+    }
+
+    @Test
+    fun `media playlist parses segments, byteranges, map, and encryption`() {
+        val vod = """
+            #EXTM3U
+            #EXT-X-TARGETDURATION:4
+            #EXT-X-MAP:URI="init.mp4",BYTERANGE="720@0"
+            #EXTINF:3.5,
+            #EXT-X-BYTERANGE:1024@720
+            seg.m4s
+            #EXTINF:4.0,
+            #EXT-X-BYTERANGE:2048
+            seg.m4s
+            #EXT-X-ENDLIST
+        """.trimIndent()
+
+        val parsed = HlsPlaylist.parseMediaPlaylist(vod, "https://cdn.example.com/v1/stream.m3u8")
+        assertFalse(parsed.isLive)
+        assertFalse(parsed.encrypted)
+        assertEquals("https://cdn.example.com/v1/init.mp4", parsed.initUrl)
+        assertEquals(0L, parsed.initByteOffset)
+        assertEquals(720L, parsed.initByteLength)
+        assertEquals(2, parsed.segments.size)
+        assertEquals(720L, parsed.segments[0].byteOffset)
+        assertEquals(1024L, parsed.segments[0].byteLength)
+        assertEquals(1744L, parsed.segments[1].byteOffset)
+        assertEquals(2048L, parsed.segments[1].byteLength)
+        assertEquals(7.5, parsed.totalDuration, 0.001)
+
+        val drm = """
+            #EXTM3U
+            #EXT-X-KEY:METHOD=AES-128,URI="https://cdn.example.com/key"
+            #EXTINF:5.0,
+            0.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        assertTrue(HlsPlaylist.parseMediaPlaylist(drm, "https://cdn.example.com/drm.m3u8").encrypted)
+    }
+
+    @Test
+    fun `SSRF guard blocks private, link-local, CGNAT, and multicast addresses`() {
+        val phone = InetAddress.getByName("10.205.128.197")
+        assertTrue(isAllowedMediaAddress(InetAddress.getByName("1.1.1.1"), phone))
+        assertTrue(isAllowedMediaAddress(InetAddress.getByName("198.18.0.200"), phone))
+        assertTrue(isAllowedMediaAddress(phone, phone))
+        assertTrue(isAllowedMediaAddress(InetAddress.getByName("127.0.0.1"), phone))
+
+        assertFalse(isAllowedMediaAddress(InetAddress.getByName("127.0.0.1"), null))
+        assertFalse(isAllowedMediaAddress(InetAddress.getByName("192.168.1.1"), phone))
+        assertFalse(isAllowedMediaAddress(InetAddress.getByName("10.0.0.5"), phone))
+        assertFalse(isAllowedMediaAddress(InetAddress.getByName("172.16.0.10"), phone))
+        assertFalse(isAllowedMediaAddress(InetAddress.getByName("169.254.169.254"), phone))
+        assertFalse(isAllowedMediaAddress(InetAddress.getByName("100.64.0.1"), phone))
+        assertFalse(isAllowedMediaAddress(InetAddress.getByName("239.255.255.250"), phone))
+    }
+
+    @Test
+    fun `Renderer extracts DIDL title and serves SCPD XMLs`() {
+        val encodedMeta = "&lt;DIDL-Lite xmlns:dc=&quot;http://purl.org/dc/elements/1.1/&quot;&gt;" +
+            "&lt;item&gt;&lt;dc:title&gt;测试 &amp;amp; 电影\u0007&lt;/dc:title&gt;&lt;/item&gt;&lt;/DIDL-Lite&gt;"
+        assertEquals("测试 & 电影", Renderer.extractDidlTitle(encodedMeta))
+
+        assertTrue(Renderer.scpdXml("/AVTransport.xml").contains("SetAVTransportURI"))
+        assertTrue(Renderer.scpdXml("/ConnectionManager.xml").contains("GetProtocolInfo"))
+        assertTrue(Renderer.scpdXml("/RenderingControl.xml").contains("SetVolume"))
+    }
+}
