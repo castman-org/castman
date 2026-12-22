@@ -516,8 +516,8 @@ object DisplayHostDaemon {
                 scheduler.enqueueAudio(opusBytes, ptsUs, flags)
             }
         }
-        // Default audio route is phone/Bluetooth ("device"); only acquire REMOTE_SUBMIX when
-        // explicitly requested via NcCmd.AUDIO_OUTPUT { route: "car" }.
+        val audioRoute = CastAudioRoute(audioCapture::start, audioCapture::stop)
+        fun hasVisibleDisplay() = sessions.values.any { it.hasVisibleDisplay() }
 
         val lastTelemetryMs = AtomicLong(SystemClock.elapsedRealtime())
         // The daemon's main looper is prepared but does not loop. Deliver callbacks on a
@@ -588,7 +588,17 @@ object DisplayHostDaemon {
                         runCatching { serverSocket?.close() }
                         break
                     }
-                    handleControlCommand(json, scheduler, audioCapture)
+                    val command = json.optString("cmd")
+                    if (command == NcCmd.AUDIO_OUTPUT) {
+                        audioRoute.sync(hasVisibleDisplay(), json.optString("route") == "car")
+                        continue
+                    }
+                    handleControlCommand(json, scheduler)
+                    when (command) {
+                        NcCmd.SURFACE_OPEN, NcCmd.SURFACE_RELAUNCH,
+                        NcCmd.SURFACE_LAYOUT, NcCmd.SURFACE_FULLSCREEN, NcCmd.SURFACE_ORIENTATION,
+                        NcCmd.SURFACE_CLOSE, NcCmd.SLOT_VISIBILITY -> audioRoute.sync(hasVisibleDisplay())
+                    }
                 }
             }
         } catch (t: Throwable) {
@@ -682,19 +692,8 @@ object DisplayHostDaemon {
     private fun handleControlCommand(
         cmd: JSONObject,
         scheduler: DaemonOutboundScheduler,
-        audioCapture: AudioCaptureSession,
     ) {
         when (cmd.optString("cmd")) {
-            NcCmd.AUDIO_OUTPUT -> {
-                val route = cmd.optString("route", "car")
-                if (route == "device") {
-                    Log.i(TAG, "Audio output -> device speaker/Bluetooth (stopping REMOTE_SUBMIX)")
-                    audioCapture.stop()
-                } else {
-                    Log.i(TAG, "Audio output -> car/web (starting REMOTE_SUBMIX)")
-                    audioCapture.start()
-                }
-            }
             NcCmd.SLOT_VISIBILITY -> {
                 val stage = cmd.optString("stageId")
                 val visible = cmd.optBoolean("visible", true)

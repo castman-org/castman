@@ -439,6 +439,9 @@ class VirtualDisplaySession(
         }
     }
 
+    fun hasVisibleDisplay(): Boolean =
+        !hidden && (virtualDisplay != null || mirrorToken != null)
+
     @Volatile var hidden = false
         private set
     private var detached = false
