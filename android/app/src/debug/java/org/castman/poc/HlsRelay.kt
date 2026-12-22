@@ -1,8 +1,6 @@
 package org.castman.poc
 
 import okhttp3.OkHttpClient
-import org.json.JSONArray
-import org.json.JSONObject
 import org.webrtc.DataChannel
 import java.io.File
 import java.io.RandomAccessFile
@@ -12,13 +10,75 @@ import java.util.concurrent.TimeUnit
 
 private const val MAX_PLAYLIST_BYTES = 4 * 1024 * 1024
 private const val MAX_SEGMENT_BYTES = 32 * 1024 * 1024
+private const val MAX_MANIFEST_CHUNK_CHARS = 4096
+
+private fun appendJsonString(sb: StringBuilder, value: String) {
+    sb.append('"')
+    for (ch in value) {
+        when (ch) {
+            '"' -> sb.append("\\\"")
+            '\\' -> sb.append("\\\\")
+            '\b' -> sb.append("\\b")
+            '\u000C' -> sb.append("\\f")
+            '\n' -> sb.append("\\n")
+            '\r' -> sb.append("\\r")
+            '\t' -> sb.append("\\t")
+            else -> if (ch < ' ') {
+                sb.append("\\u").append(ch.code.toString(16).padStart(4, '0'))
+            } else {
+                sb.append(ch)
+            }
+        }
+    }
+    sb.append('"')
+}
+
+internal fun buildHlsManifestJson(name: String, title: String, playlist: HlsMediaPlaylist): String {
+    val sb = StringBuilder(64 + playlist.segments.size * 6)
+    sb.append("{\"name\":")
+    appendJsonString(sb, name)
+    sb.append(",\"title\":")
+    appendJsonString(sb, title)
+    sb.append(",\"duration\":").append(Math.round(playlist.totalDuration * 1000.0) / 1000.0)
+    sb.append(",\"live\":").append(playlist.isLive)
+    sb.append(",\"init\":").append(playlist.initUrl != null)
+    sb.append(",\"durations\":[")
+    playlist.segments.forEachIndexed { idx, seg ->
+        if (idx > 0) sb.append(',')
+        sb.append(Math.round(seg.duration * 1000.0) / 1000.0)
+    }
+    sb.append("]}")
+    return sb.toString()
+}
+
+internal fun encodeHlsManifestFrames(manifestJson: String, maxChunkChars: Int = MAX_MANIFEST_CHUNK_CHARS): List<String> {
+    if (manifestJson.toByteArray(Charsets.UTF_8).size <= maxChunkChars) {
+        return listOf("hls $manifestJson")
+    }
+    val frames = mutableListOf<String>()
+    var pos = 0
+    while (pos < manifestJson.length) {
+        val end = minOf(manifestJson.length, pos + maxChunkChars)
+        frames += "hls-part " + manifestJson.substring(pos, end)
+        pos = end
+    }
+    frames += "hls-end ${manifestJson.length}"
+    return frames
+}
 
 internal class HlsRelay(
     private val http: OkHttpClient,
     private val channel: DataChannel,
     private val commands: ArrayBlockingQueue<String>,
 ) {
-    private fun text(value: String) = check(channel.sendText(value))
+    private fun text(value: String) {
+        val deadline = android.os.SystemClock.elapsedRealtime() + 15000
+        while (channel.bufferedAmount() > 262144) {
+            check(channel.state() == DataChannel.State.OPEN && android.os.SystemClock.elapsedRealtime() < deadline)
+            Thread.sleep(4)
+        }
+        check(channel.sendText(value))
+    }
 
     fun run(
         name: String,
@@ -27,30 +87,17 @@ internal class HlsRelay(
         samePhoneIp: InetAddress? = null,
         title: String = "",
     ) {
-        var playlist = loadPlaylist(file, url, samePhoneIp)
+        val playlist = loadPlaylist(file, url, samePhoneIp)
         if (playlist.encrypted) {
             text("error 暂不支持加密/DRM视频流")
             return
         }
         require(playlist.segments.isNotEmpty()) { "HLS 播放列表为空" }
 
-        val manifest = JSONObject().apply {
-            put("name", name)
-            put("title", title)
-            put("duration", playlist.totalDuration)
-            put("live", playlist.isLive)
-            put("init", playlist.initUrl != null)
-            put("segments", JSONArray().apply {
-                playlist.segments.forEach { seg ->
-                    put(JSONObject().apply {
-                        put("i", seg.index)
-                        put("d", seg.duration)
-                        put("t", seg.startTime)
-                    })
-                }
-            })
+        val manifestJson = buildHlsManifestJson(name, title, playlist)
+        for (frame in encodeHlsManifestFrames(manifestJson)) {
+            text(frame)
         }
-        text("hls $manifest")
 
         while (true) {
             val command = commands.poll(10, TimeUnit.MINUTES) ?: error("idle")

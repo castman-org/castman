@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFile, MP4BoxBuffer, type Movie } from "mp4box";
-import { demuxTsSegment, findMp4MoovBox } from "../src/hlsTs.ts";
+import {
+  demuxTsSegment,
+  findMp4MoovBox,
+  normalizeSegmentTimestamps,
+  parseHlsManifest,
+} from "../src/hlsTs.ts";
 
 function makeBox(type: string, payloadLen: number, use64 = false): Uint8Array {
   const headerLen = use64 ? 16 : 8;
@@ -169,4 +174,50 @@ test("mp4box parses sparse ftyp + trailing moov sanity check", () => {
   ]);
   file.appendBuffer(MP4BoxBuffer.fromArrayBuffer(ftyp.buffer, 0));
   assert.equal(readyMovie, undefined);
+});
+
+test("parseHlsManifest expands compact durations and legacy segments cleanly", () => {
+  const durations = Array.from({ length: 3000 }, (_, i) => (i % 2 === 0 ? 2.5 : 3.0));
+  const compact = parseHlsManifest(JSON.stringify({
+    name: "DLNA",
+    title: "测试电影",
+    duration: 8250,
+    live: false,
+    init: false,
+    durations,
+  }));
+  assert.equal(compact.name, "DLNA");
+  assert.equal(compact.title, "测试电影");
+  assert.equal(compact.duration, 8250);
+  assert.equal(compact.segments.length, 3000);
+  assert.deepEqual(compact.segments[0], { i: 0, d: 2.5, t: 0 });
+  assert.deepEqual(compact.segments[1], { i: 1, d: 3.0, t: 2.5 });
+  assert.equal(compact.segments[2999].t, 8247.0);
+
+  const legacy = parseHlsManifest(JSON.stringify({
+    name: "hls-fixture",
+    duration: 6,
+    live: false,
+    init: true,
+    segments: [{ i: 0, d: 3, t: 0 }, { i: 1, d: 3, t: 3 }],
+  }));
+  assert.equal(legacy.init, true);
+  assert.equal(legacy.segments.length, 2);
+  assert.deepEqual(legacy.segments[1], { i: 1, d: 3, t: 3 });
+});
+
+test("normalizeSegmentTimestamps aligns arbitrary PTS origins while keeping A/V offset", () => {
+  const highOrigin = normalizeSegmentTimestamps({
+    video: [{ data: new Uint8Array([1]), time: 3600.1, key: true }],
+    audio: [{ data: new Uint8Array([2]), time: 3600.0, key: true }],
+  }, 0);
+  assert.ok(Math.abs(highOrigin.audio[0].time - 0) < 1e-6);
+  assert.ok(Math.abs(highOrigin.video[0].time - 0.1) < 1e-6);
+
+  const resetDiscontinuity = normalizeSegmentTimestamps({
+    video: [{ data: new Uint8Array([1]), time: 0.04, key: true }],
+    audio: [{ data: new Uint8Array([2]), time: 0.0, key: true }],
+  }, 120);
+  assert.ok(Math.abs(resetDiscontinuity.audio[0].time - 120.0) < 1e-6);
+  assert.ok(Math.abs(resetDiscontinuity.video[0].time - 120.04) < 1e-6);
 });

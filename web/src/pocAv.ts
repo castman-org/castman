@@ -1,23 +1,16 @@
 import { createFile, DataStream, MP4BoxBuffer, type Movie, type Track, type Sample } from "mp4box";
-import { demuxFmp4Segment, demuxTsSegment, findMp4MoovBox, type DemuxedSegment } from "./hlsTs";
+import {
+  demuxFmp4Segment,
+  demuxTsSegment,
+  findMp4MoovBox,
+  normalizeSegmentTimestamps,
+  parseHlsManifest,
+  type DemuxedSegment,
+  type HlsManifest,
+} from "./hlsTs";
 
 const BLOCK = 512 * 1024;
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
-
-interface HlsSegmentMeta {
-  i: number;
-  d: number;
-  t: number;
-}
-
-interface HlsManifest {
-  name: string;
-  title?: string;
-  duration: number;
-  live: boolean;
-  init: boolean;
-  segments: HlsSegmentMeta[];
-}
 
 // Serialize requests on the ordered channel, including seeks during a pending read.
 class Blocks {
@@ -484,15 +477,7 @@ export function avPlayer(dc: RTCDataChannel, status: HTMLOutputElement, report: 
           const segMeta = manifest.segments[idx];
           const raw = await segReader.get(String(segMeta.i));
           const parsed = initBytes ? demuxFmp4Segment(initBytes, raw) : demuxTsSegment(raw);
-          const baseV = parsed.video[0]?.time ?? 0;
-          const baseA = parsed.audio[0]?.time ?? 0;
-          const offsetV = baseV < segMeta.t - 0.5 ? segMeta.t : 0;
-          const offsetA = baseA < segMeta.t - 0.5 ? segMeta.t : 0;
-          return {
-            ...parsed,
-            video: parsed.video.map(s => ({ ...s, time: s.time + offsetV })),
-            audio: parsed.audio.map(s => ({ ...s, time: s.time + offsetA })),
-          };
+          return normalizeSegmentTimestamps(parsed, segMeta.t);
         };
 
         const loadedSeg = await loadDemuxed(segIdx);
@@ -642,6 +627,24 @@ export function avPlayer(dc: RTCDataChannel, status: HTMLOutputElement, report: 
     void start(position);
   }
 
+  let hlsParts: string[] = [];
+
+  async function initHlsManifest(rawJson: string) {
+    const manifest = parseHlsManifest(rawJson);
+    segments = new Segments(dc);
+    name = "Android → WebRTC · " + manifest.name;
+    if (manifest.title) mediaTitle = manifest.title;
+    media = { kind: "hls", manifest, label: `HLS · ${manifest.segments.length} 分片`, duration: manifest.duration };
+    slider.max = String(media.duration);
+    status.value = displayName() + " · " + media.label;
+    report.value = "点击播放开启音频";
+    if (stopped) return;
+    toggle.disabled = muteBtn.disabled = false;
+    seek(position);
+    publish("STOPPED");
+    if (requested) await setPlaying(true);
+  }
+
   toggle.onclick = () => { void setPlaying(paused); };
   slider.onchange = () => seek(Number(slider.value));
   stop.addEventListener("click", () => finish());
@@ -654,19 +657,16 @@ export function avPlayer(dc: RTCDataChannel, status: HTMLOutputElement, report: 
       } else if (typeof data === "string" && data.startsWith("size ")) {
         blocks.setKnownSize(Number(data.slice(5)));
       } else if (typeof data === "string" && data.startsWith("hls ")) {
-        const manifest = JSON.parse(data.slice(4)) as HlsManifest;
-        segments = new Segments(dc);
-        name = "Android → WebRTC · " + manifest.name;
-        if (manifest.title) mediaTitle = manifest.title;
-        media = { kind: "hls", manifest, label: `HLS · ${manifest.segments.length} 分片`, duration: manifest.duration };
-        slider.max = String(media.duration);
-        status.value = displayName() + " · " + media.label;
-        report.value = "点击播放开启音频";
-        if (stopped) return;
-        toggle.disabled = muteBtn.disabled = false;
-        seek(position);
-        publish("STOPPED");
-        if (requested) await setPlaying(true);
+        hlsParts = [];
+        await initHlsManifest(data.slice(4));
+      } else if (typeof data === "string" && data.startsWith("hls-part ")) {
+        hlsParts.push(data.slice(9));
+      } else if (typeof data === "string" && data.startsWith("hls-end ")) {
+        const expectedLen = Number(data.slice(8));
+        const raw = hlsParts.join("");
+        hlsParts = [];
+        if (raw.length !== expectedLen) throw Error("HLS 清单校验失败");
+        await initHlsManifest(raw);
       } else if (typeof data === "string" && data.startsWith("ready ")) {
         name = "Android → WebRTC · " + (data.includes("SSDP + SOAP") ? "SSDP + SOAP" : data.slice(6));
         status.value = displayName() + " · 读取索引";

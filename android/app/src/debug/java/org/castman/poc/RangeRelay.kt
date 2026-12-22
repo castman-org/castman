@@ -98,6 +98,27 @@ internal fun OkHttpClient.fetchSafeMedia(
 internal fun OkHttpClient.fetchMedia(url: String, offset: Long? = null): Response =
     fetchSafeMedia(url, offset).second
 
+internal fun parseContentRange(header: String): Triple<Long, Long, Long>? {
+    val trimmed = header.trim()
+    val body = if (trimmed.regionMatches(0, "bytes", 0, 5, ignoreCase = true)) {
+        val rest = trimmed.substring(5).trimStart()
+        if (rest.isEmpty() || !rest[0].isDigit()) return null
+        rest
+    } else {
+        trimmed
+    }
+    val slash = body.indexOf('/')
+    if (slash <= 0 || slash == body.lastIndex) return null
+    val rangePart = body.substring(0, slash).trim()
+    val total = body.substring(slash + 1).trim().toLongOrNull() ?: return null
+    val dash = rangePart.indexOf('-')
+    if (dash <= 0 || dash == rangePart.lastIndex) return null
+    val start = rangePart.substring(0, dash).trim().toLongOrNull() ?: return null
+    val end = rangePart.substring(dash + 1).trim().toLongOrNull() ?: return null
+    if (start < 0 || end < start || end >= total) return null
+    return Triple(start, end, total)
+}
+
 internal fun DataChannel.sendText(value: String) =
     send(DataChannel.Buffer(ByteBuffer.wrap(value.toByteArray()), false))
 
@@ -133,7 +154,7 @@ internal class RangeRelay(
         var size: Long = file?.length() ?: http.fetchSafeMedia(checkNotNull(url), 0L, 0L, samePhoneIp).second.use { response ->
             check(response.code == 206) { "需要支持 HTTP Range (206)" }
             val span = response.header("Content-Range").orEmpty()
-            val total = span.substringAfter('/').toLongOrNull() ?: error("缺少 Content-Range")
+            val (_, _, total) = parseContentRange(span) ?: error("缺少 Content-Range")
             require(total in 1L..LIMIT) { "文件大小超出限制" }
             total
         }
@@ -158,9 +179,9 @@ internal class RangeRelay(
             } else http.fetchSafeMedia(checkNotNull(url), offset, expectedEnd, samePhoneIp).second.use { response ->
                 check(response.code == 206)
                 val span = response.header("Content-Range").orEmpty()
-                val total = span.substringAfter('/').toLong()
+                val (start, end, total) = parseContentRange(span) ?: error("Content-Range 无效")
                 require(total == size)
-                check(span == "bytes $offset-$expectedEnd/$total" && expectedEnd >= offset)
+                check(start == offset && end == expectedEnd)
                 val length = (expectedEnd - offset + 1).toInt()
                 java.io.DataInputStream(response.body!!.byteStream()).readFully(bytes, 0, length)
                 length

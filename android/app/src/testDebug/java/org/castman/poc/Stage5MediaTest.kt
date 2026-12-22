@@ -92,4 +92,38 @@ class Stage5MediaTest {
         assertTrue(Renderer.scpdXml("/ConnectionManager.xml").contains("GetProtocolInfo"))
         assertTrue(Renderer.scpdXml("/RenderingControl.xml").contains("SetVolume"))
     }
+
+    @Test
+    fun `parseContentRange accepts standard and unprefixed headers`() {
+        assertEquals(Triple(0L, 4095L, 43658034L), parseContentRange("bytes 0-4095/43658034"))
+        assertEquals(Triple(0L, 4095L, 406329L), parseContentRange("0-4095/406329"))
+        assertEquals(Triple(512L, 1023L, 2048L), parseContentRange("BYTES 512-1023/2048"))
+        assertEquals(null, parseContentRange("bytes */1000"))
+        assertEquals(null, parseContentRange("bytes 10-5/100"))
+        assertEquals(null, parseContentRange("bytes 0-100/100"))
+    }
+
+    @Test
+    fun `large HLS manifest encodes as bounded chunks`() {
+        val segments = (0 until 3000).map { i ->
+            HlsSegment(index = i, url = "https://cdn.example.com/$i.ts", duration = 2.5, startTime = i * 2.5)
+        }
+        val playlist = HlsMediaPlaylist(
+            initUrl = null,
+            initByteOffset = null,
+            initByteLength = null,
+            segments = segments,
+            totalDuration = 7500.0,
+            isLive = false,
+            encrypted = false,
+        )
+        val json = buildHlsManifestJson("DLNA", "电影测试", playlist)
+        val frames = encodeHlsManifestFrames(json)
+        assertTrue(frames.size > 2)
+        assertTrue(frames.dropLast(1).all { it.startsWith("hls-part ") })
+        assertEquals("hls-end ${json.length}", frames.last())
+        assertTrue(frames.all { it.toByteArray(Charsets.UTF_8).size <= 16384 })
+        val rebuilt = frames.dropLast(1).joinToString("") { it.removePrefix("hls-part ") }
+        assertEquals(json, rebuilt)
+    }
 }

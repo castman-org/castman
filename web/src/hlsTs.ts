@@ -14,6 +14,78 @@ export interface DemuxedSegment {
   label?: string;
 }
 
+export interface HlsSegmentMeta {
+  i: number;
+  d: number;
+  t: number;
+}
+
+export interface HlsManifest {
+  name: string;
+  title?: string;
+  duration: number;
+  live: boolean;
+  init: boolean;
+  segments: HlsSegmentMeta[];
+}
+
+export function parseHlsManifest(rawJson: string): HlsManifest {
+  const raw = JSON.parse(rawJson) as {
+    name?: string;
+    title?: string;
+    duration?: number;
+    live?: boolean;
+    init?: boolean;
+    durations?: number[];
+    segments?: HlsSegmentMeta[];
+  };
+  let segments: HlsSegmentMeta[];
+  let computedDuration = 0;
+  if (Array.isArray(raw.durations)) {
+    segments = raw.durations.map((dur, i) => {
+      const d = Number.isFinite(dur) && dur >= 0 ? dur : 0;
+      const t = computedDuration;
+      computedDuration += d;
+      return { i, d, t };
+    });
+  } else if (Array.isArray(raw.segments)) {
+    segments = raw.segments.map((s, idx) => {
+      const d = Number.isFinite(s.d) && s.d >= 0 ? s.d : 0;
+      const t = Number.isFinite(s.t) && s.t >= 0 ? s.t : computedDuration;
+      computedDuration = Math.max(computedDuration + d, t + d);
+      return { i: typeof s.i === "number" ? s.i : idx, d, t };
+    });
+  } else {
+    segments = [];
+  }
+  const duration = typeof raw.duration === "number" && Number.isFinite(raw.duration) && raw.duration > 0
+    ? raw.duration
+    : computedDuration;
+  return {
+    name: typeof raw.name === "string" ? raw.name : "HLS",
+    title: typeof raw.title === "string" ? raw.title : "",
+    duration,
+    live: Boolean(raw.live),
+    init: Boolean(raw.init),
+    segments,
+  };
+}
+
+export function normalizeSegmentTimestamps(seg: DemuxedSegment, segStartTime: number): DemuxedSegment {
+  const firstVideo = seg.video.length > 0 ? seg.video[0].time : Infinity;
+  const firstAudio = seg.audio.length > 0 ? seg.audio[0].time : Infinity;
+  const base = Math.min(firstVideo, firstAudio);
+  if (!Number.isFinite(base) || Math.abs(base - segStartTime) <= 0.5) {
+    return seg;
+  }
+  const shift = segStartTime - base;
+  return {
+    ...seg,
+    video: seg.video.map(s => ({ ...s, time: s.time + shift })),
+    audio: seg.audio.map(s => ({ ...s, time: s.time + shift })),
+  };
+}
+
 const ADTS_SAMPLE_RATES = [
   96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
 ];
