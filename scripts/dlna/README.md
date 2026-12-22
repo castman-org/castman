@@ -74,3 +74,56 @@ node scripts/dlna/relay.mjs bili --check --fast
 媒体仅经无 STUN/TURN 的可靠有序 DataChannel `poc.mp4` 传送。浏览器按需拉取，每批至多
 8 × 16 KiB，逐批核对累计字节数。浏览器复用 MP4Box、WebCodecs、Canvas2D 播放器，
 仅支持单段、不超过 64 MiB 的 H.264 MP4。此实验不把签名 URL 传给浏览器。
+
+## 第三阶段 · AAC、时钟和跳转
+
+沿用上面的模拟器、Debug APK 和桌面 Chrome。通过独立的 `--av` 开关启用，和第二阶段
+的 `--fast` 不同时使用。真实视频仍由模拟器内的测试发送端发起 SSDP 和 SOAP。
+
+```sh
+node scripts/dlna/relay.mjs bili --av --check
+node scripts/dlna/relay.mjs bili --av
+```
+
+手动模式打开终端打印的临时地址，点「播放」启动 Web Audio，拖动进度条后松手跳转。
+手动模式只测试浏览器控制，未向手机遥控界面回传状态。
+
+使用 ffmpeg 创建带 48 kHz 双声道 AAC 的 12 秒测试源。下例在 macOS 或 Linux 上运行：
+
+```sh
+for spec in 1280x720:30 1920x1080:30 1920x1080:60; do
+  out="/tmp/cast-av-${spec%:*}-${spec#*:}.mp4"
+  ffmpeg -f lavfi -i "testsrc2=size=${spec%:*}:rate=${spec#*:}" \
+    -f lavfi -i sine=frequency=880:sample_rate=48000 -t 12 \
+    -c:v libx264 -preset veryfast -crf 24 -g "${spec#*:}" -pix_fmt yuv420p \
+    -c:a aac -ac 2 -movflags +faststart "$out"
+  node scripts/dlna/relay.mjs fixture "$out" --av --check
+done
+```
+
+- Android 将浏览器请求的 512 KiB 对齐偏移映射成 HTTP Range，检查 206、Content-Range
+  与总长。每次只处理一个请求，分片最长 16 KiB。文件模式使用本地随机读取，不测 CDN。
+- 浏览器只缓存最多 12 个压缩数据块。MP4Box 读取前置索引，按编辑列表对齐时间戳。
+  从目标前的关键帧恢复解码，跳过目标前画面。WebCodecs 处理 AAC 和 H.264，
+  Web Audio 调度 PCM，视频帧按音频时钟绘制后立即释放。
+- 仅适用于单段 H.264 + AAC、索引位于前 4 MiB、总长不超过 64 MiB 的普通 MP4。
+  不覆盖直播、加密内容、任意多段编辑列表或音轨切换。
+- 自动测试检查音频信号、暂停期间音频时钟冻结、恢复、前跳至 70%、退回第 1 秒、停止。
+  对照样片还检查播至片尾和重播。设置 `RELAY_NARROW=1` 切换至 390 × 844，
+  设置 `RELAY_SCREENSHOT=/tmp/relay.png` 保存截图。截图可能包含视频内容。
+- `peak` 是浏览器音频图内采样的峰值，不能验证硬件扬声器。时间单位为秒。
+  `p95` 统计最近最多 600 个已绘制帧相对音频时钟的绝对偏差，`maxError` 为本次起播或跳转后的最大偏差。
+  `dropped` 统计主动跳过的过晚帧，`gaps` 统计音频尚未结束时排程耗尽的次数。
+  帧率是 Canvas 绘制速率，不代表屏幕实际刷新率。
+
+4K60 压力测试使用单独的限码率样片。控制验收成功不等于实时满帧，需单独查看
+`end` 记录里的 `drawn`、`dropped`、`fps` 和时钟偏差。12 秒样片从第 1 秒重定位到片尾，
+60 fps 的预期帧数为 660。
+
+```sh
+ffmpeg -f lavfi -i testsrc2=size=3840x2160:rate=60 \
+  -f lavfi -i sine=frequency=880:sample_rate=48000 -t 12 \
+  -c:v libx264 -threads 3 -preset ultrafast -b:v 12M -maxrate 16M -bufsize 24M \
+  -g 60 -pix_fmt yuv420p -c:a aac -ac 2 -movflags +faststart /tmp/cast-av-3840x2160-60.mp4
+node scripts/dlna/relay.mjs fixture /tmp/cast-av-3840x2160-60.mp4 --av --check
+```

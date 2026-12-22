@@ -6,6 +6,7 @@ import { createServer } from 'vite'
 
 const mode = process.argv[2] ?? 'bili'
 if (!['fixture', 'bili', 'dlna'].includes(mode)) throw Error('Expected fixture, bili or dlna')
+const av = process.argv.includes('--av')
 const key = randomUUID()
 const adb = (cmd, input) => execFileSync('adb', ['-e', 'shell', '-T', cmd], {
   input, timeout: 10000, stdio: ['pipe','pipe','pipe'],
@@ -37,7 +38,7 @@ const server = await createServer({
           adb('am force-stop org.castman')
           app('rm -f files/relay.answer')
           app('tee files/relay.offer >/dev/null', offer)
-          adb('am start -n org.castman/.poc.RelayActivity --es mode ' + mode)
+          adb('am start -n org.castman/.poc.RelayActivity --es mode ' + mode + ' --ez av ' + av)
           for (let i=0; i<50; i++) {
             await wait(300)
             const answer = app('sh -c "if test -f files/relay.answer; then cat files/relay.answer; fi"')
@@ -59,7 +60,7 @@ const server = await createServer({
   }]
 })
 await server.listen()
-const url = 'http://127.0.0.1:5175/dlna.html?relay'
+const url = 'http://127.0.0.1:5175/dlna.html?relay' + (av ? '&av' : '')
 if (!process.argv.includes('--check')) {
   console.log(url + '#' + key)
 } else {
@@ -82,16 +83,22 @@ if (!process.argv.includes('--check')) {
     })
     await page.goto(url + (process.argv.includes('--fast') ? '&verify' : '') + '#' + key)
     const report = () => page.locator('output').allTextContents().then(lines => lines.join(' '))
-    const limit = Date.now() + 300000
-    while (true) {
-      await page.waitForTimeout(1000)
-      const result = await report()
-      if (result.includes('播放完成') && result.includes('传输完成') && !errors) {
-        console.log(result)
-        break
-      }
-      if (Date.now() > limit || errors || /失败|error |超时|提前关闭|不一致|取消接收/.test(result)) {
-        throw Error('Relay check failed (' + errors + ' browser errors): ' + result)
+    if (av) {
+      const {checkAv} = await import('./check-av.mjs')
+      await checkAv(page, mode)
+      if (errors) throw Error('Browser errors: ' + errors)
+    } else {
+      const limit = Date.now() + 300000
+      while (true) {
+        await page.waitForTimeout(1000)
+        const result = await report()
+        if (result.includes('播放完成') && result.includes('传输完成') && !errors) {
+          console.log(result)
+          break
+        }
+        if (Date.now() > limit || errors || /失败|error |超时|提前关闭|不一致|取消接收/.test(result)) {
+          throw Error('Relay check failed (' + errors + ' browser errors): ' + result)
+        }
       }
     }
     await page.getByRole('button', {name:'停止'}).click()

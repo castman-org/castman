@@ -54,8 +54,13 @@ export async function relay(key: string, status: HTMLOutputElement,
       else pull();
     } else fail(data);
   };
+  if (new URLSearchParams(location.search).has("av")) {
+    const { avPlayer } = await import("./pocAv");
+    avPlayer(channel, status, report, () => peer.close());
+  } else {
+    document.querySelector("form button:last-child")!.addEventListener("click", () => fail("已停止"));
+  }
   window.addEventListener("pagehide", () => peer.close(), {once:true});
-  document.querySelector("button[type=button]")!.addEventListener("click", () => fail("已停止"));
   try {
     status.value = "正在连接 Android 模拟器";
     await peer.setLocalDescription(await peer.createOffer());

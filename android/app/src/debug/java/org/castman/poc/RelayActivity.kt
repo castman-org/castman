@@ -12,6 +12,7 @@ import org.json.JSONObject
 import org.webrtc.*
 import java.io.File
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.net.DatagramPacket
 import java.net.InetAddress
 import java.net.MulticastSocket
@@ -26,7 +27,8 @@ import java.util.concurrent.TimeUnit
 class RelayActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val http = OkHttpClient.Builder().followRedirects(false).build()
-    private val credits = ArrayBlockingQueue<Boolean>(1)
+    private val commands = ArrayBlockingQueue<String>(2)
+    private val interactive by lazy { intent.getBooleanExtra("av", false) }
     private val gathered = CountDownLatch(1)
     private val opened = CountDownLatch(1)
     private val incoming = ArrayBlockingQueue<String>(1)
@@ -42,7 +44,11 @@ class RelayActivity : Activity() {
                 connect()
                 stage = "media"
                 when (intent.getStringExtra("mode")) {
-                    "fixture" -> File(filesDir, "relay.mp4").inputStream().use { stream(it, "fixture") }
+                    "fixture" -> {
+                        val file = File(filesDir, "relay.mp4")
+                        if (interactive) ranges("fixture", file, null)
+                        else file.inputStream().use { stream(it, "fixture") }
+                    }
                     "dlna" -> Renderer { incoming.offer(it) }.use {
                         text("waiting")
                         media(checkNotNull(incoming.poll(120, TimeUnit.SECONDS)))
@@ -70,8 +76,14 @@ class RelayActivity : Activity() {
         }
     }
 
-    private fun get(url: String): Response {
+    private fun get(url: String, offset: Long? = null): Response {
         val request = Request.Builder().url(url)
+            .apply {
+                if (offset != null) {
+                    header("Range", "bytes=$offset-${offset + BLOCK - 1}")
+                    header("Accept-Encoding", "identity")
+                }
+            }
             .header("User-Agent", "CastMan-Debug/1.0 (Android)")
             .build()
         val response = http.newCall(request).execute()
@@ -112,8 +124,61 @@ class RelayActivity : Activity() {
         val url = Request.Builder().url(uri).build().url
         require(url.host.endsWith(".bilivideo.com") && url.port == okhttp3.HttpUrl.defaultPort(url.scheme))
         val https = url.newBuilder().scheme("https").port(443).build()
+        if (interactive) return ranges("$prefix${url.host}", null, https.toString())
         get(https.toString()).use { response ->
             stream(response.body!!.byteStream(), "$prefix${url.host} HTTP ${response.code}")
+        }
+    }
+
+    private companion object {
+        const val BLOCK = 512 * 1024
+        const val LIMIT = 64 * 1024 * 1024
+    }
+
+    // One outstanding request. A seek cannot mix bytes from different offsets.
+    private fun ranges(name: String, file: File?, url: String?) {
+        text("ready $name")
+        var size = file?.length()
+        val bytes = ByteArray(BLOCK)
+        while (true) {
+            stage = "Range"
+            val command = commands.poll(10, TimeUnit.MINUTES) ?: error("idle")
+            if (command == "close") return
+            require(command.startsWith("read "))
+            val offset = command.substringAfter(' ').toLong()
+            require(offset in 0L until LIMIT.toLong() && offset % BLOCK == 0L)
+            val count = if (file != null) {
+                val length = minOf(BLOCK.toLong(), file.length() - offset).toInt()
+                require(length > 0)
+                RandomAccessFile(file, "r").use {
+                    it.seek(offset)
+                    it.readFully(bytes, 0, length)
+                }
+                length
+            } else get(checkNotNull(url), offset).use { response ->
+                stage = "Range HTTP ${response.code}"
+                check(response.code == 206)
+                val span = response.header("Content-Range").orEmpty()
+                val total = span.substringAfter('/').toLong()
+                require(total in 1L..LIMIT.toLong() && (size == null || size == total))
+                size = total
+                val end = minOf(total, offset + BLOCK) - 1
+                check(span == "bytes $offset-$end/$total" && end >= offset)
+                val length = (end - offset + 1).toInt()
+                java.io.DataInputStream(response.body!!.byteStream()).readFully(bytes, 0, length)
+                length
+            }
+            val channel = checkNotNull(dc)
+            for (start in 0 until count step 16384) {
+                val deadline = android.os.SystemClock.elapsedRealtime() + 15000
+                while (channel.bufferedAmount() > 262144) {
+                    check(channel.state() == DataChannel.State.OPEN && android.os.SystemClock.elapsedRealtime() < deadline)
+                    Thread.sleep(4)
+                }
+                val part = ByteBuffer.wrap(bytes, start, minOf(16384, count - start))
+                check(channel.send(DataChannel.Buffer(part, true)))
+            }
+            text("block $offset $count $size " + if (file == null) "206" else "local")
         }
     }
 
@@ -127,7 +192,7 @@ class RelayActivity : Activity() {
         var total = 0
         while (true) {
             stage = "credit"
-            check(credits.poll(60, TimeUnit.SECONDS) == true)
+            check(commands.poll(60, TimeUnit.SECONDS) == "pull")
             stage = "stream"
             repeat(8) {
                 val n = input.read(chunk)
@@ -159,10 +224,10 @@ class RelayActivity : Activity() {
                     override fun onBufferedAmountChange(previous: Long) {}
                     override fun onStateChange() {
                         if (channel.state() == DataChannel.State.OPEN) opened.countDown()
-                        if (channel.state() == DataChannel.State.CLOSED) credits.offer(false)
+                        if (channel.state() == DataChannel.State.CLOSED) commands.offer("close")
                     }
                     override fun onMessage(b: DataChannel.Buffer) {
-                        if (!b.binary) credits.offer(Charsets.UTF_8.decode(b.data).toString() == "pull")
+                        if (!b.binary && b.data.remaining() <= 32) commands.offer(Charsets.UTF_8.decode(b.data).toString())
                     }
                 })
                 if (channel.state() == DataChannel.State.OPEN) opened.countDown()
@@ -208,7 +273,7 @@ class RelayActivity : Activity() {
 
     override fun onDestroy() {
         http.dispatcher.cancelAll()
-        credits.offer(false)
+        commands.offer("close")
         worker.execute {
             dc?.unregisterObserver()
             peer?.dispose()
