@@ -1673,6 +1673,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         if (notifyRemote) {
             notifyRemoteStopCasting("phone_user_stop")
         }
+        dlnaProbe.close()
         webrtc.close()
         closeDaemonSocket()
         networkGuard.releaseWifiHold()
@@ -1680,7 +1681,6 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     private fun stopAllInternal(notifyRemote: Boolean = true) {
-        dlnaProbe.close()
         cancelCountdown()
         connectRoomJob?.cancel()
         connectRoomJob = null
@@ -2614,7 +2614,14 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     override fun onControlMessage(json: JSONObject) {
         if (BuildConfig.DEBUG && json.optString("cmd") == "debug.dlna.start") {
-            if (webrtc.isDataPlaneActive()) dlnaProbe.start { value ->
+            if (!webrtc.isDataPlaneActive()) return
+            if (json.has("mediaVersion")) {
+                val ok = json.opt("mediaVersion") == 1 && dlnaProbe.attach(webrtc.debugMediaChannel())
+                webrtc.sendControlJson(JSONObject().put("cmd", "debug.dlna.result")
+                    .put("value", if (ok) "paired-v1" else "unavailable"))
+                return
+            }
+            dlnaProbe.start { value ->
                 webrtc.sendControlJson(JSONObject().put("cmd", "debug.dlna.result").put("value", value))
             }
             return

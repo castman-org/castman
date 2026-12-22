@@ -7,6 +7,7 @@ import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.function.BiFunction;
 
 /** Debug only. Accept control requests from this phone, never fetch the supplied URL. */
 public final class Renderer implements Closeable {
@@ -19,9 +20,15 @@ public final class Renderer implements Closeable {
     private final InetAddress local;
     private final Consumer<String> send;
     private final String location;
+    private final BiFunction<String, String, String> transport;
 
     public Renderer(Consumer<String> send) throws IOException {
+        this(send, null);
+    }
+
+    public Renderer(Consumer<String> send, BiFunction<String, String, String> transport) throws IOException {
         this.send = send;
+        this.transport = transport;
         NetworkInterface wifi = NetworkInterface.getByName("wlan0");
         if (wifi == null) throw new IOException("Wi-Fi unavailable");
         local = Collections.list(wifi.getInetAddresses()).stream()
@@ -130,11 +137,17 @@ public final class Renderer implements Closeable {
         if (xml.contains("<!DOCTYPE")) return null;
         XmlPullParser parser = Xml.newPullParser();
         parser.setInput(new StringReader(xml));
-        String action = "", service = "AVTransport", result = "", uri = null;
+        String action = "", service = "AVTransport", result = "", uri = null, target = "", unit = "";
         while (parser.next() != XmlPullParser.END_DOCUMENT) {
             if (parser.getEventType() != XmlPullParser.START_TAG) continue;
             if (parser.getDepth() == 3) action = parser.getName();
-            if ("CurrentURI".equals(parser.getName())) uri = parser.nextText().trim();
+            if (parser.getDepth() != 4) continue;
+            switch (parser.getName()) {
+                case "CurrentURI": uri = parser.nextText().trim(); break;
+                case "Target": target = parser.nextText().trim(); break;
+                case "Unit": unit = parser.nextText().trim(); break;
+                default: break;
+            }
         }
         switch (action) {
             case "GetProtocolInfo":
@@ -145,11 +158,27 @@ public final class Renderer implements Closeable {
                 if (uri == null || uri.length() > 8192) return null;
                 URL url = new URL(uri);
                 if (!Arrays.asList("http","https").contains(url.getProtocol()) || url.getUserInfo()!=null) return null;
-                send.accept(uri);
+                if (transport == null) send.accept(uri);
+                else result = transport.apply(action, uri);
                 break;
-            case "Play": break;
+            case "Seek":
+                if (!unit.equals("REL_TIME") && !unit.equals("ABS_TIME")) return null;
+                if (transport == null) return null;
+                result = transport.apply(action, target);
+                break;
+            case "Play":
+            case "Pause":
+            case "Stop":
+            case "GetTransportInfo":
+            case "GetPositionInfo":
+            case "GetMediaInfo":
+            case "GetCurrentTransportActions":
+                if (transport != null) result = transport.apply(action, "");
+                else if (!action.equals("Play")) return null;
+                break;
             default: return null;
         }
+        if (result == null) return null;
         return "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><u:"
             + action + "Response xmlns:u=\"" + URN + "service:" + service + ":1\">"
             + result + "</u:" + action + "Response></s:Body></s:Envelope>";

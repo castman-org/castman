@@ -180,6 +180,17 @@ class WebRtcCastManager(
             videoChannels[0]?.state() == DataChannel.State.OPEN
     }
 
+    // Scope the debug channel factory to the negotiated peer that requested it.
+    internal fun debugMediaChannel(): () -> DataChannel? {
+        val gen = sessionGen.get()
+        val pc = peerConnection
+        return {
+            if (org.castman.BuildConfig.DEBUG && gen == sessionGen.get() && isDataPlaneActive())
+                pc?.createDataChannel("debug.dlna.av1", DataChannel.Init())
+            else null
+        }
+    }
+
     fun isDataPlaneActive(): Boolean {
         if (peerConnection == null) return false
         val effective = WebRtcSessionPolicy.resolveEffectiveState(peerConnState.name, iceConnState.name)

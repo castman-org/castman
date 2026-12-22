@@ -422,6 +422,19 @@ private fun CastCockpitApp(lifecycleOwner: LifecycleOwner) {
 
     LaunchedEffect(Unit) {
         updateManager.cleanupObsoleteApksAsync()
+        // Emulator-only replacement for the camera scan. Still approve a fresh
+        // local Worker grant through the same path used by the QR callback.
+        if (BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish")) {
+            val grant = context.filesDir.resolve("emulator-pair.code")
+            if (grant.isFile) {
+                val code = grant.readText().trim()
+                if (grant.delete() && code.matches(Regex("[A-Za-z0-9]{6}"))) {
+                    passcode = "" // Never send credentials saved for a different server to localhost.
+                    approveAndPair("http://127.0.0.1:5173", code, null)
+                    return@LaunchedEffect
+                }
+            }
+        }
         val initialPairing = pairingStore.loadPairing()
         persistedPairing = initialPairing
         if (initialPairing != null) {

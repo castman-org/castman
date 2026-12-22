@@ -7,12 +7,10 @@ import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONObject
 import org.webrtc.*
 import java.io.File
 import java.io.InputStream
-import java.io.RandomAccessFile
 import java.net.DatagramPacket
 import java.net.InetAddress
 import java.net.MulticastSocket
@@ -56,7 +54,7 @@ class RelayActivity : Activity() {
                     "bili" -> {
                         stage = "Bili API"
                         val api = "https://api.bilibili.com/x/player/playurl?bvid=BV1xx411c7mD&cid=62131&qn=16&fnval=1&platform=html5"
-                        val data = get(api).use { JSONObject(it.body!!.string()).getJSONObject("data") }
+                        val data = http.fetchMedia(api).use { JSONObject(it.body!!.string()).getJSONObject("data") }
                         val uri = data.getJSONArray("durl").getJSONObject(0).getString("url")
                         // Exercise the same receiver as a phone app without installing a third-party APK.
                         Renderer { incoming.offer(it) }.use { receiver ->
@@ -76,25 +74,6 @@ class RelayActivity : Activity() {
         }
     }
 
-    private fun get(url: String, offset: Long? = null): Response {
-        val request = Request.Builder().url(url)
-            .apply {
-                if (offset != null) {
-                    header("Range", "bytes=$offset-${offset + BLOCK - 1}")
-                    header("Accept-Encoding", "identity")
-                }
-            }
-            .header("User-Agent", "CastMan-Debug/1.0 (Android)")
-            .build()
-        val response = http.newCall(request).execute()
-        if (!response.isSuccessful) {
-            response.close()
-            stage += " HTTP ${response.code}"
-            error("HTTP")
-        }
-        return response
-    }
-
     private fun simulateCast(expected: String, uri: String) {
         stage = "SSDP"
         val search = ("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n" +
@@ -109,7 +88,7 @@ class RelayActivity : Activity() {
             check(String(packet.data, 0, packet.length).contains("LOCATION: $expected\r\n"))
         }
         stage = "SOAP"
-        get(expected).use { check(it.body!!.string().contains("CastMan PoC")) }
+        http.fetchMedia(expected).use { check(it.body!!.string().contains("CastMan PoC")) }
         val soap = """<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
             <u:SetAVTransportURI xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">
             <CurrentURI>${android.text.TextUtils.htmlEncode(uri)}</CurrentURI>
@@ -121,65 +100,15 @@ class RelayActivity : Activity() {
 
     private fun media(uri: String, prefix: String = "") {
         stage = "CDN"
-        val url = Request.Builder().url(uri).build().url
-        require(url.host.endsWith(".bilivideo.com") && url.port == okhttp3.HttpUrl.defaultPort(url.scheme))
-        val https = url.newBuilder().scheme("https").port(443).build()
-        if (interactive) return ranges("$prefix${url.host}", null, https.toString())
-        get(https.toString()).use { response ->
-            stream(response.body!!.byteStream(), "$prefix${url.host} HTTP ${response.code}")
+        val https = mediaUrl(uri)
+        if (interactive) return ranges("$prefix${https.host}", null, https.toString())
+        http.fetchMedia(https.toString()).use { response ->
+            stream(response.body!!.byteStream(), "$prefix${https.host} HTTP ${response.code}")
         }
     }
 
-    private companion object {
-        const val BLOCK = 512 * 1024
-        const val LIMIT = 64 * 1024 * 1024
-    }
-
-    // One outstanding request. A seek cannot mix bytes from different offsets.
     private fun ranges(name: String, file: File?, url: String?) {
-        text("ready $name")
-        var size = file?.length()
-        val bytes = ByteArray(BLOCK)
-        while (true) {
-            stage = "Range"
-            val command = commands.poll(10, TimeUnit.MINUTES) ?: error("idle")
-            if (command == "close") return
-            require(command.startsWith("read "))
-            val offset = command.substringAfter(' ').toLong()
-            require(offset in 0L until LIMIT.toLong() && offset % BLOCK == 0L)
-            val count = if (file != null) {
-                val length = minOf(BLOCK.toLong(), file.length() - offset).toInt()
-                require(length > 0)
-                RandomAccessFile(file, "r").use {
-                    it.seek(offset)
-                    it.readFully(bytes, 0, length)
-                }
-                length
-            } else get(checkNotNull(url), offset).use { response ->
-                stage = "Range HTTP ${response.code}"
-                check(response.code == 206)
-                val span = response.header("Content-Range").orEmpty()
-                val total = span.substringAfter('/').toLong()
-                require(total in 1L..LIMIT.toLong() && (size == null || size == total))
-                size = total
-                val end = minOf(total, offset + BLOCK) - 1
-                check(span == "bytes $offset-$end/$total" && end >= offset)
-                val length = (end - offset + 1).toInt()
-                java.io.DataInputStream(response.body!!.byteStream()).readFully(bytes, 0, length)
-                length
-            }
-            val channel = checkNotNull(dc)
-            for (start in 0 until count step 16384) {
-                val deadline = android.os.SystemClock.elapsedRealtime() + 15000
-                while (channel.bufferedAmount() > 262144) {
-                    check(channel.state() == DataChannel.State.OPEN && android.os.SystemClock.elapsedRealtime() < deadline)
-                    Thread.sleep(4)
-                }
-                val part = ByteBuffer.wrap(bytes, start, minOf(16384, count - start))
-                check(channel.send(DataChannel.Buffer(part, true)))
-            }
-            text("block $offset $count $size " + if (file == null) "206" else "local")
-        }
+        RangeRelay(http, checkNotNull(dc), commands).run(name, file, url)
     }
 
     private fun text(message: String) {

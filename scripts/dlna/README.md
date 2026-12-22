@@ -127,3 +127,32 @@ ffmpeg -f lavfi -i testsrc2=size=3840x2160:rate=60 \
   -g 60 -pix_fmt yuv420p -c:a aac -ac 2 -movflags +faststart /tmp/cast-av-3840x2160-60.mp4
 node scripts/dlna/relay.mjs fixture /tmp/cast-av-3840x2160-60.mp4 --av --check
 ```
+
+## 第四阶段 · 配对会话与双向控制
+
+将 DLNA 媒体中转与 WebCodecs 播放器接入 CastMan 现有配对和 WebRTC 会话，仅在 Debug 构建和本地 Vite 开发页（`/?dlna=paired`）启用，不影响正式构建和正式协议。
+
+前置准备（在仓库根目录执行，使用已启动且启用 `wlan0` 的 `Pixel_API_35` 模拟器）：
+
+```sh
+adb -e install -r android/app/build/outputs/apk/debug/app-debug.apk
+bash scripts/dlna/controller.sh
+adb -e reverse tcp:5173 tcp:5173
+```
+
+在两个终端分别启动本地 Worker 与 Vite 开发服务器：
+
+```sh
+npm --prefix worker run dev -- --local --port 8787 --ip 127.0.0.1
+npm --prefix web run dev -- --host 127.0.0.1 --port 5173 --strictPort
+```
+
+然后运行端到端验证脚本（可选 `RELAY_SCREENSHOT` 与 `RELAY_NARROW_SCREENSHOT` 保存截图）：
+
+```sh
+RELAY_SCREENSHOT=/tmp/cast4-live.png RELAY_NARROW_SCREENSHOT=/tmp/cast4-narrow.png node scripts/dlna/paired.mjs
+```
+
+- **验证链路**：`?dlna=paired` 通过现有配对和 `PeerConnection` 协商 `debug.dlna.start`（`mediaVersion: 1`），复用同一连接的独立 `debug.dlna.av1` DataChannel 传输媒体分段和播放状态；
+- **双向同步**：模拟 DLNA 控制端（`Controller.java` 经 `app_process` 在模拟器上运行）与浏览器播放器交替执行 `Play`、`Pause`、`Seek`、窄屏拖动进度条、二次 `SetAVTransportURI` 换片及 `Stop`，并通过 `GetTransportInfo` 与 `GetPositionInfo` 核对状态、时长与进度；结束投屏后验证 SSDP 接收器被注销；
+- **测试边界**：仅用于 Debug/开发调试；使用模拟 DLNA 控制端和公开的哔哩哔哩 MP4（沿用单段、不超过 64 MiB 限制），未覆盖真实第三方视频客户端或真实车机硬件，不触发正式发布。

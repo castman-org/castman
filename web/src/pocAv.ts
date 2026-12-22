@@ -110,6 +110,8 @@ async function inspect(blocks: Blocks) {
 type Media = Awaited<ReturnType<typeof inspect>>;
 
 export function avPlayer(dc: RTCDataChannel, status: HTMLOutputElement, report: HTMLOutputElement, close: () => void) {
+  const document = status.ownerDocument;
+  const paired = dc.label === "debug.dlna.av1";
   const blocks = new Blocks(dc);
   const canvas = document.querySelector("canvas")!;
   const ctx = canvas.getContext("2d")!;
@@ -134,11 +136,23 @@ export function avPlayer(dc: RTCDataChannel, status: HTMLOutputElement, report: 
   let context: AudioContext | undefined;
 
   let name = "";
+  let requested: boolean | undefined;
+  let position = 0, sent = "";
+  function publish(state: string, pos = position) {
+    position = pos;
+    if (!paired || !media || dc.readyState !== "open") return;
+    const value = "state " + state + " " + Math.floor(pos) + " " + Math.floor(media.duration);
+    if (sent !== value) {
+      dc.send(value);
+      sent = value;
+    }
+  }
   function timestamp(seconds: number) {
     return Math.floor(seconds/60) + ":" + String(Math.floor(seconds%60)).padStart(2, "0");
   }
   function finish(error = "") {
     if (stopped) return;
+    publish("STOPPED", 0);
     stopped = true;
     generation++;
     blocks.cancel();
@@ -151,6 +165,7 @@ export function avPlayer(dc: RTCDataChannel, status: HTMLOutputElement, report: 
 
   async function start(target: number) {
     const id = ++generation;
+    publish(paused ? "PAUSED_PLAYBACK" : "TRANSITIONING", target);
     const live = () => id === generation && !stopped;
     void context?.close();
     const clock = context = new AudioContext();
@@ -215,7 +230,7 @@ export function avPlayer(dc: RTCDataChannel, status: HTMLOutputElement, report: 
       }
     });
     try {
-      status.value = name + " · 缓冲中";
+      status.value = name + (paused ? " · 已暂停 · " + timestamp(target) : " · 缓冲中");
       ad.configure(ac);
       vd.configure(vc);
       if (paused) await clock.suspend();
@@ -269,6 +284,8 @@ export function avPlayer(dc: RTCDataChannel, status: HTMLOutputElement, report: 
           analyser.getFloatTimeDomainData(signal);
           for (const x of signal) peak = Math.max(peak, Math.abs(x));
           const pos = Math.min(duration, Math.max(target, now));
+          if (paused || !live()) continue;
+          publish("PLAYING", pos);
           if (!slider.matches(":active")) slider.value = String(pos);
           status.value = name + " · " + media.label + " · " + timestamp(pos) + " / " + timestamp(duration);
           report.value = (blocks.kind === "206" ? "HTTP 206" : "本地文件") + " · " + blocks.requests + " 段 · 上次读取偏移 " + blocks.offset;
@@ -284,6 +301,7 @@ export function avPlayer(dc: RTCDataChannel, status: HTMLOutputElement, report: 
           await ad.flush();
           if (live()) {
             status.value += " · 播放完成";
+            publish("STOPPED", duration);
             toggle.textContent = "重播";
             paused = true;
             await clock.suspend();
@@ -300,24 +318,40 @@ export function avPlayer(dc: RTCDataChannel, status: HTMLOutputElement, report: 
     }
   }
 
-  toggle.onclick = async () => {
+  async function setPlaying(play: boolean) {
+    requested = play;
+    if (stopped || !media) return;
     if (!context || toggle.textContent === "重播") {
+      if (!play) return;
+      if (toggle.textContent === "重播") position = 0;
       paused = false;
       toggle.textContent = "暂停";
       slider.disabled = false;
-      void start(0);
-    } else {
-      paused = !paused;
-      if (paused) await context.suspend();
-      else await context.resume();
+      void start(position);
+    } else if (paused === play) {
+      paused = !play;
+      const active = context;
+      if (paused) await active.suspend();
+      else await active.resume();
+      if (stopped || active !== context || paused === play) return;
       toggle.textContent = paused ? "继续" : "暂停";
+      publish(paused ? "PAUSED_PLAYBACK" : "PLAYING");
     }
-  };
-  slider.onchange = () => {
+  }
+
+  function seek(value: number) {
+    if (!Number.isFinite(value)) return;
+    position = Math.max(0, value);
+    if (!media) return;
+    position = Math.min(position, Math.max(0, media.duration-.1));
+    slider.value = String(position);
     if (!context) return;
     if (toggle.textContent === "重播") toggle.textContent = "继续";
-    void start(Math.min(Number(slider.value), media.duration - .1));
-  };
+    void start(position);
+  }
+
+  toggle.onclick = () => { void setPlaying(paused); };
+  slider.onchange = () => seek(Number(slider.value));
   stop.addEventListener("click", () => finish());
   dc.onclose = () => finish("连接关闭");
   dc.onmessage = async ({data}) => {
@@ -329,10 +363,19 @@ export function avPlayer(dc: RTCDataChannel, status: HTMLOutputElement, report: 
         slider.max = String(media.duration);
         status.value = name + " · " + media.label;
         report.value = "点击播放开启音频";
+        if (stopped) return;
         toggle.disabled = false;
+        seek(position);
+        publish("STOPPED");
+        if (requested) await setPlaying(true);
+      } else if (paired && (data === "play" || data === "pause")) {
+        await setPlaying(data === "play");
+      } else if (paired && typeof data === "string" && data.startsWith("seek ")) {
+        seek(Number(data.slice(5)));
       } else if (data === "waiting") report.value = "等待投屏";
       else if (typeof data === "string" && data.startsWith("error ")) finish(data);
       else blocks.receive(data);
     } catch (e) { finish(e instanceof Error ? e.message : "解析失败"); }
   };
+  return () => finish();
 }

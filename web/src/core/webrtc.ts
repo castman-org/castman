@@ -246,6 +246,7 @@ export interface WebRtcCallbacks {
     flags?: number,
   ) => void;
   onControlMessage: (msg: ControlMessage) => void;
+  onProbeChannel?: (channel: RTCDataChannel) => boolean;
   onConnectionStateChange: (state: RTCPeerConnectionState) => void;
   onFatalDisconnect: (reason: string) => void;
   canRenegotiateViaSignaling: () => boolean;
@@ -1813,6 +1814,7 @@ export class WebRtcManager {
   private attachDataChannel(channel: RTCDataChannel): void {
     channel.binaryType = "arraybuffer";
 
+    if (this.callbacks.onProbeChannel?.(channel)) return;
     if (channel.label === DATA_CHANNELS.CONTROL) {
       this.controlChannel = channel;
       channel.onopen = () => this.checkChannelsReady();

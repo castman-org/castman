@@ -16,5 +16,7 @@ output{display:block;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:12px
 <output id="status">等待投屏请求</output>
 <canvas width="960" height="540"></canvas>
 <output id="stats"></output>
-<script type="module" src="/src/dlna.ts"></script>
+<script type="module">
+if (!new URLSearchParams(location.search).has("paired")) import("/src/dlna.ts");
+</script>
 </html>

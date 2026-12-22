@@ -1175,12 +1175,26 @@ function showSupersededPrompt(): void {
 const dlnaProbe = import.meta.env.DEV && new URLSearchParams(location.search).get("dlna") === "1"
   ? new BroadcastChannel("castman-dlna-poc") : null;
 
+const pairedProbe = import.meta.env.DEV && new URLSearchParams(location.search).get("dlna") === "paired"
+  ? import("./pairedDlna") : null;
+
 const webrtc = new WebRtcManager(signaling, {
+  onProbeChannel: pairedProbe ? channel => {
+    if (channel.label !== "debug.dlna.av1") return false;
+    void pairedProbe.then(probe => probe.attach(channel));
+    return true;
+  } : undefined,
   onVideoPacket: (slotIdx, data, ptsUs, gap, flags) => {
     videoHealth.get(slotIdx)?.receive(performance.now(), gap);
     slots[slotIdx]?.feedH264(data, ptsUs, gap, flags);
   },
   onControlMessage: (msg) => {
+    if (pairedProbe && String(msg.cmd) === "debug.dlna.result") {
+      const ready = "value" in msg && msg.value === "paired-v1";
+      document.body.dataset.dlna = ready ? "ready" : "unavailable";
+      showToast(ready ? "CastMan PoC 已可接收投屏" : "投屏接收器不可用");
+      return;
+    }
     if (dlnaProbe && String(msg.cmd) === "debug.dlna.result") {
       dlnaProbe.postMessage((msg as unknown as { value: string }).value);
       return;
@@ -1236,6 +1250,7 @@ const webrtc = new WebRtcManager(signaling, {
     if (!wasAlreadyInCastView) enterCastView();
     sendAudioRoute();
     refreshActiveCastIndicator();
+    if (pairedProbe) webrtc.sendControl({ cmd: "debug.dlna.start", mediaVersion: 1 } as unknown as ControlMessage);
     if (dlnaProbe) webrtc.sendControl({ cmd: "debug.dlna.start" } as unknown as ControlMessage);
     webrtc.sendControl({ cmd: NC_CMD.APPS_LIST_REQ });
     if (webrtc.supportsCapability("notification_sync")) {
@@ -2012,6 +2027,10 @@ function enterCastView(): void {
 }
 
 function exitCastView(): void {
+  if (pairedProbe) {
+    delete document.body.dataset.dlna;
+    void pairedProbe.then(probe => probe.disconnect());
+  }
   webDiagLog.info("VIEW", "exit cast", { negId: webrtc.diagnosticNegotiation });
   videoHealth.clear();
   touchTelemetryAt = -Infinity;
