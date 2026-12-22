@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import "./styles/main.css";
 import { AppUiPreferences, renderAppUi } from "./core/appUi";
 import { isLegacyPhone, reminderDue } from "./core/legacyMigration";
@@ -1170,12 +1171,22 @@ function showSupersededPrompt(): void {
   showToast("当前投屏已被另一台设备接管", "warn");
 }
 
+// This private debug probe is absent from production bundles and disabled by default.
+const dlnaProbe = import.meta.env.DEV && new URLSearchParams(location.search).get("dlna") === "1"
+  ? new BroadcastChannel("castman-dlna-poc") : null;
+
 const webrtc = new WebRtcManager(signaling, {
   onVideoPacket: (slotIdx, data, ptsUs, gap, flags) => {
     videoHealth.get(slotIdx)?.receive(performance.now(), gap);
     slots[slotIdx]?.feedH264(data, ptsUs, gap, flags);
   },
-  onControlMessage: (msg) => handleControlMessage(msg),
+  onControlMessage: (msg) => {
+    if (dlnaProbe && String(msg.cmd) === "debug.dlna.result") {
+      dlnaProbe.postMessage((msg as unknown as { value: string }).value);
+      return;
+    }
+    handleControlMessage(msg);
+  },
   onConnectionStateChange: (state) => {
     if (state !== "connected") touchTelemetryAt = -Infinity;
     if (state === "connected") {
@@ -1225,6 +1236,7 @@ const webrtc = new WebRtcManager(signaling, {
     if (!wasAlreadyInCastView) enterCastView();
     sendAudioRoute();
     refreshActiveCastIndicator();
+    if (dlnaProbe) webrtc.sendControl({ cmd: "debug.dlna.start" } as unknown as ControlMessage);
     webrtc.sendControl({ cmd: NC_CMD.APPS_LIST_REQ });
     if (webrtc.supportsCapability("notification_sync")) {
       webrtc.sendControl({ cmd: NC_CMD.NOTIFICATION_LIST_REQ });

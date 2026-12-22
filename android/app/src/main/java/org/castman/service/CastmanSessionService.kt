@@ -317,6 +317,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     private lateinit var appCatalog: AppCatalogManager
     private lateinit var networkGuard: HotspotNetworkGuard
     private lateinit var signaling: EdgeSignalingClient
+    private val dlnaProbe = org.castman.poc.DlnaProbe()
     private lateinit var webrtc: WebRtcCastManager
     private lateinit var carBluetoothMonitor: CarBluetoothMonitor
 
@@ -830,6 +831,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     override fun onDestroy() {
+        dlnaProbe.close()
         DiagnosticLogStore.info("APP", "service destroyed")
         PairingStore.openPrefs(this).unregisterOnSharedPreferenceChangeListener(browserListener)
         if (activeInstance === this) activeInstance = null
@@ -1678,6 +1680,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     private fun stopAllInternal(notifyRemote: Boolean = true) {
+        dlnaProbe.close()
         cancelCountdown()
         connectRoomJob?.cancel()
         connectRoomJob = null
@@ -2525,6 +2528,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     override fun onConnectionState(state: String) {
         val lanNow = state == "CONNECTED"
+        if (!lanNow) dlnaProbe.close()
         val lanChanged = signaling.lanActive != lanNow
         signaling.lanActive = lanNow
         if (lanChanged) {
@@ -2609,6 +2613,12 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     }
 
     override fun onControlMessage(json: JSONObject) {
+        if (BuildConfig.DEBUG && json.optString("cmd") == "debug.dlna.start") {
+            if (webrtc.isDataPlaneActive()) dlnaProbe.start { value ->
+                webrtc.sendControlJson(JSONObject().put("cmd", "debug.dlna.result").put("value", value))
+            }
+            return
+        }
         val command = json.optString("cmd")
         if (command.startsWith("surface.")) {
             val fields = listOf("stageId", "packageName", "width", "height", "dpi", "landscape", "enabled")

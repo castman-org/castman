@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CastMan · DLNA PoC</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:3vh 4vw;max-width:1060px;background:#10151c;color:#e2eaf3;font:16px/1.5 system-ui}
+h1{font-size:22px}small{color:#67dfcc}form{display:flex;flex-wrap:wrap;gap:8px}
+button,input{font:inherit;color:inherit;background:#243141;border:0;border-radius:8px;padding:10px 14px}
+input{flex:1;min-width:160px}button{cursor:pointer}button:first-of-type{background:#67dfcc;color:#102322}
+canvas{display:block;margin:18px auto;background:black;width:100%;max-height:58vh;object-fit:contain;border-radius:10px}
+output{display:block;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:12px;font:15px/1.7 monospace}
+</style>
+<h1>CastMan <small>／ DLNA PoC</small></h1>
+<form><input type="url" placeholder="输入可跨域读取的 MP4 地址" autocomplete="off" required><button>开始测试</button><button type="button">停止</button></form>
+<output id="status">等待投屏请求</output>
+<canvas width="960" height="540"></canvas>
+<output id="stats"></output>
+<script type="module" src="/src/dlna.ts"></script>
+</html>
