@@ -29,6 +29,7 @@ import java.util.concurrent.ConcurrentHashMap
 import org.castman.BuildConfig
 import org.castman.R
 import org.castman.apps.AppCatalogManager
+import org.castman.dlna.DlnaCastBridge
 import org.castman.network.DiagnosticLogStore
 import org.castman.network.HotspotNetworkGuard
 import org.castman.network.HotspotWifiSnapshot
@@ -318,6 +319,8 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     private lateinit var networkGuard: HotspotNetworkGuard
     private lateinit var signaling: EdgeSignalingClient
     private val dlnaProbe = org.castman.poc.DlnaProbe()
+    @Volatile
+    private var dlnaBridge: DlnaCastBridge? = null
     private lateinit var webrtc: WebRtcCastManager
     private lateinit var carBluetoothMonitor: CarBluetoothMonitor
 
@@ -832,6 +835,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     override fun onDestroy() {
         dlnaProbe.close()
+        closeDlnaBridge()
         DiagnosticLogStore.info("APP", "service destroyed")
         PairingStore.openPrefs(this).unregisterOnSharedPreferenceChangeListener(browserListener)
         if (activeInstance === this) activeInstance = null
@@ -1674,6 +1678,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
             notifyRemoteStopCasting("phone_user_stop")
         }
         dlnaProbe.close()
+        closeDlnaBridge()
         webrtc.close()
         closeDaemonSocket()
         networkGuard.releaseWifiHold()
@@ -2476,6 +2481,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
                     signaling.sendCommand("session.unavailable", JSONObject().put("detail", detail), negotiationId)
                     return@launch
                 }
+                if (!iceRestart) closeDlnaBridge()
                 webrtc.startOffer(iceRestart, negotiationId, local, protocol)
             }
             "network.mismatch" -> scope.launch(sessionCommands) {
@@ -2528,7 +2534,14 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
 
     override fun onConnectionState(state: String) {
         val lanNow = state == "CONNECTED"
-        if (!lanNow) dlnaProbe.close()
+        if (!lanNow) {
+            dlnaProbe.close()
+            closeDlnaBridge()
+        } else {
+            scope.launch(sessionCommands) {
+                ensureDlnaBridge()
+            }
+        }
         val lanChanged = signaling.lanActive != lanNow
         signaling.lanActive = lanNow
         if (lanChanged) {
@@ -2615,6 +2628,7 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
     override fun onControlMessage(json: JSONObject) {
         if (BuildConfig.DEBUG && json.optString("cmd") == "debug.dlna.start") {
             if (!webrtc.isDataPlaneActive()) return
+            closeDlnaBridge()
             if (json.has("mediaVersion")) {
                 val ok = json.opt("mediaVersion") == 1 && dlnaProbe.attach(webrtc.debugMediaChannel())
                 webrtc.sendControlJson(JSONObject().put("cmd", "debug.dlna.result")
@@ -2949,6 +2963,25 @@ class CastmanSessionService : Service(), SignalingListener, WebRtcCastListener {
         } catch (t: Throwable) {
             Log.w(TAG, "emitMergedTelemetry failed: ${t.message}")
         }
+    }
+
+    @Synchronized
+    private fun ensureDlnaBridge() {
+        if (stopping || !webrtc.isDataPlaneActive()) return
+        if (webrtc.sessionProtocol()?.supports("dlna_video") != true) return
+        if (dlnaBridge != null) return
+        dlnaProbe.close()
+        dlnaBridge = runCatching {
+            DlnaCastBridge(openChannel = webrtc.dlnaMediaChannel())
+        }.onFailure { t ->
+            DiagnosticLogStore.warn("DLNA", "renderer start failed", mapOf("err" to t.javaClass.simpleName))
+        }.getOrNull()
+    }
+
+    @Synchronized
+    private fun closeDlnaBridge() {
+        runCatching { dlnaBridge?.close() }
+        dlnaBridge = null
     }
 
     @Synchronized

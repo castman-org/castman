@@ -9,6 +9,7 @@ import java.util.regex.*;
 public final class Controller {
     private static final String AV = "urn:schemas-upnp-org:service:AVTransport:1";
     private static final String RC = "urn:schemas-upnp-org:service:RenderingControl:1";
+    private static String expectedName = "CastMan PoC";
     private static String base;
 
     private static String request(String url, String service, String action, String body) throws Exception {
@@ -70,7 +71,7 @@ public final class Controller {
             Matcher m = Pattern.compile("LOCATION: (http://[0-9.]+:[0-9]+)/device.xml").matcher(
                 new String(p.getData(),0,p.getLength(),StandardCharsets.US_ASCII));
             if (!m.find() || !new URL(m.group(1)).getHost().equals(p.getAddress().getHostAddress())) throw new IOException();
-            if (!request(m.group(1)+"/device.xml", null, null, null).contains("CastMan PoC")) throw new IOException();
+            if (!request(m.group(1)+"/device.xml", null, null, null).contains("<friendlyName>"+expectedName+"</friendlyName>")) throw new IOException();
             return m.group(1);
         }
     }
@@ -89,9 +90,15 @@ public final class Controller {
         return m.group(1);
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] rawArgs) {
         String step = "discover";
         try {
+            int argStart = 0;
+            while (argStart < rawArgs.length && rawArgs[argStart].startsWith("name=")) {
+                expectedName = rawArgs[argStart].substring("name=".length());
+                argStart++;
+            }
+            String[] args = java.util.Arrays.copyOfRange(rawArgs, argStart, rawArgs.length);
             base = discover();
             step = args[0];
             if ("scpd".equals(step)) {

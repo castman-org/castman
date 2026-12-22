@@ -246,6 +246,7 @@ export interface WebRtcCallbacks {
     flags?: number,
   ) => void;
   onControlMessage: (msg: ControlMessage) => void;
+  onDlnaChannel?: (channel: RTCDataChannel) => void;
   onProbeChannel?: (channel: RTCDataChannel) => boolean;
   onConnectionStateChange: (state: RTCPeerConnectionState) => void;
   onFatalDisconnect: (reason: string) => void;
@@ -1898,6 +1899,12 @@ export class WebRtcManager {
         const bytes = new Uint8Array(ev.data as ArrayBuffer);
         this.audioPlayer.feedPacket(bytes);
       };
+      return;
+    }
+
+    if (channel.label === DATA_CHANNELS.DLNA) {
+      this.callbacks.onDlnaChannel?.(channel);
+      return;
     }
   }
 

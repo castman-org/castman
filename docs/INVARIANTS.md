@@ -30,3 +30,8 @@ An app entry with optional `carUi: true` advertises an enabled, exported UCAR la
 - Revoke watchers on pairing changes. Android may switch only for a live, unexpired request from a still-saved pairing and must not replay a previously handled request. Unsupported servers retain manual switching through the normal room socket.
 - Optional `browserKind` is a display hint from the admitted browser, independent of its editable label. Only pass a known type identifier in pairing and wake snapshots, never the raw user agent. Older clients may omit it.
 - Optional `browserLabelAt` is the edit time in Unix milliseconds. Replay only newer edits on reconnect. Equal timestamps retain the server value. Never advance the timestamp merely by connecting.
+
+## 6. DLNA Video Casting Relay
+- Only start the LAN SSDP/UPnP DLNA renderer and open `nc.dlna` when both peers negotiate `dlna_video` (or in explicit local debug PoC harnesses). Stop the renderer immediately on session end or transport loss.
+- Media URL fetching in `DlnaMediaRelay` MUST block loopback/link-local/RFC-1918/ULA destinations (while permitting fake-ip `198.18.0.0/15` TUN proxies and optionally `samePhoneIp` for local phone caches), enforce an 8 GiB max source size, and reject encrypted `#EXT-X-KEY` HLS playlists.
+- Chunk large HLS manifest JSON over `nc.dlna` with `hls-part`/`hls-end` (<=4096 chars/frame) and never record raw media URLs or titles in diagnostic logs.

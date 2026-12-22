@@ -166,6 +166,7 @@ class ProtocolContractTest {
         assertEquals(channels["control"] as String, DataChannels.CONTROL)
         assertArrayEquals((channels["video"] as List<String>).toTypedArray(), DataChannels.VIDEO)
         assertEquals(channels["audio"] as String, DataChannels.AUDIO)
+        assertEquals(channels["dlna"] as String, DataChannels.DLNA)
 
         assertEquals(listOf((contract["wireVersion"] as Number).toInt()), WireNegotiation.versions)
         assertEquals(contract["capabilities"] as List<String>, WireNegotiation.capabilities)

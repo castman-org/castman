@@ -49,6 +49,22 @@
     & .dock-app-icon-box { width: 60px; height: 60px; border-radius: 18px; }
     & .dock-app-fallback { font-size: 26px; }
 
+    & .dlna-stage { border-radius: 30px; }
+    & .dlna-deck { padding: 18px 26px 22px; gap: 14px; }
+    & .dlna-badge { padding: 5px 12px; font-size: 14px; }
+    & .dlna-title { font-size: 22px; }
+    & .dlna-meta-sub { font-size: 14px; }
+    & .dlna-time { font-size: 16px; }
+    & .dlna-deck-controls { gap: 14px; }
+    & .dlna-transport-group, & .dlna-utility-group { gap: 12px; }
+    & .dlna-btn { height: 58px; padding: 0 18px; border-radius: 16px; font-size: 17px; }
+    & .dlna-play-btn { min-width: 96px; }
+    & .dlna-btn svg, & .dlna-fs-icon { width: 20px; height: 20px; }
+    & .dlna-vol-box { height: 58px; padding: 0 14px; border-radius: 16px; }
+    & .dlna-vol-mute-btn { width: 34px; height: 34px; }
+    & .dlna-vol-mute-btn svg { width: 22px; height: 22px; }
+    & .dlna-vol-slider { width: 108px; }
+
     /* Collapse the header into the first position on the driver-side rail.
        Immersive mode retains its own zero-inset layout. */
     &[data-playing-stage]:not([data-immersive="true"]) {

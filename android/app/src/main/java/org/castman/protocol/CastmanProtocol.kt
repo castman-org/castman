@@ -42,6 +42,7 @@ object DataChannels {
     const val CONTROL = "nc.control"
     val VIDEO = arrayOf("nc.video.0", "nc.video.1", "nc.video.2")
     const val AUDIO = "nc.audio"
+    const val DLNA = "nc.dlna"
 }
 
 object LoopbackStreamType {

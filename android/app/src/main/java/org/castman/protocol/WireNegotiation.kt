@@ -9,7 +9,7 @@ object WireNegotiation {
     val versions = listOf(CastmanProtocol.PROTOCOL_VERSION)
     val capabilities = listOf(
         "lan_signal", "notification_sync", "video_h264", "audio_opus", "multi_display",
-        "touch_injection", "diagnostic_health",
+        "touch_injection", "diagnostic_health", "dlna_video",
     )
 
     fun advertisement(): JSONObject = JSONObject()

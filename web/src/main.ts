@@ -111,6 +111,7 @@ import { webDiagLog } from "./core/diagLog.ts";
 import "./styles/diagnostics.css";
 import "./styles/cockpit.css";
 import { CarDiagnosticsWorkbench } from "./diagnostics/carDiagnosticsWorkbench.ts";
+import type { DlnaStageController } from "./dlna/dlnaPlayer.ts";
 
 const $ = <T extends HTMLElement>(id: string): T =>
   document.getElementById(id) as T;
@@ -134,6 +135,7 @@ const notifUnreadBadge = $<HTMLElement>("notif-unread-badge");
 const btnControlCenter = $<HTMLButtonElement>("btn-control-center");
 
 const sidebar = $<HTMLElement>("sidebar");
+const btnDockDlna = $<HTMLButtonElement>("btn-dock-dlna");
 const btnLauncherToggle = $<HTMLButtonElement>("btn-launcher-toggle");
 const btnDockUnpinDone = $<HTMLButtonElement>("btn-dock-unpin-done");
 const sidebarPinned = $<HTMLElement>("sidebar-pinned");
@@ -185,6 +187,10 @@ const btnReinitRoom = $<HTMLButtonElement>("btn-reinit-room");
 const castView = $<HTMLElement>("cast-view");
 const launcherPad = $<HTMLElement>("launcher-pad");
 const stageContainer = $<HTMLElement>("stage-container");
+const dlnaStage = $<HTMLElement>("dlna-stage");
+const btnDlnaMirror = $<HTMLButtonElement>("btn-dlna-mirror");
+const btnDlnaFullscreen = $<HTMLButtonElement>("btn-dlna-fullscreen");
+const dlnaFullscreenText = $<HTMLElement>("dlna-fullscreen-text");
 const stageFocusBanner = $<HTMLElement>("stage-focus-banner");
 const stageFocusText = $<HTMLElement>("stage-focus-text");
 const btnExitSlotFull = $<HTMLButtonElement>("btn-exit-slot-full");
@@ -388,7 +394,9 @@ let lastThermalWarnAt = 0;
 let lastDecoderErrorToastAt = 0;
 let audioUnsupportedWarned = false;
 
-let carView: "launcher" | "stage" = "launcher";
+let carView: "launcher" | "stage" | "dlna" = "launcher";
+let dlnaController: DlnaStageController | null = null;
+let dlnaAttachSeq = 0;
 let immersiveMode = false;
 let dockUnpinMode = false;
 let slotVisualOrder: StageId[] = [...STAGE_IDS];
@@ -822,21 +830,25 @@ function getOrderedActiveSlots(): DisplaySlot[] {
 
 function updateDockBadgesAndChrome(): void {
   const activeCount = slots.filter((s) => s.isPlaying).length;
+  const canImmersive = activeCount > 0 || carView === "dlna";
   document.documentElement.toggleAttribute(
     "data-playing-stage",
     carView === "stage" && castView.style.display !== "none" && activeCount > 0,
   );
   btnLauncherToggle.classList.toggle("active", carView === "launcher");
+  btnDockDlna.classList.toggle("active", carView === "dlna");
+  btnDlnaFullscreen.setAttribute("aria-pressed", immersiveMode ? "true" : "false");
+  dlnaFullscreenText.textContent = immersiveMode ? "退出全屏" : "全屏";
   btnImmersive.style.display =
-    castView.style.display !== "none" && activeCount > 0
+    castView.style.display !== "none" && canImmersive
       ? "inline-flex"
       : "none";
-  btnCcImmersive.disabled = activeCount === 0;
+  btnCcImmersive.disabled = !canImmersive;
   ccImmersiveLabel.textContent =
-    activeCount > 0 ? "全屏模式" : "打开应用后可开启全屏模式";
+    canImmersive ? "全屏模式" : "打开应用后可开启全屏模式";
   btnCcImmersive.title =
-    activeCount > 0
-      ? "进入全屏模式（隐藏全部控件，仅保留应用窗口）"
+    canImmersive
+      ? "进入全屏模式（隐藏全部控件，仅保留当前舞台）"
       : "打开应用后可开启全屏模式";
 }
 
@@ -846,8 +858,9 @@ function setImmersiveMode(
 ): void {
   const syncBrowserFs = options?.syncBrowserFullscreen ?? true;
   const active = getOrderedActiveSlots();
+  const canImmersive = active.length > 0 || carView === "dlna";
   const next = Boolean(
-    enabled && castView.style.display !== "none" && active.length > 0,
+    enabled && castView.style.display !== "none" && canImmersive,
   );
   if (immersiveMode === next) {
     if (!next && syncBrowserFs && getNativeFullscreenElement(document)) {
@@ -859,8 +872,11 @@ function setImmersiveMode(
     hideDockScreenPopover();
   }
   immersiveMode = next;
-  webDiagLog.info("APP", "immersive", { enabled: next, slots: active.length });
+  webDiagLog.info("APP", "immersive", { enabled: next, slots: active.length, carView });
   document.documentElement.setAttribute("data-immersive", next ? "true" : "false");
+  if (carView === "dlna") {
+    document.documentElement.setAttribute("data-immersive-flush", next ? "true" : "false");
+  }
   immersiveExitZone.style.display = next ? "flex" : "none";
   if (syncBrowserFs) {
     if (next) {
@@ -869,8 +885,10 @@ function setImmersiveMode(
       void exitNativeFullscreen(document);
     }
   }
-  if (next && carView !== "stage") {
+  if (next && carView === "launcher" && active.length > 0) {
     setCarView("stage");
+  } else if (carView === "dlna") {
+    updateDockBadgesAndChrome();
   } else {
     relayoutSlots();
   }
@@ -914,9 +932,16 @@ function syncSlotVisibility(): void {
 
 document.addEventListener("visibilitychange", syncSlotVisibility);
 
-function setCarView(next: "launcher" | "stage"): void {
+function setCarView(next: "launcher" | "stage" | "dlna"): void {
   if (carView !== next) webDiagLog.info("VIEW", "switch", { from: carView, to: next, negId: webrtc.diagnosticNegotiation });
+  const leavingDlna = carView === "dlna" && next !== "dlna";
   carView = next;
+  if (leavingDlna) {
+    void dlnaController?.pause();
+    if (immersiveMode) {
+      setImmersiveMode(false);
+    }
+  }
   syncSlotVisibility();
   if (carView === "launcher" && immersiveMode) {
     immersiveMode = false;
@@ -927,11 +952,12 @@ function setCarView(next: "launcher" | "stage"): void {
   }
   launcherPad.style.display = carView === "launcher" ? "flex" : "none";
   stageContainer.style.display = carView === "stage" ? "flex" : "none";
+  dlnaStage.style.display = carView === "dlna" ? "flex" : "none";
   updateDockBadgesAndChrome();
   if (carView === "launcher") {
     renderAppsGrid();
     updateLauncherNotifStrip();
-  } else {
+  } else if (carView === "stage") {
     relayoutSlots();
   }
 }
@@ -1178,7 +1204,25 @@ const dlnaProbe = import.meta.env.DEV && new URLSearchParams(location.search).ge
 const pairedProbe = import.meta.env.DEV && new URLSearchParams(location.search).get("dlna") === "paired"
   ? import("./pairedDlna") : null;
 
+function handleDlnaDataChannel(channel: RTCDataChannel): void {
+  const seq = ++dlnaAttachSeq;
+  if (castView.style.display === "none") enterCastView();
+  btnDockDlna.style.display = "flex";
+  setCarView("dlna");
+  void import("./dlna/dlnaPlayer.ts")
+    .then(({ createDlnaStageController }) => {
+      if (seq !== dlnaAttachSeq || !webrtc.isSessionActive()) return;
+      dlnaController ??= createDlnaStageController(dlnaStage);
+      dlnaController.attachChannel(channel);
+    })
+    .catch((err) => {
+      webDiagLog.error("DLNA", "load player failed", { error: String(err) });
+      showToast("视频投屏播放器加载失败", "error");
+    });
+}
+
 const webrtc = new WebRtcManager(signaling, {
+  onDlnaChannel: handleDlnaDataChannel,
   onProbeChannel: pairedProbe ? channel => {
     if (channel.label !== "debug.dlna.av1") return false;
     void pairedProbe.then(probe => probe.attach(channel));
@@ -1261,7 +1305,7 @@ const webrtc = new WebRtcManager(signaling, {
       setCarView("stage");
       for (const health of videoHealth.values()) health.recovering("channels ready", performance.now());
       for (const slot of active) webrtc.requestKeyFrame(slot.stageId);
-    } else {
+    } else if (carView !== "dlna") {
       setCarView("launcher");
     }
     showToast("热点直连通道已就绪，点击应用即可开启独立虚拟屏", "success");
@@ -1744,7 +1788,9 @@ function relayoutSlots(): void {
     stageFocusBanner.style.display = "none";
     slotsStage.style.display = "flex";
     btnAddSlot.style.display = immersiveMode ? "none" : "flex";
-    document.documentElement.setAttribute("data-immersive-flush", "false");
+    if (carView !== "dlna") {
+      document.documentElement.setAttribute("data-immersive-flush", "false");
+    }
     return;
   }
   slotsWrapper.classList.remove("is-empty-stage");
@@ -2031,6 +2077,11 @@ function exitCastView(): void {
     delete document.body.dataset.dlna;
     void pairedProbe.then(probe => probe.disconnect());
   }
+  dlnaAttachSeq++;
+  dlnaController?.destroy();
+  btnDockDlna.style.display = "none";
+  dlnaStage.style.display = "none";
+  carView = "launcher";
   webDiagLog.info("VIEW", "exit cast", { negId: webrtc.diagnosticNegotiation });
   videoHealth.clear();
   touchTelemetryAt = -Infinity;
@@ -4015,6 +4066,26 @@ function bindUI(): void {
       setDockUnpinMode(false);
     }
     setCarView(carView === "launcher" ? "stage" : "launcher");
+  });
+
+  // Dock DLNA button & stage switcher controls (Candidate B)
+  btnDockDlna.addEventListener("click", () => {
+    if (dockUnpinMode) {
+      setDockUnpinMode(false);
+    }
+    setCarView("dlna");
+  });
+
+  btnDlnaMirror.addEventListener("click", () => {
+    void dlnaController?.pause();
+    if (immersiveMode) {
+      setImmersiveMode(false);
+    }
+    setCarView(getOrderedActiveSlots().length > 0 ? "stage" : "launcher");
+  });
+
+  btnDlnaFullscreen.addEventListener("click", () => {
+    setImmersiveMode(!immersiveMode);
   });
 
   btnDockUnpinDone.addEventListener("click", () => {

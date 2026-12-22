@@ -15,6 +15,7 @@ export const DATA_CHANNELS = {
   CONTROL: "nc.control",
   VIDEO: ["nc.video.0", "nc.video.1", "nc.video.2"] as const,
   AUDIO: "nc.audio",
+  DLNA: "nc.dlna",
 } as const;
 
 export type VideoChannelName = (typeof DATA_CHANNELS.VIDEO)[number];

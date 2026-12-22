@@ -191,6 +191,18 @@ class WebRtcCastManager(
         }
     }
 
+    fun dlnaMediaChannel(): () -> DataChannel? {
+        val gen = sessionGen.get()
+        val pc = peerConnection
+        return {
+            if (gen == sessionGen.get() && isDataPlaneActive()) {
+                pc?.createDataChannel(DataChannels.DLNA, DataChannel.Init().apply { ordered = true })
+            } else {
+                null
+            }
+        }
+    }
+
     fun isDataPlaneActive(): Boolean {
         if (peerConnection == null) return false
         val effective = WebRtcSessionPolicy.resolveEffectiveState(peerConnState.name, iceConnState.name)

@@ -3,7 +3,7 @@ import { WIRE_VERSION } from "@castman/shared";
 // Advertise only implemented codecs/framing. Adding a version requires a codec dispatch path.
 export const webProtocol = {
   versions: [WIRE_VERSION],
-  capabilities: ["lan_signal", "notification_sync", "video_h264", "audio_opus", "multi_display", "touch_injection", "diagnostic_health"],
+  capabilities: ["lan_signal", "notification_sync", "video_h264", "audio_opus", "multi_display", "touch_injection", "diagnostic_health", "dlna_video"],
 };
 
 export function highestCommon(local: number[], remote: unknown): number | null {

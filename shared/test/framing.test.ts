@@ -278,6 +278,7 @@ test("protocol constants match frozen castman contract", () => {
   assert.equal(DATA_CHANNELS.CONTROL, "nc.control");
   assert.deepEqual(DATA_CHANNELS.VIDEO, ["nc.video.0", "nc.video.1", "nc.video.2"]);
   assert.equal(DATA_CHANNELS.AUDIO, "nc.audio");
+  assert.equal(DATA_CHANNELS.DLNA, "nc.dlna");
   assert.equal(NC_CMD.SURFACE_OPEN, "surface.open");
   assert.equal(NC_CMD.SURFACE_ORIENTATION_CHANGED, "surface.orientationChanged");
   assert.equal(NC_CMD.NOTIFICATION_POST, "notification.post");
@@ -313,6 +314,7 @@ test("shared protocol matches cross-language protocol-contract.json", () => {
   assert.equal(DATA_CHANNELS.CONTROL, contract.dataChannels.control);
   assert.deepEqual(DATA_CHANNELS.VIDEO, contract.dataChannels.video);
   assert.equal(DATA_CHANNELS.AUDIO, contract.dataChannels.audio);
+  assert.equal(DATA_CHANNELS.DLNA, contract.dataChannels.dlna);
   assert.deepEqual(NC_CMD, contract.commands);
 
   const nv = contract.frames.nv;

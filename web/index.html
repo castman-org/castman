@@ -77,6 +77,9 @@
       <!-- Left Floating Dock (66px, shown while casting) -->
       <aside class="sidebar skin-surface" id="sidebar" style="display:none;">
         <div class="sidebar-top">
+          <button class="sb-brand" id="btn-dock-dlna" type="button" style="display:none;" title="视频投屏 (DLNA)" aria-label="视频投屏">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+          </button>
           <button class="sb-brand" id="btn-launcher-toggle" type="button" title="打开 App Launcher Pad / 返回多屏桌面" aria-label="应用桌面与多屏舞台切换">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>
           </button>
@@ -254,6 +257,62 @@
                     <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
                   </span>
                 </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Subview C: Cockpit Docked DLNA Stage (Candidate B) -->
+          <div class="dlna-stage skin-surface" id="dlna-stage" style="display:none;">
+            <div class="dlna-video-area">
+              <canvas class="dlna-canvas" id="dlna-canvas"></canvas>
+              <div class="dlna-overlay" id="dlna-overlay" style="display:none;">
+                <span class="dlna-overlay-text" id="dlna-overlay-text">等待手机投屏视频…</span>
+                <button class="dlna-btn dlna-btn-accent" id="btn-dlna-audio-unlock" type="button" style="display:none;">点击恢复声音</button>
+              </div>
+            </div>
+
+            <div class="dlna-deck">
+              <div class="dlna-deck-top">
+                <div class="dlna-meta">
+                  <span class="dlna-badge" id="dlna-badge">
+                    <span class="dlna-badge-dot" aria-hidden="true"></span>
+                    <span id="dlna-badge-text">DLNA · 待命</span>
+                  </span>
+                  <h2 class="dlna-title" id="dlna-title">等待手机投屏视频</h2>
+                  <span class="dlna-meta-sub" id="dlna-meta">在手机视频 App 点击 TV 投屏并选择「CastMan」</span>
+                </div>
+                <span class="dlna-time" id="dlna-time">0:00 / 0:00</span>
+              </div>
+
+              <div class="dlna-seek-wrap">
+                <input class="dlna-seek" id="dlna-seek" type="range" min="0" max="0" step="0.1" value="0" aria-label="播放进度" disabled />
+              </div>
+
+              <div class="dlna-deck-controls">
+                <div class="dlna-transport-group">
+                  <button class="dlna-btn dlna-btn-accent dlna-play-btn" id="btn-dlna-play" type="button" disabled>
+                    <span class="dlna-btn-icon" id="dlna-play-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg></span>
+                    <span id="dlna-play-text">播放</span>
+                  </button>
+                  <button class="dlna-btn" id="btn-dlna-back15" type="button" title="快退 15 秒" aria-label="快退 15 秒" disabled>↺ 15s</button>
+                  <button class="dlna-btn" id="btn-dlna-fwd15" type="button" title="快进 15 秒" aria-label="快进 15 秒" disabled>15s ↻</button>
+                </div>
+
+                <div class="dlna-controls-spacer"></div>
+
+                <div class="dlna-utility-group">
+                  <div class="dlna-vol-box">
+                    <button class="dlna-vol-mute-btn" id="btn-dlna-mute" type="button" title="静音" aria-label="静音" aria-pressed="false" disabled>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                    </button>
+                    <input class="dlna-vol-slider" id="dlna-volume" type="range" min="0" max="100" step="1" value="100" aria-label="音量" disabled />
+                  </div>
+                  <button class="dlna-btn" id="btn-dlna-mirror" type="button">切回镜像</button>
+                  <button class="dlna-btn" id="btn-dlna-fullscreen" type="button" aria-pressed="false">
+                    <svg class="dlna-fs-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                    <span id="dlna-fullscreen-text">全屏</span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>

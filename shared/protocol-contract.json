@@ -8,7 +8,8 @@
   "dataChannels": {
     "control": "nc.control",
     "video": ["nc.video.0", "nc.video.1", "nc.video.2"],
-    "audio": "nc.audio"
+    "audio": "nc.audio",
+    "dlna": "nc.dlna"
   },
   "defaultVideoChunkBytes": 4096,
   "capabilities": [
@@ -18,7 +19,8 @@
     "audio_opus",
     "multi_display",
     "touch_injection",
-    "diagnostic_health"
+    "diagnostic_health",
+    "dlna_video"
   ],
   "commands": {
     "INPUT_POINTER": "input.pointer",
