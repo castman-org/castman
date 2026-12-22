@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name=".poc.RelayActivity"
+            android:permission="android.permission.DUMP"
+            android:exported="true" />
+    </application>
+</manifest>

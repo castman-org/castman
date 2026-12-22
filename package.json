@@ -15,5 +15,8 @@
     "test": "node --test scripts/*.test.mjs && npm --workspace=shared test && npm --workspace=worker test && npm --workspace=web test",
     "typecheck": "npm --workspace=shared run typecheck && npm --workspace=worker run typecheck && npm --workspace=web run typecheck",
     "deploy": "npm run build:web && npm --workspace=worker run deploy"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1"
   }
 }

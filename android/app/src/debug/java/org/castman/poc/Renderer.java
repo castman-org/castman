@@ -42,6 +42,8 @@ public final class Renderer implements Closeable {
         new Thread(this::serve, "poc-http").start();
     }
 
+    String localDescriptionUrl() { return location; }
+
     public void close() {
         udp.close();
         try { http.close(); } catch (IOException ignored) {}
