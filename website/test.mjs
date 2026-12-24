@@ -15,4 +15,8 @@ test('website provides direct projection and APK links', async () => {
   const body = await res.text();
   assert.ok(body.includes('href="https://go.castman.org/"'));
   assert.ok(body.includes('href="https://download.castman.org/download/castman-latest.apk"'));
+  assert.ok(body.includes('href="https://github.com/castman-org/castman"'));
+  assert.ok(body.includes('class="github"'));
+  assert.match(body, /class="github"[\s\S]*?<svg\b/);
+  assert.ok(body.includes('AGPL-3.0'));
 });

@@ -255,6 +255,34 @@ a {
 a:focus-visible {
   outline-offset: 4px;
 }
+header nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+header .github {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+header .github svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  display: block;
+}
+.footer-meta {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.footer-link {
+  padding: 4px 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
 #guide {
   scroll-margin: 18px;
 }
@@ -273,6 +301,21 @@ a:focus-visible {
   }
   header a {
     padding: 9px 12px;
+  }
+  header nav {
+    gap: 4px;
+  }
+  header .github {
+    padding: 9px;
+  }
+  header .github span {
+    display: none;
+  }
+  .footer-meta {
+    gap: 6px 14px;
+  }
+  .footer-link {
+    padding: 2px 0;
   }
   .hero {
     display: flex;
